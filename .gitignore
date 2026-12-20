@@ -1,0 +1,9 @@
+node_modules
+dist
+.magichand
+.env
+.env.local
+*.log
+.DS_Store
+.tmp
+.playwright

@@ -1,0 +1,42 @@
+{
+  "name": "magichand-new",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "A local prompt-forest visualizer with a DSH SDK session bridge.",
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c gray,cyan \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:demo": "cross-env MAGICHAND_MODE=demo concurrently -k -n api,web -c gray,cyan \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:live": "cross-env MAGICHAND_MODE=live concurrently -k -n api,web -c gray,cyan \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "tsx watch server/index.ts",
+    "dev:web": "vite --host 127.0.0.1 --port 5173",
+    "build": "tsc -p tsconfig.json --noEmit && vite build",
+    "start": "tsx server/index.ts",
+    "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "reset": "node -e \"import('node:fs').then(fs=>{for(const f of ['.magichand/state.demo.json','.magichand/state.live.json']) try{fs.rmSync(f)}catch{}})\""
+  },
+  "dependencies": {
+    "@fontsource-variable/instrument-sans": "5.3.1",
+    "express": "5.3.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/express": "5.0.6",
+    "@types/node": "24.19.5",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "concurrently": "10.1.0",
+    "cross-env": "10.1.0",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "8.4.4",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12"
+  }
+}

@@ -1,0 +1,186 @@
+# Magic Hand — prompt forest
+
+一个面向 **DeepSeek Harness（DSH）** 的本地任务可视化管理器。
+
+它把“提示词任务”画成一片森林：每棵树是一个 DSH session，每个节点是用户在这个 session 里提出的一次 task。上下文相同就继续同一个 session，从上一个节点长出新节点；上下文不同就另起一棵树。左侧的胶囊、发丝贝塞尔连线、bloom 云、悬停弹簧和点击卡片后的 FLIP 聚焦，来自对 DMCG Archive 节点树的视觉拆解。
+
+![Magic Hand prompt forest](docs/screenshots/forest.png)
+
+> 这是独立 web app，不是 DSH 内置页面。它通过官方 `dsh --profile sdk` 的 stdio JSON-RPC 连接本机 DSH。视觉参考归 DMCG 所有；本仓库只复用了可观察的视觉语法和运动参数。
+
+---
+
+## 快速开始
+
+要求：Node.js 22+（当前在 Node 24 上开发），npm。live 模式还需要本机可运行的 `dsh`。
+
+```sh
+cd magichand-new
+npm install
+
+# 先看 UI / 不调用模型（推荐第一次启动）
+npm run dev:demo
+
+# 打开 http://127.0.0.1:5173
+```
+
+真实 DSH：
+
+```sh
+# 自动检测：DSH 可用则使用 live，否则回退 demo
+npm run dev
+
+# 强制真实 DSH；SDK 初始化失败时直接报错
+npm run dev:live
+```
+
+如果 DSH 环境还没装 SDK profile，`dsh --profile sdk` 会按 DSH 自己的模板初始化；如果想隔离测试，可以设置 `MAGICHAND_DSH_HOME`（见 `.env.example`）。DSH 会话与凭据由 DSH 管理，本项目不会读取模型 API key。
+
+生产构建：
+
+```sh
+npm run build
+npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前端
+```
+
+## 它在做什么
+
+- **一棵树 = 一个 DSH session**。树的 session pill 上有任务数；点击它，画布围绕这个 session 展开整棵树。
+- **一个节点 = 用户的一次 prompt / task**。卡片显示程序化图版、序号、完成状态和 todo 进度。
+- **Continue** 继承当前树的 DSH session；新任务的 `parentId` 是上一个节点。
+- **New tree** 创建新的 DSH session 和新的树根。
+- **Forest** 胶囊回到森林索引：相机飞向中部，只保留树根胶囊；点任意树根再展开。
+- 点击卡片 → FLIP 聚焦：从卡片矩形弹到 `940×559` 面板，画布 `blur(34px) / opacity(.4)`；面板展示 prompt、DSH 结果、`todo/write` 快照和工具活动。Esc / 背景 / ✕ 关闭。
+- hover 会放大卡片、推出邻居、显示 caption、让祖先/子节点连线变暖、当前连线变 hot。
+- 滚轮与拖动画布可平移；桌面树在 ≤900px 时退化为手机列表（和参考页一样，不在手机上画树）。
+
+### 输入语义
+
+底部输入框有两种模式：
+
+| 模式 | 行为 | DSH 映射 |
+|---|---|---|
+| Continue | 继承当前树的上下文，新任务成为子节点 | 同一个 DSH `sessionId` 追加 prompt |
+| New tree | 独立上下文，新树根 | 新 DSH `sessionId` |
+
+“同一个 DSH session 一次只跑一个 active task”是当前版本的明确限制。运行中的树会禁用 Continue；可以另开一棵树，或者等这个任务结束。
+
+## 架构
+
+```text
+React 19 + Vite
+        │  REST + SSE
+        ▼
+Express (127.0.0.1:4318)
+        │  state / task queue / SSE
+        ▼
+DshBridge ── stdio, newline-delimited JSON-RPC ──► dsh --profile sdk
+        │                                         │
+        ▼                                         ▼
+.magichand/state.live.json              DSH session / tool / model
+```
+
+- demo 模式使用 `server/demo-runtime.ts`，不启动 DSH、不发模型请求。
+- live 模式使用真实 SDK 的 `session/prompt`、`session/resume` 和 `session.event`；`todo/write` 与 `tool/call` 会回填到任务节点。
+- SSE 在每次状态变化时推送完整 `ForestState`（当前规模很小，先保证实现简单、状态一致）。
+
+详细的 UI/motion 拆解见 [`docs/ui-teardown.md`](docs/ui-teardown.md)，DSH 协议与事件折叠见 [`docs/dsh-bridge.md`](docs/dsh-bridge.md)。
+
+## 目录
+
+```text
+magichand-new/
+├── src/
+│   ├── App.tsx
+│   ├── components/        ForestCanvas, BloomLayer, TaskCard, FocusOverlay, Composer, ...
+│   ├── hooks/             useSpringValue, useForest, useElementSize, useViewportSize
+│   ├── lib/               motion.ts, layout.ts, format.ts
+│   └── styles.css
+├── server/
+│   ├── index.ts           Express API, SSE, task dispatch, event folding
+│   ├── store.ts           sessions / nodes / scheduling state
+│   ├── dsh-bridge.ts      dsh --profile sdk stdio JSON-RPC client
+│   ├── demo-runtime.ts    simulated task execution
+│   └── demo-seed.ts       three-tree demo forest
+├── shared/                types + title derivation
+├── tests/                 unit tests
+├── docs/                  teardown + integration notes + screenshots
+└── .env.example
+```
+
+## 配置
+
+| 变量 | 默认 | 含义 |
+|---|---|---|
+| `MAGICHAND_MODE` | `auto` | `auto` / `demo` / `live` |
+| `MAGICHAND_DSH_BIN` | `dsh` | DSH 可执行文件 |
+| `MAGICHAND_DSH_HOME` | 未设置 | 给子进程设置独立的 `DSH_HOME` |
+| `MAGICHAND_PROVIDER` | `deepseek-official` | SDK `initialize.provider` |
+| `MAGICHAND_MODEL` | `deepseek-flash` | SDK `initialize.model` |
+| `MAGICHAND_EFFORT` | `high` | SDK `reasoningEffort` |
+| `MAGICHAND_WORKDIR` | API 进程 cwd | DSH session 的工作目录 |
+| `MAGICHAND_STORE_DIR` | `.magichand/` | 本地状态目录（demo/live 分文件保存） |
+| `PORT` | `4318` | API / 生产页面端口 |
+
+把 `.env.example` 复制为 `.env` 即可覆盖这些值（真实 shell 环境变量优先；`.env` 已加入 `.gitignore`）。实际系统里 DSH 的工具权限仍由 DSH 的 policy、sandbox 和审批机制决定。本仓库只透传 prompt 和事件，不绕过它们。
+
+## API
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/state` | 当前森林状态 |
+| GET | `/api/events` | SSE，事件名 `state` |
+| POST | `/api/tasks` | `{ prompt, mode: "inherit" \| "new", sessionId? }` |
+| POST | `/api/approvals/:id` | `{ decision: "allowed-once" \| "rejected" \| "cancelled" }` |
+| GET | `/api/health` | 运行模式与状态 |
+
+## 已实现 / 已验证
+
+- UI：首屏、悬停、bloom 进/退场、缩放到父节点、hover 避让、focus FLIP、森林索引、相机飞行、wheel + drag 平移、手机列表。
+- 输入：Continue 继承、New tree、submit 后收拢、busy 状态禁用、错误 toast、审批条。
+- 真实 DSH（隔离 home、`live`）：
+  - prompt 执行，节点 running → done；
+  - 同 session 继续，返回值带有上一轮上下文（`MAGICHAND_LIVE_OK_2`）；
+  - `todo_write` → todo rail / focus panel 中的 AGENT TODO；
+  - bash tool → tool activity 与结果回填；
+  - API 重启后 `session/resume` 恢复上下文，继续追问得到 `MAGICHAND_BASH_OK_RESUMED`。
+- `npm test`：29 个单测。
+- `npm run build`：生产构建通过。
+
+## 截图
+
+- [首屏：三棵 demo 树](docs/screenshots/forest.png)
+- [悬停：卡片放大、邻居避让、caption 出现](docs/screenshots/hover.png)
+- [聚焦：卡片 FLIP 到任务详情](docs/screenshots/focus.png)
+- [输入：Continue / New tree](docs/screenshots/composer.png)
+- [手机：列表回退](docs/screenshots/mobile.png)
+- [真实 DSH：todo_write + tool activity](docs/screenshots/live-todo.png)
+
+## 已知边界
+
+- 一个 DSH session 同时只接受一个任务；没有排队、取消、per-session close。
+- 不支持从旧节点 fork 新树；SDK 层面的 `session/fork` 不是当前 SDK profile 的公开方法。
+- 不发送图片/文件附件；不处理 `user-question/ask`；没有模型 / effort 的 UI 切换。
+- 只列出由本 app 创建并保存在 `.magichand/state.live.json` 的树，不读取本机已有的 DSH session 列表。
+- 卡片封面是程序化图版，不是用户项目截图。
+- 悬停避让使用距离力场近似，不是原页面捕获的 60 卡布局。
+- 没有 token 级流式文本；工具与 todo 活动是实时/step 级的。
+- 审批 UI 已接线，但 workspace-write 下的最小 bash 测试不需要审批，因此不同工具的审批边缘路径仍需更多验证。
+- 本地单用户工具，没有登录、远程绑定、CSRF token；`/api` 只接受 loopback Origin，server 也只 bind `127.0.0.1`。
+
+进一步的限制与下一轮路线见 [`docs/dsh-bridge.md`](docs/dsh-bridge.md)。
+
+## 测试
+
+```sh
+npm test
+npm run typecheck
+npm run build
+```
+
+`tests/` 覆盖：cubic-bezier、damped spring、bloom 时间线、focus rect、布局 slot 与树关系、store 状态机、demo seed、标题派生。
+
+## 设计来源
+
+- UI / motion：DMCG Archive 节点树（`dmcg.co/archive`），以及随任务提供的只读 capture log 和 reference HTML。
+- 协议：DeepSeek Harness `0.2.2-rc.1` 的官方 SDK stdio 文档和本机 `dsh --profile sdk` 实测。
