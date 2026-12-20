@@ -310,7 +310,7 @@ FLIP 指 First、Last、Invert、Play：先记录“第一个”矩形，再得�
 npm test
 ```
 
-目前覆盖 42 个单测：
+目前覆盖 46 个单测：
 
 - cubic-bezier 边界、单调性、近似线性；
 - spring 初值、欠阻尼过冲、临界阻尼、重定向速度保留、质量公式；
@@ -318,7 +318,7 @@ npm test
 - 会话位置稳定、slot 不重叠、祖先/后代/距离 rank；
 - 任务继承拒绝 busy、重启后中断标记；
 - 标题派生；
-- 访问 gate 的 token 校验、cookie、Origin / Host 策略、会话过期与非 loopback 拒绝。
+- 密码存储（scrypt、随机盐、文件权限）、首次设置、登录与 cookie、失败限速、修改密码撤销其他会话、会话过期，以及 Origin / Host 策略和非 loopback 拒绝。
 
 浏览器侧手工/脚本验证过：
 

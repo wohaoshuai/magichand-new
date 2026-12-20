@@ -95,6 +95,10 @@ export function RuntimePopover({ state, connection, onClose }: RuntimePopoverPro
             ? 'A task is one prompt in a DSH session. Continuing a tree keeps the session; a new tree starts a separate DSH session.'
             : 'Prompts are simulated locally. Set MAGICHAND_MODE=live and restart to send tasks to the local DSH SDK.'}
         </p>
+        <a className="runtime-card__manage" href="/__gate">
+          <span>Password &amp; access</span>
+          <span aria-hidden="true">→</span>
+        </a>
       </aside>
     </div>
   )

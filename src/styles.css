@@ -1187,6 +1187,29 @@ code {
   color: var(--warn);
 }
 
+.runtime-card__manage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 13px;
+  padding-top: 11px;
+  border-top: 1px solid rgba(0, 0, 0, 0.09);
+  color: rgba(0, 0, 0, 0.68);
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+  transition: color 0.2s ease;
+}
+
+.runtime-card__manage:hover {
+  color: #000;
+}
+
+.runtime-card__manage span:last-child {
+  color: rgba(0, 0, 0, 0.35);
+}
+
 /* ------------------------------------------------------------------ notices */
 
 .notice-stack {

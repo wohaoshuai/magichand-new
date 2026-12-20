@@ -12,8 +12,9 @@ import type {
   TodoItem,
 } from '../shared/types'
 import { clip } from '../shared/title'
-import { AccessGate, createGateFromEnv } from './access'
+import { AccessGate, parsePublicOrigins } from './access'
 import { DshBridge } from './dsh-bridge'
+import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
 import { ForestStore, HttpError } from './store'
@@ -35,6 +36,9 @@ const MODE_ENV = (process.env.MAGICHAND_MODE ?? 'auto').toLowerCase() as 'auto' 
 const STORE_DIR = process.env.MAGICHAND_STORE_DIR
   ? path.resolve(process.env.MAGICHAND_STORE_DIR)
   : path.join(ROOT, '.magichand')
+const AUTH_FILE = process.env.MAGICHAND_AUTH_FILE
+  ? path.resolve(process.env.MAGICHAND_AUTH_FILE)
+  : path.join(ROOT, '.magichand', 'auth.json')
 
 const PROVIDER = process.env.MAGICHAND_PROVIDER ?? 'deepseek-official'
 const MODEL = process.env.MAGICHAND_MODEL ?? 'deepseek-flash'
@@ -572,7 +576,14 @@ function createApp(): express.Express {
 }
 
 async function main(): Promise<void> {
-  accessGate = createGateFromEnv(process.env)
+  const passwords = new PasswordService(AUTH_FILE)
+  if (passwords.error) {
+    console.warn(`[magichand] could not read password file ${AUTH_FILE}: ${passwords.error}`)
+  }
+  accessGate = new AccessGate({
+    passwords,
+    publicOrigins: parsePublicOrigins(process.env.MAGICHAND_PUBLIC_ORIGINS),
+  })
   await bootstrap()
   const app = createApp()
   const server = app.listen(PORT, HOST, () => {
@@ -581,14 +592,16 @@ async function main(): Promise<void> {
     console.log(`[magichand] workspace: ${WORKDIR}`)
     if (accessGate.enabled) {
       console.log(
-        `[magichand] access gate: on${
+        `[magichand] password gate: on${
           accessGate.publicOrigins.length
             ? ` · public origins: ${accessGate.publicOrigins.join(', ')}`
-            : ' · public same-origin allowed'
+            : ' · same-host public origins allowed'
         }`,
       )
     } else {
-      console.log('[magichand] access gate: off · non-loopback Hosts are rejected')
+      console.log(
+        '[magichand] password gate: off · localhost only; set an access password at /__gate',
+      )
     }
   })
 
