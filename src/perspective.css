@@ -1,0 +1,490 @@
+/* ------------------------------------------------------------- perspectives */
+
+.perspective-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 3px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
+  border-radius: calc(11px * min(var(--ui-scale, 1), 1.4));
+  background: rgb(var(--surface-rgb) / 0.9);
+  box-shadow: 0 12px 28px -24px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px);
+}
+
+.perspective-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(24px * min(var(--ui-scale, 1), 1.4));
+  padding: calc(4px * min(var(--ui-scale, 1), 1.4))
+    calc(9px * min(var(--ui-scale, 1), 1.4));
+  border-radius: calc(8px * min(var(--ui-scale, 1), 1.4));
+  color: rgb(var(--ink-rgb) / 0.55);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  line-height: 1.2;
+  font-weight: 600;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.perspective-tab:hover {
+  background: rgb(var(--ink-rgb) / 0.045);
+  color: var(--ink);
+}
+
+.perspective-tab.is-active {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: 0 4px 10px -7px rgba(0, 0, 0, 0.65);
+}
+
+.perspective-tab.is-active:hover {
+  background: var(--primary-hover);
+  color: var(--on-primary);
+}
+
+.perspective-tab:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 2px;
+}
+
+/* Perspective switcher shares the top bar's center column on desktop. */
+.perspective-switcher {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.perspective-switcher .perspective-tabs {
+  box-shadow: 0 10px 24px -22px rgba(0, 0, 0, 0.4);
+}
+
+/* Perspective tree rendered inside the pannable world. */
+.perspective-layer {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.perspective-layer .node-links--perspective {
+  z-index: 0;
+}
+
+.perspective-root-pill {
+  position: absolute;
+  z-index: 4;
+  overflow: hidden;
+  border-radius: calc(10px * min(var(--ui-scale, 1), 1.4));
+  box-shadow: 0 14px 32px -28px rgba(0, 0, 0, 0.45);
+  pointer-events: auto;
+  animation: perspective-pill-in 0.48s var(--archive-ease) both;
+}
+
+.perspective-root-pill .node-pill__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: none;
+}
+
+.perspective-root-pill .node-pill__count {
+  flex: none;
+  margin-left: 0;
+}
+
+.perspective-group-pill {
+  --group-tone: 91, 111, 143;
+  position: absolute;
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: calc(1px * min(var(--ui-scale, 1), 1.4));
+  min-width: 0;
+  padding: 0 calc(11px * min(var(--ui-scale, 1), 1.4));
+  overflow: hidden;
+  border: 1px solid rgba(var(--group-tone), 0.32);
+  border-radius: calc(12px * min(var(--ui-scale, 1), 1.4));
+  background: rgb(var(--surface-rgb) / 0.82);
+  box-shadow: 0 16px 34px -30px rgba(var(--group-tone), 0.75);
+  backdrop-filter: blur(10px);
+  pointer-events: auto;
+  transition:
+    border-color 0.24s ease,
+    box-shadow 0.24s ease,
+    background 0.24s ease;
+  animation: perspective-pill-in 0.48s var(--archive-ease) both;
+  animation-delay: calc(0.12s + var(--pill-order, 0) * 0.04s);
+}
+
+.perspective-group-pill.is-hot {
+  border-color: rgba(var(--group-tone), 0.62);
+  background: rgb(var(--surface-rgb) / 0.94);
+  box-shadow: 0 18px 36px -28px rgba(var(--group-tone), 0.85);
+}
+
+.perspective-layer .tone-0,
+.mobile-pgroup.tone-0,
+.mindmap-pgroup.tone-0 {
+  --group-tone: 91, 111, 143;
+}
+
+.perspective-layer .tone-1,
+.mobile-pgroup.tone-1,
+.mindmap-pgroup.tone-1 {
+  --group-tone: 47, 138, 93;
+}
+
+.perspective-layer .tone-2,
+.mobile-pgroup.tone-2,
+.mindmap-pgroup.tone-2 {
+  --group-tone: 176, 118, 38;
+}
+
+.perspective-layer .tone-3,
+.mobile-pgroup.tone-3,
+.mindmap-pgroup.tone-3 {
+  --group-tone: 166, 81, 58;
+}
+
+.perspective-layer .tone-4,
+.mobile-pgroup.tone-4,
+.mindmap-pgroup.tone-4 {
+  --group-tone: 107, 89, 154;
+}
+
+.perspective-layer .tone-5,
+.mobile-pgroup.tone-5,
+.mindmap-pgroup.tone-5 {
+  --group-tone: 58, 135, 136;
+}
+
+.perspective-group-pill__row {
+  display: flex;
+  align-items: center;
+  gap: calc(7px * min(var(--ui-scale, 1), 1.4));
+  min-width: 0;
+}
+
+.perspective-group-pill__dot {
+  flex: none;
+  width: calc(8px * min(var(--ui-scale, 1), 1.4));
+  height: calc(8px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 50%;
+  background: rgb(var(--group-tone));
+  box-shadow: 0 0 0 calc(3px * min(var(--ui-scale, 1), 1.4)) rgba(var(--group-tone), 0.14);
+}
+
+.perspective-group-pill__label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perspective-group-pill__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: calc(19px * min(var(--ui-scale, 1), 1.4));
+  padding: 1px calc(6px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 999px;
+  background: rgba(var(--group-tone), 0.12);
+  color: rgba(var(--group-tone), 0.95);
+  font-size: calc(9px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.perspective-group-pill__hint {
+  padding-left: calc(15px * min(var(--ui-scale, 1), 1.4));
+  overflow: hidden;
+  color: rgb(var(--ink-rgb) / 0.4);
+  font-size: calc(9px * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.perspective-add-pop {
+  z-index: 30;
+}
+
+@keyframes perspective-pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* -------------------------------------------------------- mobile grouping */
+
+.mobile-perspectives {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: -4px 0 calc(18px * min(var(--ui-scale, 1), 1.4));
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobile-perspectives::-webkit-scrollbar {
+  display: none;
+}
+
+.mobile-perspectives .perspective-tabs {
+  padding: 3px;
+  background: rgb(var(--ink-rgb) / 0.04);
+  border-color: rgb(var(--ink-rgb) / 0.07);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.mobile-perspectives .perspective-tab {
+  flex: none;
+  min-height: calc(28px * min(var(--ui-scale, 1), 1.4));
+  padding: calc(5px * min(var(--ui-scale, 1), 1.4))
+    calc(11px * min(var(--ui-scale, 1), 1.4));
+  font-size: calc(11px * var(--ui-font-scale, 1));
+}
+
+.mobile-perspective-hint {
+  margin: calc(-10px * min(var(--ui-scale, 1), 1.4)) 2px
+    calc(16px * min(var(--ui-scale, 1), 1.4));
+  color: rgb(var(--ink-rgb) / 0.42);
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
+.mobile-pgroup + .mobile-pgroup {
+  margin-top: calc(26px * min(var(--ui-scale, 1), 1.4));
+}
+
+.mobile-pgroup__head {
+  display: flex;
+  align-items: center;
+  gap: calc(8px * min(var(--ui-scale, 1), 1.4));
+  margin-bottom: calc(12px * min(var(--ui-scale, 1), 1.4));
+  padding-bottom: calc(7px * min(var(--ui-scale, 1), 1.4));
+  border-bottom: 1px solid rgba(var(--group-tone), 0.18);
+}
+
+.mobile-pgroup__dot {
+  flex: none;
+  width: calc(8px * min(var(--ui-scale, 1), 1.4));
+  height: calc(8px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 50%;
+  background: rgb(var(--group-tone));
+}
+
+.mobile-pgroup__label {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.005em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mobile-pgroup__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  min-width: calc(19px * min(var(--ui-scale, 1), 1.4));
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(var(--group-tone), 0.12);
+  color: rgba(var(--group-tone), 0.95);
+  font-size: calc(9.5px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.mobile-pgroup__hint {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: rgb(var(--ink-rgb) / 0.38);
+  font-size: calc(9.5px * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --------------------------------------------------------- Mindmap grouping */
+
+.mindmap-perspective {
+  flex: 1 1 100%;
+  margin-bottom: 1px;
+}
+
+.mindmap-perspective .perspective-tabs {
+  display: flex;
+  width: 100%;
+  padding: 2px;
+  border-color: rgb(var(--ink-rgb) / 0.08);
+  border-radius: 9px;
+  background: rgb(var(--ink-rgb) / 0.04);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.mindmap-perspective .perspective-tab {
+  flex: 1 1 0;
+  min-height: calc(24px * min(var(--ui-scale, 1), 1.4));
+  padding: 0 calc(6px * min(var(--ui-scale, 1), 1.4));
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  border-radius: 7px;
+}
+
+.mindmap-pgroup + .mindmap-pgroup {
+  margin-top: 10px;
+  padding-top: 9px;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.06);
+}
+
+.mindmap-pgroup__head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 2px 8px 5px;
+  min-width: 0;
+}
+
+.mindmap-pgroup__dot {
+  flex: none;
+  width: calc(7px * min(var(--ui-scale, 1), 1.5));
+  height: calc(7px * min(var(--ui-scale, 1), 1.5));
+  border-radius: 50%;
+  background: rgb(var(--group-tone));
+}
+
+.mindmap-pgroup__label {
+  min-width: 0;
+  overflow: hidden;
+  color: rgb(var(--ink-rgb) / 0.72);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  font-weight: 650;
+  letter-spacing: 0.01em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mindmap-pgroup__count {
+  flex: none;
+  color: rgb(var(--ink-rgb) / 0.38);
+  font-size: calc(9.5px * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+}
+
+.mindmap-pgroup__hint {
+  min-width: 0;
+  margin-left: auto;
+  overflow: hidden;
+  color: rgb(var(--ink-rgb) / 0.35);
+  font-size: calc(9px * var(--ui-font-scale, 1));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Large text: give the three groups room to breathe instead of squeezing
+   equal-width side columns into each other. */
+@media (min-width: 901px) {
+  .is-text-large .topbar {
+    grid-template-columns: auto auto;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .is-text-large .topbar .topbar__left,
+  .is-text-large .topbar .topbar__right {
+    gap: calc(16px * min(var(--ui-scale, 1), 1.2));
+  }
+}
+
+/* Narrow desktop: let the three top bar groups share the row without
+   overlapping the centered perspective control. */
+@media (min-width: 901px) and (max-width: 1080px) {
+  .topbar {
+    grid-template-columns: auto auto;
+    justify-content: space-between;
+    gap: 8px;
+    padding-left: calc(20px * min(var(--ui-scale, 1), 1.35));
+    padding-right: calc(20px * min(var(--ui-scale, 1), 1.35));
+  }
+
+  .topbar .topbar__left {
+    gap: calc(14px * min(var(--ui-scale, 1), 1.4));
+  }
+
+  .topbar__right {
+    gap: calc(16px * min(var(--ui-scale, 1), 1.4));
+  }
+
+  .perspective-switcher .perspective-tab {
+    padding: calc(4px * min(var(--ui-scale, 1), 1.4))
+      calc(6px * min(var(--ui-scale, 1), 1.4));
+    font-size: calc(10px * var(--ui-font-scale, 1));
+  }
+
+  .is-text-large .topbar {
+    gap: 4px;
+    padding-left: calc(16px * min(var(--ui-scale, 1), 1.35));
+    padding-right: calc(16px * min(var(--ui-scale, 1), 1.35));
+  }
+
+  .is-text-large .topbar .topbar__left,
+  .is-text-large .topbar .topbar__right {
+    gap: calc(12px * min(var(--ui-scale, 1), 1.2));
+  }
+
+  .is-text-large .topbar .link-button--mindmap {
+    display: none;
+  }
+
+  .is-text-large .perspective-switcher .perspective-tab {
+    padding-left: calc(4px * min(var(--ui-scale, 1), 1.4));
+    padding-right: calc(4px * min(var(--ui-scale, 1), 1.4));
+    font-size: calc(9.5px * var(--ui-font-scale, 1));
+  }
+}
+
+@media (max-width: 900px) {
+  .perspective-switcher {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .perspective-root-pill,
+  .perspective-group-pill {
+    animation: none;
+  }
+}

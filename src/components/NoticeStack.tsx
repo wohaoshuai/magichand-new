@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ApprovalRequest, ForestState } from '../../shared/types'
 import { CloseIcon, WarningIcon } from './Icons'
 
@@ -9,8 +9,10 @@ interface NoticeStackProps {
   onDismissToast: () => void
   onDecide: (
     id: string,
-    decision: 'allowed-once' | 'rejected' | 'cancelled',
+    decision: 'allowed-once' | 'always' | 'rejected' | 'cancelled',
   ) => Promise<void>
+  /** Extra notices, such as cross-tree completion alerts, stacked with toasts. */
+  children?: ReactNode
 }
 
 function ApprovalNotice({
@@ -23,7 +25,7 @@ function ApprovalNotice({
   onDecide: NoticeStackProps['onDecide']
 }) {
   const [busy, setBusy] = useState(false)
-  const decide = async (decision: 'allowed-once' | 'rejected') => {
+  const decide = async (decision: 'allowed-once' | 'always' | 'rejected') => {
     if (busy) return
     setBusy(true)
     try {
@@ -56,6 +58,15 @@ function ApprovalNotice({
           </button>
           <button
             type="button"
+            className="approval-button approval-button--always"
+            disabled={busy}
+            title="Automatically allow this kind of request in this tree"
+            onClick={() => void decide('always')}
+          >
+            Always allow
+          </button>
+          <button
+            type="button"
             className="approval-button"
             disabled={busy}
             onClick={() => void decide('rejected')}
@@ -74,9 +85,10 @@ export function NoticeStack({
   toast,
   onDismissToast,
   onDecide,
+  children,
 }: NoticeStackProps) {
   const approval = runtime.pendingApprovals[0]
-  if (!approval && !toast) return null
+  if (!approval && !toast && !children) return null
   const session = sessions.find((item) => item.dshSessionId === approval?.sessionId)
   return (
     <div className="notice-stack">
@@ -87,6 +99,7 @@ export function NoticeStack({
           onDecide={onDecide}
         />
       )}
+      {children}
       {toast && (
         <div className="toast" role="status">
           <span>{toast}</span>

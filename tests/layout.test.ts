@@ -7,11 +7,12 @@ import {
   rankNodesByDistance,
   sessionPillY,
   slotFor,
+  treeCameraY,
 } from '../src/lib/layout'
 
 describe('session positions', () => {
   it('keeps existing trees stable as the forest grows', () => {
-    expect([0, 1, 2, 3, 4, 5].map(sessionPillY)).toEqual([
+    expect([0, 1, 2, 3, 4, 5].map((index) => sessionPillY(index))).toEqual([
       0,
       -SESSION_Y_GAP,
       SESSION_Y_GAP,
@@ -20,15 +21,16 @@ describe('session positions', () => {
       -3 * SESSION_Y_GAP,
     ])
     expect(sessionPillY(1)).toBe(sessionPillY(1))
+    expect(sessionPillY(1, 2)).toBe(-2 * SESSION_Y_GAP)
   })
 })
 
 describe('bloom slots', () => {
-  it('returns stable slots and keeps the first eleven plates apart', () => {
+  it('returns stable slots and keeps every bloom plate apart', () => {
     expect(slotFor(0)).toEqual(BLOOM_SLOTS[0])
-    for (let index = 0; index < 11; index += 1) {
+    for (let index = 0; index < BLOOM_SLOTS.length; index += 1) {
       const a = slotFor(index)
-      for (let other = index + 1; other < 11; other += 1) {
+      for (let other = index + 1; other < BLOOM_SLOTS.length; other += 1) {
         const b = slotFor(other)
         const overlapX = Math.abs(a.x - b.x) < (a.w + b.w) / 2
         const overlapY = Math.abs(a.y - b.y) < (a.h + b.h) / 2
@@ -73,5 +75,20 @@ describe('tree relationships', () => {
       { x: 0, y: 0 },
     )
     expect(ranks).toEqual({ near: 0, far: 1 })
+  })
+})
+
+describe('flow camera framing', () => {
+  it('centres the tree inside the canvas below the top bar', () => {
+    expect(treeCameraY(900, 0, 0)).toBeCloseTo(900 * 0.491, 6)
+    // The usable height is 900 - 74; the origin moves down by the inset but
+    // not by the full inset, so the tree stays centred in the visible area.
+    expect(treeCameraY(900, 74, 0)).toBeCloseTo(74 + (900 - 74) * 0.491, 6)
+    expect(treeCameraY(900, 74, 120)).toBeCloseTo(treeCameraY(900, 74, 0) - 120, 6)
+  })
+
+  it('never moves the tree above the top of the viewport', () => {
+    expect(treeCameraY(768, 0, 0)).toBeGreaterThan(0)
+    expect(treeCameraY(768, 2000, 0)).toBe(768)
   })
 })

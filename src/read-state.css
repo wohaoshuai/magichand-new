@@ -1,0 +1,104 @@
+/* ------------------------------------------------------------------ unread */
+
+:root {
+  --unread: #2f5fc4;
+  --unread-ink: #21468f;
+  --unread-soft: rgba(47, 95, 196, 0.12);
+}
+
+.unread-badge {
+  position: absolute;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 6px 3px 5px;
+  border: 1px solid rgb(var(--surface-rgb) / 0.92);
+  border-radius: 999px;
+  background: var(--unread);
+  box-shadow: 0 5px 14px -7px rgba(26, 57, 128, 0.75);
+  color: #fff;
+  font-size: calc(7.5px * min(var(--ui-font-scale, 1), 1.6));
+  line-height: 1;
+  font-weight: 700;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.unread-badge__dot {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.35);
+}
+
+.task-card.has-unread-result .task-card__plate,
+.mobile-task.has-unread-result .mobile-task__plate {
+  outline: 1.5px solid rgb(var(--unread-rgb) / 0.72);
+  outline-offset: 2px;
+}
+
+.task-card.has-unread-result .task-card__plate {
+  box-shadow: 0 10px 26px -18px rgba(47, 95, 196, 0.65);
+}
+
+.task-card .unread-badge {
+  top: calc(-9px * min(var(--ui-scale, 1), 1.5));
+  right: calc(-9px * min(var(--ui-scale, 1), 1.5));
+  gap: 3px;
+  padding: 3px 6px 3px 5px;
+  font-size: calc(7.5px * min(var(--ui-font-scale, 1), 1.6));
+}
+
+.mobile-task .unread-badge {
+  top: -8px;
+  right: -7px;
+}
+
+.unread-chip {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: 3px;
+  align-self: flex-start;
+  margin-top: 1px;
+  padding: 2px 5px;
+  border-radius: 999px;
+  background: var(--unread-soft);
+  color: var(--unread-ink);
+  font-size: calc(7.5px * var(--ui-font-scale, 1));
+  line-height: 1.2;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.unread-chip::before {
+  content: '';
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--unread);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .task-card.has-unread-result .unread-badge,
+  .mobile-task.has-unread-result .unread-badge {
+    animation: unread-pop 0.32s var(--archive-ease) both;
+  }
+}
+
+@keyframes unread-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.72);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}

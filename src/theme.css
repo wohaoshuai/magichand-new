@@ -1,0 +1,178 @@
+/* ------------------------------------------------------------------ themes */
+
+.theme-toggle {
+  gap: 6px;
+  padding: 5px 9px 5px 8px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
+  border-radius: 999px;
+  background: rgb(var(--surface-rgb) / 0.72);
+  color: rgb(var(--ink-rgb) / 0.68);
+  transition:
+    color 0.18s ease,
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.theme-toggle:hover {
+  border-color: rgb(var(--ink-rgb) / 0.34);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.theme-toggle__icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: calc(16px * min(var(--ui-scale, 1), 1.4));
+  height: calc(16px * min(var(--ui-scale, 1), 1.4));
+  transition: transform 0.32s var(--archive-ease);
+}
+
+.theme-toggle:hover .theme-toggle__icon {
+  transform: rotate(-16deg);
+}
+
+.theme-toggle__label {
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  line-height: 1;
+  letter-spacing: 0.02em;
+}
+
+@media (max-width: 1280px) {
+  .theme-toggle__label {
+    display: none;
+  }
+
+  .theme-toggle {
+    width: calc(30px * min(var(--ui-scale, 1), 1.4));
+    height: calc(30px * min(var(--ui-scale, 1), 1.4));
+    justify-content: center;
+    padding: 0;
+  }
+}
+
+/* --------------------------------------------------------------- night mode */
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+
+  --ink: #f2efe7;
+  --ink-2: #cbc7bd;
+  --muted: #98948b;
+  --line: #33332e;
+  --line-2: #282824;
+  --paper: #000000;
+  --node-bg: #000000;
+  --node-ink: 242 239 231;
+
+  --ink-rgb: 242 239 231;
+  --surface-rgb: 27 27 25;
+  --surface: #1b1b19;
+  --surface-2: #21211f;
+  --surface-3: #262623;
+  --field-2: #1e2124;
+  --field-warm: #1f1f1d;
+  --knob: #ece9e1;
+  --primary: #efebe2;
+  --primary-hover: #ffffff;
+  --on-primary: #151514;
+  --on-primary-rgb: 21 21 20;
+  --pressed-bg: #efebe2;
+  --pressed-border: #efebe2;
+  --pressed-ink: #151514;
+  --mark-bg: #efebe2;
+  --overlay: rgba(0, 0, 0, 0.56);
+  --overlay-strong: rgba(0, 0, 0, 0.64);
+  --notice-bg: rgba(35, 31, 23, 0.97);
+  --note-bg: rgba(33, 29, 21, 0.96);
+  --thought-bg: rgba(23, 28, 37, 0.96);
+
+  --live: #2f8f5a;
+  --live-rgb: 79 172 118;
+  --live-ink: #77cf9d;
+  --live-deep-rgb: 132 211 165;
+  --live-dot: #57bb85;
+  --live-bar: #4a9d71;
+  --live-bar-light: #86c9a3;
+
+  --warn: #d99a4d;
+  --warn-rgb: 222 162 94;
+  --warn-ink: #e4b467;
+  --warn-deep: #ecc681;
+  --warn-soft: rgba(232, 190, 118, 0.9);
+  --demo: #d99a4d;
+  --demo-rgb: 222 162 94;
+  --error: #e27a5d;
+  --error-rgb: 230 122 94;
+  --error-ink: #f3977b;
+
+  --unread: #4e7ede;
+  --unread-rgb: 106 150 236;
+  --unread-ink: #a9c5fb;
+  --thought-rgb: 118 150 204;
+  --thought-ink: #9fbde8;
+  --thought-ink-2: #acc7ee;
+  --artifact-ink: #a8bce8;
+  --artifact-rgb: 128 152 214;
+  --note-green-ink: #7dcba5;
+  --agent-btn: #2c8159;
+  --agent-btn-hover: #379a6a;
+  --queued-bar: #d9a250;
+}
+
+/* Dark toasts and completion alerts stay elevated above the canvas instead of
+   collapsing into the background with the old ink fill. */
+:root[data-theme='dark'] .toast {
+  border-color: rgb(var(--ink-rgb) / 0.18);
+  background: #262521;
+  box-shadow: 0 18px 42px -24px rgba(0, 0, 0, 0.8);
+}
+
+:root[data-theme='dark'] .completion-alert {
+  border-color: rgb(var(--ink-rgb) / 0.18);
+  background: #262521;
+  box-shadow: 0 18px 42px -24px rgba(0, 0, 0, 0.8);
+}
+
+:root[data-theme='dark'] .completion-alert--error {
+  border-color: rgba(255, 138, 104, 0.26);
+  background: #3a2019;
+}
+
+/* Paper covers keep their hand-printed character, dimmed just enough not to
+   glare against the dark shell. */
+:root[data-theme='dark'] .task-art {
+  filter: brightness(0.84) saturate(0.88) contrast(0.98);
+}
+
+:root[data-theme='dark'] .task-card.is-hot .task-card__plate {
+  box-shadow: 0 14px 30px -14px rgba(0, 0, 0, 0.85);
+}
+
+:root[data-theme='dark'] .task-summary__status--running {
+  box-shadow: 0 0 0 3px rgb(var(--live-rgb) / 0.16);
+}
+
+/* The in-progress rail dot is light in night mode; keep its inner ring dark. */
+:root[data-theme='dark'] .focus-rail__tile.todo-in_progress .focus-rail__status {
+  box-shadow: inset 0 0 0 1.5px var(--paper);
+}
+
+:root[data-theme='dark'] .task-dot--queued {
+  border-color: rgba(17, 17, 16, 0.65);
+}
+
+:root[data-theme='dark'] .focus-figure.is-open {
+  box-shadow: 0 30px 96px -44px rgba(0, 0, 0, 0.9);
+}
+
+:root[data-theme='dark'] .focus-info {
+  box-shadow: -1px 0 0 rgb(var(--ink-rgb) / 0.08);
+}
+
+/* Native form facets follow the palette too. */
+:root[data-theme='dark'] input,
+:root[data-theme='dark'] textarea,
+:root[data-theme='dark'] select {
+  color-scheme: dark;
+}

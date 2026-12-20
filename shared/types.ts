@@ -1,6 +1,6 @@
 export type TaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 
-export type TaskNodeKind = 'task' | 'note' | 'artifact'
+export type TaskNodeKind = 'task' | 'note' | 'thought' | 'artifact'
 export type TaskNodeAuthor = 'human' | 'agent'
 
 export interface TableArtifact {
@@ -50,6 +50,35 @@ export interface TaskNode {
   summary?: string
   outcome?: string
   artifact?: TableArtifact
+  /** DSH session this node actually runs in. Forked nodes use a separate session. */
+  execDshSessionId?: string | null
+  /** True when the node runs in an inherited fork session instead of the tree's main session. */
+  forked?: boolean
+  /** True when the user edited the input after the last agent evaluation. */
+  needsReevaluation?: boolean
+  /**
+   * True while a queued node should continue from preserved progress and its
+   * previous execution session after a server restart instead of starting over.
+   */
+  resumeRequested?: boolean
+  /**
+   * Why a queued node is resuming: after a server restart (default) or after
+   * the user explicitly stopped it. Controls the continuation prompt wording.
+   */
+  resumeReason?: 'restart' | 'stopped'
+  /** Increments each time the same node is re-queued for a newer input. */
+  inputRevision?: number
+  /**
+   * When the agent last responded or showed activity during a run. Used to
+   * display working time and the freshness of the latest response.
+   */
+  lastResponseAt?: string | null
+  /**
+   * When the human opened this node after its latest result arrived.
+   * `null` means a fresh result has not been read yet; missing means the node
+   * predates read tracking (or has no result) and is treated as read.
+   */
+  resultReadAt?: string | null
 }
 
 export interface SessionRecord {
@@ -58,6 +87,13 @@ export interface SessionRecord {
   title: string
   createdAt: string
   updatedAt: string
+  /** Set when the tree is archived. Archived trees are hidden from the active forest. */
+  archivedAt?: string | null
+  /**
+   * "Always allow" approval rules for this tree, keyed by tool and permission
+   * scope. Matching DSH approval requests are answered automatically.
+   */
+  autoApprovals?: string[]
 }
 
 export interface ApprovalRequest {
@@ -105,9 +141,41 @@ export interface CreateTaskResponse {
 export interface CreateNoteRequest {
   sessionId: string
   content: string
+  /** Explicit parent attachment for mind-map branches. Omit to append to the current tip. */
+  parentId?: string | null
 }
 
 export interface CreateNoteResponse {
   node: TaskNode
+  state: ForestState
+}
+
+export type NodeCreateMode = 'thought' | 'agent'
+
+export interface CreateNodeRequest {
+  sessionId?: string | null
+  parentId?: string | null
+  content: string
+  mode: NodeCreateMode
+}
+
+export interface CreateNodeResponse {
+  node: TaskNode
+  state: ForestState
+}
+
+export interface UpdateNodeRequest {
+  content: string
+  /** Re-run the node with the revised input (or ask the agent about an edited thought). */
+  reevaluate?: boolean
+}
+
+export interface UpdateNodeResponse {
+  node: TaskNode
+  state: ForestState
+}
+
+export interface SessionUpdateResponse {
+  session: SessionRecord
   state: ForestState
 }

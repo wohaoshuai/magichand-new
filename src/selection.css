@@ -1,0 +1,54 @@
+/* Text selection across the interface.
+ *
+ * The canvas background stays non-selectable so panning never paints a blue
+ * selection, but the copy rendered on top of it (cards, summary text, session
+ * pills, perspective pills) and all regular controls remain selectable.
+ */
+
+button,
+a,
+label,
+summary,
+[role="button"] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+/* Cards: the summary layer used to be pointer-events: none, which prevented
+ * native selection in Chromium/Safari even when user-select was text. Pointer
+ * events now target the summary text and bubble to the card button as before. */
+.task-summary,
+.mobile-task .task-summary {
+  pointer-events: auto;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.node-archive .task-card,
+.node-archive .task-card .task-summary,
+.node-archive .task-card .task-summary *,
+.node-archive .node-pill,
+.mobile-task,
+.mobile-task .task-summary {
+  -webkit-touch-callout: default;
+}
+
+.node-archive .task-card,
+.node-archive .task-card .task-summary,
+.node-archive .task-card .task-summary *,
+.node-archive .node-pill,
+.node-archive .node-pill *,
+.node-archive .perspective-root-pill,
+.node-archive .perspective-root-pill *,
+.node-archive .perspective-group-pill,
+.node-archive .perspective-group-pill *,
+.node-archive .empty-world-note {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.node-archive .perspective-root-pill,
+.node-archive .perspective-group-pill,
+.node-archive .empty-world-note {
+  -webkit-touch-callout: default;
+}

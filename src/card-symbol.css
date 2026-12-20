@@ -1,0 +1,54 @@
+/* Card-attached symbols. They live inside .task-anchor so bloom, hover zoom,
+   neighbor push and text-size zoom move them together with their card. */
+
+.task-summary__current {
+  color: rgb(var(--ink-rgb) / 0.72);
+  font-weight: 700;
+}
+
+.task-card__fold {
+  /* Position is relative to the card anchor, not the world layer, so the fold
+     control scales and translates as part of the same group as the card. */
+  left: calc(-8px * min(var(--ui-scale, 1), 1.4));
+  top: calc(-8px * min(var(--ui-scale, 1), 1.4));
+  min-width: calc(24px * min(var(--ui-scale, 1), 1.5));
+  height: calc(24px * min(var(--ui-scale, 1), 1.5));
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  transition:
+    opacity 0.18s ease,
+    color 0.18s ease,
+    transform 0.42s var(--archive-ease),
+    background 0.18s ease;
+}
+
+/* Unfolded fold controls are hover affordances: hidden and non-interactive
+   until the card is hovered or focused, so the plate stays clean when idle.
+   Folded cards keep their +N count visible because it communicates hidden
+   descendants. */
+.task-anchor .task-card__fold {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(3px) scale(0.92);
+}
+
+.task-anchor .task-card__fold.is-folded {
+  opacity: 0.94;
+  pointer-events: auto;
+  transform: none;
+}
+
+.task-anchor:hover .task-card__fold,
+.task-card__fold:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-2px);
+}
+
+.task-anchor:hover .task-card__fold.is-folded,
+.task-card__fold.is-folded:focus-visible {
+  opacity: 0.94;
+}
+
+.task-anchor:hover .task-card__fold:hover {
+  transform: translateY(-2px) scale(1.06);
+}

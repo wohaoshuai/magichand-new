@@ -2,7 +2,7 @@
 
 一个面向 **DeepSeek Harness（DSH）** 的本地项目地图。
 
-它把“正在做的事”画成一片森林：每棵树是一个 DSH session，节点可以是用户提出的 task、人插入的 note，或 agent 产出的结果（例如一张表）。上下文相同就继续同一个 session；结果和 note 也会长成节点；agent 会读取新加入的人类 note，并决定是否回应或扩展。左侧的胶囊、发丝贝塞尔连线、bloom 云、悬停弹簧和点击卡片后的 FLIP 聚焦，来自对 DMCG Archive 节点树的视觉拆解。
+它把“正在做的事”画成一片森林：每棵树是一个 DSH session，节点可以是用户提出的 task、自由想法 thought、交给 agent 的 human note，或 agent 产出的结果（例如一张表）。同一棵树可以像自由 mind map 一样从任意节点长出子节点：用户边思考边加 thought（不调用模型），需要时再让 agent 结合节点在整棵树里的位置决定如何处理。左侧的胶囊、发丝贝塞尔连线、bloom 云、悬停弹簧和点击卡片后的 FLIP 聚焦，来自对 DMCG Archive 节点树的视觉拆解。
 
 ![Magic Hand prompt forest](docs/screenshots/forest.png)
 
@@ -48,14 +48,22 @@ npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前
 ## 它在做什么
 
 - **一棵树 = 一个 DSH session**。树胶囊显示节点数、最新状态、todo 进度和最新节点摘要；点击后展开整棵树。
-- **一个节点 = 一次 task / human note / result**。卡片展示模型提炼的 intent / outcome 摘要、状态、todo 进度；prompt 原文放在 hover caption 和 Focus 里，不占卡片主体。
+- **一个节点 = 一次 task / thought / human note / result**。卡片展示模型提炼的 intent / outcome 摘要、状态、todo 进度；悬停只做卡片抬升和邻接避让，不弹出额外内容层；prompt 原文放在 Focus 里。
+- **Working 计时与最新反应**：运行中的 task 在卡片、手机卡片/索引、树胶囊、Activity 行和 Focus 里实时显示已工作时长（如 `2m 14s`）和距最近一次响应的时间（如 `last response 8s ago`）；assistant message、tool call、todo 更新都会刷新最近响应时间，悬停/Focus 可看到具体时钟时间。
+- **从任意节点 ＋ 添加子节点**：悬停卡片右下角的 `＋`（手机上每张卡片都有）会在该节点下方打开一个小输入框。`Enter` 或 **Thought** 添加自由想法节点（`kind: thought`，本地即时保存、不调用模型）；`⌘/Ctrl+Enter` 或 **Ask agent** 把它作为 agent note 交给模型处理。Focus 面板里也有 **Add child** 按钮。
+- **自由 mind map**：thought 节点可以连续添加、形成分支，树忙时也能加；之后在 Focus 里点 **Ask agent about this node**，或在下一次任务/note 触发时，agent 会看到整棵树的 outline 和该节点位置（祖先、兄弟、子节点、thought）。
 - **结果节点**：agent 把独立的表格用 `magic-table` 围栏标出，应用解析后把它提升为独立的 result node；画布卡片显示迷你表格，Focus 显示完整表格。
-- **人类 note**：输入框切到 **Note** 后可以随时插入节点。当前树忙时它先排队，空闲后自动交给 agent 阅读；如果 agent 认为需要行动，回复会成为该 note 的 result；如果不需要，回复 `No action needed.`。
-- **Continue** 继承当前树的 DSH session；普通新任务的 `parentId` 是最近一个 task / note（结果节点不改变对话链）。
+- **人类 note**：输入框切到 **Note**，或通过节点 `＋` 的 **Ask agent** 创建。它不会被当前 turn 卡住：优先复用空闲的继承 session，否则立即开一个带树上下文的 fork DSH session 并行读取；如果 agent 认为需要行动，回复会成为该 note 的 result；如果不需要，回复 `No action needed.`。
+- **连续输入 / 并行继承 session**：树里有任务运行时，Continue、Note、节点 `＋` 的 Ask agent 仍然可用，不阻塞下一条 request。执行时若首选 DSH session 正忙（或重启后不可恢复），自动新建继承足够上下文的 fork session：prompt 包含完整 tree outline/路径、近期完成节点的 outcome/result、当前 active tasks 列表，并要求 agent 先判断能否安全并行（有冲突就不做冲突修改并说明需要等待什么）。节点卡片以 `⇢` 标记、Focus 显示 `Parallel session`；同一棵树的所有分支仍共享同一 UI 树和 `parentId` 结构。
+- **重启不 fail task、自动续跑**：服务优雅停止或意外崩溃时，正在运行的任务会保存为「等待继续」的排队状态，不会被标成失败或取消；重启后自动续跑。续跑优先复用原 DSH session（启动时已 `session/resume`），原 session 不可用时自动 fork 并带上树上下文、已保存的部分输出、最近 activity 和 todo 状态；已完成或真正失败的任务不受影响。历史遗留的 interrupted 节点在 Focus 里提供 **Continue interrupted task**（`POST /api/nodes/:id/continue`），从保存的进度继续而不是从头重跑；归档树里的排队/中断任务保持暂停，恢复归档后继续。恢复前后同一节点可再次派发（Re-evaluate / Continue / Retry 不会被旧的去重锁卡住）。
+- **树位置上下文**：note 以及包含 thought / 分支的普通任务会带 `[Magic Hand project map]` 前导，包含完整树 outline（`◆` 标出当前节点）和 root → … → 当前节点的路径；agent 据此判断用户想做什么。
+- **Continue** 继承当前树的 DSH session；从底部输入框新建的普通任务默认指向最近一个 task / note / thought（结果节点不改变对话链）。
 - **New tree** 创建新的 DSH session 和新的树根。
 - **Forest** 胶囊回到森林索引：相机飞向中部，只保留树根胶囊；点任意树根再展开。
+- **Archive / Restore 任意树**：森林索引的树胶囊、树切换菜单、手机端索引行和当前树标题旁都可以直接把任意一棵树归档。归档不删除节点，归档后的树从森林、Activity、Mindmap 和统计中隐藏；正在运行的 turn 会在后台跑完，排队中的节点暂停。顶栏 **Archived**（手机端在森林索引里）可查看已归档树并随时 **Restore**，排队节点会恢复调度。
+- **重命名树**：森林索引的树胶囊、树切换菜单、手机端索引行、当前树标题旁和 Archived 列表都可以打开重命名对话框（`PATCH /api/sessions/:id`）；只修改树标签，保留节点、DSH session 和上下文，最长 120 字符并自动去除 Markdown。
 - **Focus**：点击卡片从原矩形弹到 `940×559` 阅读面板，画布 `blur(34px) / opacity(.4)`。prompt 和 result 现在用 GFM Markdown 渲染（粗体、列表、代码、链接、表格）；note 的 prompt/response 分栏标识。Focus 不再带插画背景，改为全宽纸面阅读列。Esc / 背景 / ✕ 关闭。
-- **排版**：顶栏 `Aa − 100% +`（窄屏在 Runtime 面板内）提供 90%–120% 的全局字号缩放，保存在 localStorage。卡面和 Focus 均已去掉程序化几何底纹，保留低对比纸面色及状态层。
+- **排版与整体缩放**：顶栏 `Aa − 100% +`（窄屏在 Runtime 面板内，并提供滑杆）支持 70%–200% 缩放并保存在 localStorage。缩放会同时放大字号以及对应界面：卡片、画布节点间距/连线、session 胶囊、Focus 面板与 rail、输入框、菜单和手机列表（大字时自动单列）；卡面和 Focus 保留低对比纸面色及状态层。
 - 顶栏 **Activity** 显示全森林 in-flight 数量；活动面板跨树列出正在运行 / 排队的任务和最近结果，点击任一任务切换到对应树。
 - 滚轮与拖动画布可平移；桌面树在 ≤900px 时退化为手机列表（和参考页一样，不在手机上画树）。
 
@@ -65,11 +73,13 @@ npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前
 
 | 模式 | 行为 | DSH 映射 |
 |---|---|---|
-| Continue | 继承当前树的上下文，新任务成为子节点 | 同一个 DSH `sessionId` 追加 prompt |
+| Continue | 继承当前树的上下文，新任务成为子节点；树忙时自动 fork 继承 session 并行 | 首选继承的 DSH `sessionId`，忙时新建带上下文的 `sessionId` |
 | New tree | 独立上下文，新树根 | 新 DSH `sessionId` |
-| Note | 插入一个人工节点；空闲时立刻交给 agent，忙时排队 | 同一个 `sessionId` 追加带说明的 prompt |
+| Note | 插入一个人工节点；不等待当前 turn，忙时并行继承 session 处理 | 优先继承 session，忙时 fork 新 `sessionId` 带树上下文 |
+| 节点 `＋` → Thought | 从任意节点长出自由 thought 子节点，不调用模型 | 仅写入本地 map，不占用 DSH turn |
+| 节点 `＋` → Ask agent | 从任意节点长出 note 子节点，携带整棵树位置上下文交给 agent | 同一个 `sessionId` 追加带 tree context 的 prompt |
 
-“同一个 DSH session 一次只跑一个 active turn”仍是当前版本的明确限制。普通任务和 note 不能并发；note 会在当前 turn 结束后按顺序被 agent 读取。运行中的树禁用 Continue，但仍可继续插入 note 排队。
+“同一个 DSH session 一次只跑一个 active turn”仍是 DSH 协议层限制；Magic Hand 通过为并发 request 新建继承上下文的 fork DSH session 来实现连续输入与并行执行。每个 fork session 只跑一个节点，完成后可被后续子节点复用；agent 会根据 prompt 里的 active tasks 判断是否可以同步进行。
 
 ## 架构
 
@@ -99,7 +109,7 @@ DshBridge ── stdio, newline-delimited JSON-RPC ──► dsh --profile sdk
 magichand-new/
 ├── src/
 │   ├── App.tsx
-│   ├── components/        ForestCanvas, BloomLayer, TaskCard, FocusOverlay, Composer, ...
+│   ├── components/        ForestCanvas, BloomLayer, TaskCard, FocusOverlay, Composer, NodeComposer, ...
 │   ├── hooks/             useSpringValue, useForest, useElementSize, useViewportSize
 │   ├── lib/               motion.ts, layout.ts, format.ts
 │   └── styles.css
@@ -109,6 +119,9 @@ magichand-new/
 │   ├── password.ts        scrypt password hash + auth file
 │   ├── store.ts           sessions / nodes / scheduling state
 │   ├── dsh-bridge.ts      dsh --profile sdk stdio JSON-RPC client
+│   ├── tree-context.ts    tree outline + node-position + parallel prompt context
+│   ├── dispatch-plan.ts   choose inherited vs forked DSH session per node
+│   ├── map-protocol.ts    magic-meta / magic-table parsing
 │   ├── demo-runtime.ts    simulated task execution
 │   └── demo-seed.ts       three-tree demo forest
 ├── shared/                types + title derivation
@@ -187,17 +200,24 @@ pm2 logs magichand
 | GET | `/api/state` | 当前森林状态 |
 | GET | `/api/events` | SSE，事件名 `state` |
 | POST | `/api/tasks` | `{ prompt, mode: "inherit" \| "new", sessionId? }` |
-| POST | `/api/notes` | `{ sessionId, content }`；创建 human note 并自动排队 |
-| POST | `/api/approvals/:id` | `{ decision: "allowed-once" \| "rejected" \| "cancelled" }` |
+| POST | `/api/notes` | `{ sessionId, content, parentId? }`；创建 human note 并立即调度（忙时 fork session） |
+| POST | `/api/nodes` | `{ sessionId?, parentId?, content, mode: "thought" \| "agent" }`；从任意节点添加子节点 |
+| POST | `/api/nodes/:id/ask` | 把已有 free thought 转成 agent note，在相同树位置交给 agent |
+| PATCH | `/api/sessions/:id` | `{ title }`；重命名任意树（含已归档树），只改标签，不影响节点和 session |
+| POST | `/api/sessions/:id/archive` | 归档任意树：不删除节点，隐藏于正常视图，暂停排队节点调度，运行中的 turn 继续完成 |
+| POST | `/api/sessions/:id/restore` | 恢复已归档树，并重新调度其排队节点 |
+| POST | `/api/approvals/:id` | `{ decision: "allowed-once" \| "always" \| "rejected" \| "cancelled" }`；`always` 按树记住该工具与权限范围（如 `sandbox:danger-full-access`），后续同类审批自动允许 |
 | GET | `/api/health` | 运行模式与状态 |
 
 ## 已实现 / 已验证
 
 - UI：首屏、悬停、bloom 进/退场、缩放到父节点、hover 避让、focus FLIP、森林索引、相机飞行、wheel + drag 平移、手机列表。
-- 项目地图：task / note / result 三种节点；模型生成的 intent / outcome 摘要；`magic-table` 结果节点；人类 note 自动排队并由 agent 读取；树胶囊和 Activity 面板同步显示摘要。
-- 可读性：prompt/result 的 GFM Markdown 渲染（粗体/列表/代码/链接/表格），卡片和标签显示纯文本摘要；90%–120% 全局字号缩放；卡面和 Focus 背景简化。
+- 项目地图：task / thought / note / result 节点；任意节点 `＋` 添加 free thought 或 Ask agent 子节点；树位置上下文（outline + path）随 note/分支任务传给 agent；模型生成的 intent / outcome 摘要；`magic-table` 结果节点；人类 note 由 agent 读取；树胶囊和 Activity 面板同步显示摘要。
+- 视角（Perspective）：每棵树可在默认 Flow、按实际工作主题自动归类的 Workstreams、按当前状态的 Progress 之间切换；桌面分组画布、Mindmap 分组大纲与手机端同步，选择保存在 localStorage。
+- 连续输入 / 并行：忙碌树不阻塞新 request；自动分配主 session / 继承 fork session，prompt 带 active tasks 与近期结果，agent 在 fork session 中判断能否安全并行；节点卡片 `⇢` 与 Focus `Parallel session` 标记 fork；重启后恢复主 session 与 fork session，恢复失败时自动 fork 新 session。
+- 可读性：prompt/result 的 GFM Markdown 渲染（粗体/列表/代码/链接/表格），卡片和标签显示纯文本摘要；70%–200% 全局文字与界面缩放（Runtime 面板带滑杆）；卡面和 Focus 背景简化。
 - 任务可观测性：节点卡片直接透出摘要 / 状态 / 运行活动；树胶囊显示每个 session 的实时状态与最新摘要；全局 Activity 面板汇总并行任务并支持跨树切换；手机端同步显示。
-- 输入：Continue 继承、New tree、Note、submit 后收拢、busy 状态禁用、错误 toast、审批条。
+- 输入：Continue 继承（busy 时仍可用，自动并行）、New tree、Note、节点 `＋` 行内添加（Thought / Ask agent）、Focus 添加子节点与 Ask agent、submit 后收拢、错误 toast、审批条。
 - 公网保护：单管理员密码（scrypt + 随机盐）、首次设置、修改密码、退出登录、HttpOnly session cookie、登录限速、Origin 白名单；无密码时拒绝非 loopback Host。
 - 生产部署：`https://your-host.example/` 经 nginx 反代到 `127.0.0.1:4318`，PM2 进程 `magichand` 使用 Live DSH；已通过公网验证密码登录、真实任务执行与 SSE 推送。
 - 真实 DSH（隔离 home、`live`）：
@@ -206,17 +226,18 @@ pm2 logs magichand
   - `todo_write` → todo rail / focus panel 中的 AGENT TODO；
   - bash tool → tool activity 与结果回填；
   - API 重启后 `session/resume` 恢复上下文，继续追问得到 `MAGICHAND_BASH_OK_RESUMED`。
-- `npm test`：61 个单测（含密码 gate 的 HTTP 测试、map protocol 解析、note 队列与结果节点 store 行为）。
+- `npm test`：77 个单测（含密码 gate 的 HTTP 测试、map protocol 解析、tree context 构造、dispatch plan 并行 session 选择、70%–200% 缩放边界与 Focus/布局缩放、thought/分支/note 与结果节点 store 行为）。
 - `npm run build`：生产构建通过。
 
 ## 截图
 
 - [首屏：三棵 demo 树与信息卡片](docs/screenshots/forest.png)
 - [地图：摘要卡片、结果节点与人类 note](docs/screenshots/map-tree.png)
+- [从任意节点 ＋ 添加子节点：自由 thought 或 Ask agent](docs/screenshots/map-add-node.png)
 - [Focus：Markdown 阅读视图](docs/screenshots/map-markdown-focus.png)
-- [排版：120% 字号](docs/screenshots/text-size.png)
+- [排版：字号与界面缩放](docs/screenshots/text-size.png)
 - [森林索引：每个 session 的状态与最新摘要](docs/screenshots/forest-index.png)
-- [运行态：Working 进度、最新活动、完整 prompt 悬停](docs/screenshots/hover.png)
+- [运行态：Working 进度、最新活动与卡片悬停](docs/screenshots/hover.png)
 - [并行活动：Activity 面板](docs/screenshots/activity.png)
 - [聚焦：全宽 Markdown 阅读面板](docs/screenshots/focus.png)
 - [输入：Continue / New tree / Note](docs/screenshots/composer.png)
@@ -229,8 +250,8 @@ pm2 logs magichand
 
 ## 已知边界
 
-- 一个 DSH session 同时只运行一个 turn；普通任务不能排队，但人类 note 会自动排队；没有取消、per-session close。
-- 不支持从旧节点 fork 新树；SDK 层面的 `session/fork` 不是当前 SDK profile 的公开方法。
+- 一个 DSH session 同时只运行一个 turn；并发通过不同的继承 fork session 实现，每个节点占一个 session；没有取消、per-session close。
+- 不支持 DSH 原生 `session/fork` 或把分支拆成独立 UI tree；并发使用带完整树上下文的继承 fork session，上下文由 prompt 传递而不是 DSH 原生 fork。
 - 不发送图片/文件附件；不处理 `user-question/ask`；没有模型 / effort 的 UI 切换。
 - 只列出由本 app 创建并保存在 `.magichand/state.live.json` 的树，不读取本机已有的 DSH session 列表。
 - 卡片以低对比纸面色作底，主体是摘要 / 状态 / 活动信息层；Focus 使用全宽纸面阅读列，不带插图。
@@ -251,7 +272,7 @@ npm run typecheck
 npm run build
 ```
 
-`tests/` 覆盖：cubic-bezier、damped spring、bloom 时间线、focus rect、布局 slot 与树关系、store 状态机、demo seed、标题派生、map protocol 解析（metadata/表格）、note 创建与排队、访问 gate 的密码哈希 / 首次设置 / cookie / 登录限速 / 修改密码 / 过期行为。
+`tests/` 覆盖：cubic-bezier、damped spring、bloom 时间线、focus rect、布局 slot 与树关系、store 状态机、连续输入、dispatch plan（主 session / fork / 复用 / 不可用 fallback）、thought/note 显式父子分支、thought 转 agent note、tree context（outline/path/分支检测/并行提示）、demo seed、标题派生、map protocol 解析（metadata/表格）、访问 gate 的密码哈希 / 首次设置 / cookie / 登录限速 / 修改密码 / 过期行为。
 
 ## 设计来源
 

@@ -1,0 +1,98 @@
+/*
+ * Failed and stopped map cards show the requirement summary (intent) at the
+ * same font size as a working card's prompt, plus one reason summary at the
+ * working preview size. Done cards no longer use this block: they show only
+ * the todo itself with completion time and duration, mirroring working cards.
+ * Focus still reveals the full prompt and response.
+ *
+ * Line budgets come from resultLineLimits() as CSS variables so text scaling
+ * never changes how many lines fit. Mobile cards have no measured slot, so the
+ * CSS fallbacks give them two headline lines and two result lines; wider
+ * cards open up to a larger budget through a container query.
+ *
+ * Clamped text always sits in an inner span: Chromium blockifies direct flex
+ * items, which turns display:-webkit-box into flow-root and silently breaks
+ * -webkit-line-clamp (and with it the ellipsis).
+ */
+
+.task-summary--result {
+  --intent-lines: 2;
+  --result-lines: 2;
+}
+
+.task-summary--result .task-summary__intent {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: clamp(3px, 2.2cqw, 5px);
+  overflow: hidden;
+}
+
+.task-summary--result .task-summary__intent .task-summary__prompt {
+  display: block;
+  flex: none;
+  margin-top: 0;
+  overflow: hidden;
+  color: rgb(var(--ink-rgb) / 0.9);
+  font-size: calc((11px) * var(--ui-font-scale, 1));
+  line-height: 1.24;
+  font-weight: 600;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+}
+
+.task-summary--result .task-summary__intent .task-summary__prompt > span,
+.task-summary--result .task-summary__result-text > span {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+}
+
+.task-summary--result .task-summary__intent .task-summary__prompt > span {
+  -webkit-line-clamp: var(--intent-lines, 2);
+}
+
+.task-summary--result .task-summary__result {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  margin-top: clamp(3px, 2cqw, 5px);
+  padding-top: clamp(3px, 2cqw, 5px);
+  overflow: hidden;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.14);
+}
+
+.task-summary--result .task-summary__result-text {
+  display: block;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  color: rgb(var(--ink-rgb) / 0.74);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: 1.25;
+  font-weight: 500;
+  letter-spacing: -0.003em;
+}
+
+.task-summary--result .task-summary__result-text > span {
+  -webkit-line-clamp: var(--result-lines, 2);
+}
+
+.task-summary--result .task-summary__foot--error .task-summary__result-text {
+  color: var(--error);
+}
+
+.task-summary--result .task-summary__foot--stopped .task-summary__result-text {
+  color: rgb(var(--ink-rgb) / 0.52);
+}
+
+@container (min-width: 250px) and (min-height: 150px) {
+  .task-summary--result {
+    --intent-lines: 3;
+    --result-lines: 4;
+  }
+}

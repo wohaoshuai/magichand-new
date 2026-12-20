@@ -7,6 +7,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 export class DemoRuntime {
   private timers = new Set<NodeJS.Timeout>()
   private disposed = false
+  /** Incremented for each run so timers from a stopped run can never touch a resumed one. */
+  private runs = new Map<string, number>()
+  private nextRun = 0
 
   constructor(private readonly store: ForestStore) {}
 
@@ -19,7 +22,22 @@ export class DemoRuntime {
     this.timers.add(timer)
   }
 
+  /** Cancel the active demo run for a node; its pending timers become no-ops. */
+  stop(nodeId: string): void {
+    this.runs.delete(nodeId)
+  }
+
+  private isCurrent(nodeId: string, token: number): boolean {
+    return !this.disposed && this.runs.get(nodeId) === token && this.store.nodeById(nodeId)?.status === 'running'
+  }
+
   run(node: TaskNode, inherited: boolean, previousTitle: string | null): void {
+    if (this.disposed) return
+    const current = this.store.nodeById(node.id)
+    if (!current || current.status !== 'queued') return
+    const token = (this.nextRun += 1)
+    this.runs.set(node.id, token)
+
     const step = (label: string, detail?: string): TaskActivity => ({
       id: `demo-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
       kind: 'step',
@@ -34,19 +52,22 @@ export class DemoRuntime {
         status: states[index] ?? 'pending',
       }))
 
-    this.later(180, () => {
-      if (this.store.nodeById(node.id)?.status !== 'queued') return
-      this.store.updateNode(node.id, {
-        status: 'running',
-        startedAt: new Date().toISOString(),
-        todos: todoState(['in_progress', 'pending', 'pending']),
-        activity: [step('runtime', 'Demo task admitted')],
-      })
+    const admittedAt = new Date().toISOString()
+    this.store.updateNode(node.id, {
+      status: 'running',
+      startedAt: admittedAt,
+      lastResponseAt: admittedAt,
+      resumeRequested: undefined,
+      resumeReason: undefined,
+      todos: todoState(['in_progress', 'pending', 'pending']),
+      activity: [step('runtime', 'Demo task admitted')],
     })
 
     this.later(820, () => {
-      if (this.store.nodeById(node.id)?.status !== 'running') return
+      if (!this.isCurrent(node.id, token)) return
+      const now = new Date().toISOString()
       this.store.updateNode(node.id, {
+        lastResponseAt: now,
         todos: todoState(['completed', 'in_progress', 'pending']),
         activity: [
           ...(this.store.nodeById(node.id)?.activity ?? []),
@@ -56,8 +77,10 @@ export class DemoRuntime {
     })
 
     this.later(1_700, () => {
-      if (this.store.nodeById(node.id)?.status !== 'running') return
+      if (!this.isCurrent(node.id, token)) return
+      const now = new Date().toISOString()
       this.store.updateNode(node.id, {
+        lastResponseAt: now,
         todos: todoState(['completed', 'completed', 'in_progress']),
         activity: [
           ...(this.store.nodeById(node.id)?.activity ?? []),
@@ -67,11 +90,16 @@ export class DemoRuntime {
     })
 
     this.later(2_900, () => {
+      if (!this.isCurrent(node.id, token)) return
       const current = this.store.nodeById(node.id)
-      if (!current || current.status !== 'running') return
+      if (!current) return
+      this.runs.delete(node.id)
       this.store.updateNode(node.id, {
         status: 'done',
         finishReason: 'completed',
+        resultReadAt: null,
+        resumeRequested: undefined,
+        resumeReason: undefined,
         dshMessageId: `demo-${node.id}`,
         todos: todoState(['completed', 'completed', 'completed']),
         result: this.resultText(current, inherited, previousTitle),
@@ -101,6 +129,7 @@ export class DemoRuntime {
     this.disposed = true
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
+    this.runs.clear()
   }
 
   async runNow(node: TaskNode, inherited: boolean, previousTitle: string | null): Promise<void> {
@@ -109,7 +138,7 @@ export class DemoRuntime {
     const start = Date.now()
     while (Date.now() - start < 5_000) {
       const current = this.store.nodeById(node.id)
-      if (current && (current.status === 'done' || current.status === 'error')) return
+      if (current && (current.status === 'done' || current.status === 'error' || current.status === 'cancelled')) return
       await sleep(50)
     }
   }

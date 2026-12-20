@@ -1,0 +1,341 @@
+import type { SessionRecord, TaskNode } from '../shared/types'
+import { clip, stripMarkdown } from '../shared/title'
+
+const MAX_OUTLINE_NODES = 80
+
+function kindOf(node: TaskNode): TaskNode['kind'] {
+  return node.kind ?? 'task'
+}
+
+function kindLabel(node: TaskNode): string {
+  const kind = kindOf(node)
+  if (kind === 'thought') return 'thought'
+  if (kind === 'note') return 'human note'
+  if (kind === 'artifact') return 'result table'
+  return 'task'
+}
+
+function nodeLabel(node: TaskNode): string {
+  const kind = kindOf(node)
+  if (kind === 'artifact') return clip(stripMarkdown(node.artifact?.title || node.title), 50)
+  if (kind === 'thought' || kind === 'note') return clip(stripMarkdown(node.prompt || node.title), 50)
+  return clip(stripMarkdown(node.summary || node.title), 50)
+}
+
+function describeNode(node: TaskNode): string {
+  const kind = kindOf(node)
+  if (kind === 'artifact') {
+    const rows = node.artifact?.rows.length ?? 0
+    const columns = node.artifact?.columns.length ?? 0
+    return `[${kindLabel(node)}] ${clip(stripMarkdown(node.artifact?.title || node.title), 80)} (${rows} × ${columns})`
+  }
+  const status = kind === 'thought' ? '' : ` · ${node.status}${node.forked ? ' · fork' : ''}`
+  if (kind === 'thought' || kind === 'note') {
+    return `[${kindLabel(node)}${status}] ${clip(stripMarkdown(node.prompt || node.title), 140)}`
+  }
+  const outcome = node.outcome
+    ? clip(stripMarkdown(node.outcome), 100)
+    : node.result
+      ? clip(stripMarkdown(node.result.replace(/\[Result node:[^\]]*\]/g, ' ')), 100)
+      : ''
+  const title = clip(stripMarkdown(node.summary || node.title), 90)
+  return `[${kindLabel(node)}${status}] ${title}${outcome ? ` — ${outcome}` : ''}`
+}
+
+function childrenMap(nodes: TaskNode[]): Map<string | null, TaskNode[]> {
+  const ids = new Set(nodes.map((node) => node.id))
+  const map = new Map<string | null, TaskNode[]>()
+  for (const node of nodes) {
+    const parent =
+      node.parentId && ids.has(node.parentId) && node.parentId !== node.id ? node.parentId : null
+    const list = map.get(parent) ?? []
+    list.push(node)
+    map.set(parent, list)
+  }
+  return map
+}
+
+function pathToNode(nodes: TaskNode[], nodeId: string): TaskNode[] {
+  const byId = new Map(nodes.map((node) => [node.id, node]))
+  const path: TaskNode[] = []
+  const seen = new Set<string>()
+  let current = byId.get(nodeId)
+  while (current && !seen.has(current.id)) {
+    seen.add(current.id)
+    path.unshift(current)
+    current = current.parentId ? byId.get(current.parentId) : undefined
+  }
+  return path
+}
+
+/**
+ * A human-readable outline of one tree with the focus node marked by ◆. The
+ * agent receives this alongside a prompt so it can reason about the node's
+ * actual position (ancestors, siblings, children, free thoughts) rather than
+ * only the flat DSH session history.
+ */
+export function buildSessionTreeContext(
+  nodes: TaskNode[],
+  focusNodeId: string,
+  sessionTitle?: string,
+): string {
+  const path = pathToNode(nodes, focusNodeId)
+  const pathText =
+    path.length > 0
+      ? path
+          .map((node, index) => {
+            const label = nodeLabel(node)
+            return index === path.length - 1 ? `◆ ${label}` : label
+          })
+          .join(' → ')
+      : '◆ (new node)'
+
+  const children = childrenMap(nodes)
+  const lines: string[] = []
+  const visited = new Set<string>()
+  let truncated = 0
+
+  const visit = (node: TaskNode, depth: number) => {
+    if (visited.has(node.id)) return
+    if (lines.length >= MAX_OUTLINE_NODES) {
+      truncated += 1
+      return
+    }
+    visited.add(node.id)
+    const marker = node.id === focusNodeId ? '◆' : '-'
+    lines.push(`${'  '.repeat(depth)}${marker} ${describeNode(node)}`)
+    for (const child of children.get(node.id) ?? []) visit(child, depth + 1)
+  }
+
+  for (const root of children.get(null) ?? []) visit(root, 0)
+  // Defensive fallback for malformed cycles that never reached a root.
+  for (const node of nodes) visit(node, 0)
+  const remaining = nodes.length - visited.size
+  const omitted = remaining + truncated
+
+  return [
+    `Tree: "${sessionTitle || 'Untitled session'}"`,
+    `Node position: ${pathText}`,
+    'Tree outline (indentation = parent → child; ◆ marks this node):',
+    ...lines,
+    ...(omitted > 0 ? [`… (${omitted} more ${omitted === 1 ? 'node' : 'nodes'} omitted)`] : []),
+  ].join('\n')
+}
+
+function hasBranching(nodes: TaskNode[]): boolean {
+  const ids = new Set(nodes.map((node) => node.id))
+  const roots = new Set<string>()
+  const childCounts = new Map<string, number>()
+  for (const node of nodes) {
+    if (kindOf(node) === 'artifact') continue
+    const parent = node.parentId && ids.has(node.parentId) ? node.parentId : null
+    if (!parent) roots.add(node.id)
+    else childCounts.set(parent, (childCounts.get(parent) ?? 0) + 1)
+  }
+  if (roots.size > 1) return true
+  return [...childCounts.values()].some((count) => count > 1)
+}
+
+/**
+ * Decide whether a prompt needs the map context. Notes always do. Normal
+ * tasks also get it once the tree contains free thoughts or real branches, so
+ * the agent can see those additions even though DSH only stores a flat session
+ * transcript.
+ */
+export interface NodePromptOptions {
+  /** True when this node runs in a newly inherited/forked DSH session. */
+  forked?: boolean
+  /** Other nodes queued/running in this project tree at dispatch time. */
+  activeNodes?: TaskNode[]
+  /** True when the node is continuing after a server restart. */
+  resume?: boolean
+  /** False when the interrupted run's DSH session could not be reused. */
+  reusedSession?: boolean
+}
+
+export function needsTreeContext(
+  node: TaskNode,
+  sessionNodes: TaskNode[],
+  forked = false,
+): boolean {
+  if (forked) return true
+  if (kindOf(node) === 'note') return true
+  if (sessionNodes.some((item) => kindOf(item) === 'thought')) return true
+  if (sessionNodes.some((item) => item.forked)) return true
+  return hasBranching(sessionNodes)
+}
+
+function buildActiveTasks(activeNodes: TaskNode[]): string {
+  if (activeNodes.length === 0) return 'Active tasks in this project right now: none.'
+  const lines = activeNodes.map((node) => {
+    const last = node.activity.at(-1)
+    const progress =
+      node.status === 'running' && last
+        ? ` (working: ${[last.name, last.detail].filter(Boolean).join(' · ')})`
+        : ''
+    return `- [${kindLabel(node)} · ${node.status}] ${nodeLabel(node)} — ${clip(
+      stripMarkdown(node.prompt || node.title),
+      160,
+    )}${progress}`
+  })
+  return [
+    'Active tasks in this project right now (other sessions may still be running):',
+    ...lines,
+  ].join('\n')
+}
+
+function buildParallelNotice(activeNodes: TaskNode[]): string {
+  const lines = [
+    '[Parallel execution — inherited DSH session]',
+    'This node was admitted while another turn in the tree was busy or its original session was unavailable. It runs in a separate inherited DSH session with the project tree context below; other tasks may still be running in parallel in the same workspace.',
+  ]
+  if (activeNodes.length > 0) {
+    lines.push(
+      buildActiveTasks(activeNodes),
+      'Before acting, decide whether this request can safely run in parallel with the active tasks above. If it overlaps with or depends on their work, do not make conflicting changes; briefly explain what should wait instead. Otherwise proceed normally and report the result.',
+    )
+  } else {
+    lines.push('No other tasks are active right now; proceed normally.')
+  }
+  return lines.join('\n')
+}
+
+function buildRecentContext(nodes: TaskNode[], excludeId: string): string {
+  const recent = nodes
+    .filter(
+      (node) =>
+        node.id !== excludeId &&
+        kindOf(node) !== 'thought' &&
+        kindOf(node) !== 'artifact' &&
+        node.status === 'done',
+    )
+    .slice(-6)
+  const lines: string[] = []
+  for (const node of recent) {
+    const outcome = clip(stripMarkdown(node.outcome || ''), 160)
+    const result = clip(
+      stripMarkdown(node.result || '').replace(/\[Result node:[^\]]*\]/g, ' '),
+      420,
+    )
+    const detail = [outcome, result && result !== outcome ? result : ''].filter(Boolean).join(' / ')
+    if (!detail) continue
+    lines.push(`- [${kindLabel(node)}] ${nodeLabel(node)} — ${detail}`)
+  }
+  if (lines.length === 0) return ''
+  return [
+    'Inherited project context (recent completed nodes in this tree):',
+    ...lines,
+  ].join('\n')
+}
+
+function buildResumeBlock(node: TaskNode, reusedSession: boolean): string {
+  const stoppedByUser = node.resumeReason === 'stopped'
+  const lines = stoppedByUser
+    ? [
+        reusedSession
+          ? 'The user stopped this task and has now resumed it. Its DSH session still holds the earlier conversation. Continue from the preserved progress below and do not redo work that already finished.'
+          : 'The user stopped this task and has now resumed it. Continue from the preserved progress below; inspect the workspace to verify what already landed and avoid redoing completed work.',
+      ]
+    : [
+        reusedSession
+          ? 'This node was interrupted when the local Magic Hand server restarted. Its DSH session was resumed, so your earlier conversation is still available. Continue from where you stopped and do not redo work that already finished.'
+          : 'This node was interrupted when the local Magic Hand server restarted and its earlier DSH session could not be reused. Use the preserved progress and tree context below to continue; inspect the workspace to verify what already landed and avoid redoing completed work.',
+      ]
+  const partialLabel = stoppedByUser
+    ? 'Preserved partial output from before the stop:'
+    : 'Preserved partial output from the interrupted run:'
+  const activityLabel = stoppedByUser
+    ? 'Recent activity before the stop:'
+    : 'Recent activity before the interruption:'
+  const todoLabel = stoppedByUser
+    ? 'Todo state before the stop:'
+    : 'Todo state before the interruption:'
+  const partial = clip(
+    stripMarkdown((node.result || '').replace(/\[Result node:[^\]]*\]/g, ' ')),
+    1200,
+  )
+  if (partial) lines.push(partialLabel, partial)
+  const recentActivity = node.activity.slice(-6)
+  if (recentActivity.length > 0) {
+    lines.push(
+      activityLabel,
+      ...recentActivity.map((entry) => {
+        const detail = entry.detail ? `: ${clip(stripMarkdown(entry.detail), 200)}` : ''
+        return `- ${entry.name}${detail}`
+      }),
+    )
+  }
+  const todos = node.todos.filter((todo) => todo.content)
+  if (todos.length > 0) {
+    lines.push(
+      todoLabel,
+      ...todos.map((todo) => `- [${todo.status}] ${clip(todo.content, 160)}`),
+    )
+  }
+  lines.push('Continue this task now and return the complete final outcome for this node.')
+  return lines.join('\n')
+}
+
+export function buildNodePrompt(
+  node: TaskNode,
+  session: SessionRecord,
+  sessionNodes: TaskNode[],
+  options: NodePromptOptions = {},
+): string {
+  const forked = Boolean(options.forked)
+  const resuming = Boolean(options.resume)
+  const reusedSession = options.reusedSession !== false
+  const revised = (node.inputRevision ?? 0) > 0
+  if (!resuming && !forked && !revised && !needsTreeContext(node, sessionNodes)) return node.prompt
+  const context = buildSessionTreeContext(sessionNodes, node.id, session.title)
+  const blocks: string[] = []
+  if (resuming) {
+    blocks.push(buildResumeBlock(node, reusedSession))
+    if (forked) blocks.push(buildActiveTasks(options.activeNodes ?? []))
+  } else if (forked) {
+    blocks.push(buildParallelNotice(options.activeNodes ?? []))
+  }
+  blocks.push(context)
+  blocks.push(
+    'Runtime note: do not run pm2 restart/reload or stop the Magic Hand server from inside a task — it terminates your own DSH session and any parallel tasks. If backend code needs a restart to take effect, finish the task and report that a restart is pending.',
+  )
+  if (forked) {
+    const recent = buildRecentContext(sessionNodes, node.id)
+    if (recent) blocks.push(recent)
+  }
+  const revisionNote = revised
+    ? "The user revised this node's input after an earlier evaluation. Re-evaluate the situation using the current input below; treat the previous answer as possibly outdated rather than repeating it."
+    : ''
+  if (kindOf(node) === 'note') {
+    const noteHeader = resuming
+      ? node.resumeReason === 'stopped'
+        ? '[Magic Hand project map — continuation · human node]'
+        : '[Magic Hand project map — continuation after restart · human node]'
+      : forked
+        ? '[Magic Hand project map — parallel human node]'
+        : '[Magic Hand project map — human node]'
+    return [
+      noteHeader,
+      ...blocks,
+      ...(revisionNote ? [revisionNote] : []),
+      '--- HUMAN NODE (at the marked position) ---',
+      node.prompt,
+      '--- END HUMAN NODE ---',
+      'Read this node together with its position in the tree and the session context. Decide whether it changes the plan, answers a question, reveals work, or is just a free-map thought. Act or respond concisely when needed. If no response or action is needed, reply exactly "No action needed."',
+    ].join('\n')
+  }
+  const taskHeader = resuming
+    ? forked
+      ? '[Magic Hand project map — continuation after restart · parallel session]'
+      : '[Magic Hand project map — continuation after restart]'
+    : forked
+      ? '[Magic Hand project map — parallel task]'
+      : '[Magic Hand project map — tree context]'
+  return [
+    taskHeader,
+    ...blocks,
+    ...(revisionNote ? [revisionNote] : []),
+    '--- USER TASK ---',
+    node.prompt,
+  ].join('\n')
+}

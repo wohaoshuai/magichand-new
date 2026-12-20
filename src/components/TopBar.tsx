@@ -1,22 +1,48 @@
-import type { RuntimeInfo } from '../../shared/types'
+import type { RuntimeInfo, SessionRecord, TaskNode } from '../../shared/types'
 import type { ConnectionStatus } from '../hooks/useForest'
+import {
+  ACTIVE_NEW_QUICK_FILTER,
+  filterNodes,
+  isActiveNewQuickFilter,
+  toggleActiveNewQuickFilter,
+  type NodeFilterCounts,
+  type NodeFilterState,
+} from '../lib/node-filter'
+import { FilterMenu } from './FilterMenu'
+import { FlowFilterToggle } from './FlowFilterToggle'
 import { TextSizeControl } from './TextSizeControl'
+import { ThemeToggle } from './ThemeToggle'
+import { TreeSwitcher } from './TreeSwitcher'
+import type { Theme } from '../lib/theme'
 
 interface TopBarProps {
   runtime: RuntimeInfo
   connection: ConnectionStatus
+  sessions: SessionRecord[]
+  nodes: TaskNode[]
   selectedSessionId: string | null
-  hasSessions: boolean
   activeCount: number
-  onNewTask: () => void
+  archivedCount: number
   onRuntime: () => void
   onActivity: () => void
-  onShowIndex: () => void
-  onShowTasks: () => void
+  onSelectSession: (sessionId: string | null) => void
+  onRenameSession: (session: SessionRecord) => void
+  onArchiveSession: (session: SessionRecord) => void
+  onShowArchived: () => void
+  showFilter: boolean
+  filter: NodeFilterState
+  filterCounts: NodeFilterCounts
+  filterVisibleCount: number
+  filterTotalCount: number
+  onFilterChange: (next: NodeFilterState) => void
+  onClearFilter: () => void
   textScale: number
   canDecreaseTextSize: boolean
   canIncreaseTextSize: boolean
   onTextScaleStep: (direction: -1 | 1) => void
+  theme: Theme
+  onToggleTheme: () => void
+  showTreeSwitcher: boolean
 }
 
 function runtimeDot(runtime: RuntimeInfo, connection: ConnectionStatus): string {
@@ -29,26 +55,55 @@ function runtimeDot(runtime: RuntimeInfo, connection: ConnectionStatus): string 
 export function TopBar({
   runtime,
   connection,
+  sessions,
+  nodes,
   selectedSessionId,
-  hasSessions,
   activeCount,
-  onNewTask,
+  archivedCount,
   onRuntime,
   onActivity,
-  onShowIndex,
-  onShowTasks,
+  onSelectSession,
+  onRenameSession,
+  onArchiveSession,
+  onShowArchived,
+  showFilter,
+  filter,
+  filterCounts,
+  filterVisibleCount,
+  filterTotalCount,
+  onFilterChange,
+  onClearFilter,
   textScale,
   canDecreaseTextSize,
   canIncreaseTextSize,
   onTextScaleStep,
+  theme,
+  onToggleTheme,
+  showTreeSwitcher,
 }: TopBarProps) {
-  const inTree = selectedSessionId !== null
+  // Keep the quick toggle scoped the same way as the Filter dropdown: the
+  // selected tree, or every visible node when the forest index is shown.
+  const quickScope = selectedSessionId
+    ? nodes.filter((node) => node.sessionId === selectedSessionId)
+    : nodes
+  const quickActive = isActiveNewQuickFilter(filter)
+  const quickCount = filterNodes(quickScope, ACTIVE_NEW_QUICK_FILTER).length
+
   return (
-    <header className="topbar" aria-label="Magic Hand navigation">
+    <header className="topbar" aria-label="Primary navigation">
       <div className="topbar__left">
-        <button type="button" className="link-button" onClick={onNewTask}>
-          New task
-        </button>
+        {showTreeSwitcher && (
+          <TreeSwitcher
+            sessions={sessions}
+            nodes={nodes}
+            selectedSessionId={selectedSessionId}
+            onSelectSession={onSelectSession}
+            archivedCount={archivedCount}
+            onArchiveSession={onArchiveSession}
+            onRenameSession={onRenameSession}
+            onShowArchived={onShowArchived}
+          />
+        )}
         <button
           type="button"
           className="link-button link-button--runtime"
@@ -77,30 +132,27 @@ export function TopBar({
           onStep={onTextScaleStep}
           showValue
         />
+        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
       </div>
 
-      <button type="button" className="brand" onClick={onShowIndex} aria-label="Go to forest index">
-        <span className="brand__name">Magic Hand</span>
-        <span className="brand__sub">prompt forest</span>
-      </button>
-
-      <nav className="topbar__right" aria-label="View">
-        <button
-          type="button"
-          className="link-button"
-          onClick={onShowTasks}
-          disabled={!hasSessions}
-          aria-pressed={inTree}
-        >
-          Tasks
-        </button>
-        <button
-          type="button"
-          className={`top-index ${inTree ? '' : 'is-active'}`}
-          onClick={onShowIndex}
-        >
-          Forest
-        </button>
+      <nav className="topbar__right" aria-label="Filters">
+        {showFilter && (
+          <div className="topbar-filter-group">
+            <FlowFilterToggle
+              active={quickActive}
+              count={quickCount}
+              onToggle={() => onFilterChange(toggleActiveNewQuickFilter(filter))}
+            />
+            <FilterMenu
+              filter={filter}
+              counts={filterCounts}
+              visibleCount={filterVisibleCount}
+              totalCount={filterTotalCount}
+              onChange={onFilterChange}
+              onClear={onClearFilter}
+            />
+          </div>
+        )}
       </nav>
     </header>
   )

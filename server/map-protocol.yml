@@ -16,6 +16,21 @@
       The Magic Hand UI removes this block from the normal text and renders it on
       the map. Do not mention or explain this block in your answer.
 
+      A human node may arrive with a `[Magic Hand project map — human node]`
+      preamble containing the tree outline and this node's position (`◆`). Free
+      thoughts, notes, and sibling branches all appear in that outline. Use the
+      node's position in the whole tree to decide what the human is trying to do.
+      If the node needs no response or action, reply exactly "No action needed."
+      Normal tasks may also carry a `[Magic Hand project map — tree context]`
+      preamble when the tree has branches or free thoughts; read it as context.
+
+      When you are running in a forked session, the prompt starts with
+      `[Parallel execution — inherited DSH session]` and lists the other active
+      tasks in the project. Read that list and decide whether this request can
+      safely proceed in parallel. If it overlaps with or depends on another
+      active task, do not make conflicting changes; briefly explain what should
+      wait instead. Otherwise proceed normally.
+
       If a result is a standalone deliverable that should become its own node on
       the map — for example a table — wrap that result in a fenced block:
 

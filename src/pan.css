@@ -1,0 +1,34 @@
+/* Touch panning refinements for iPad / trackpad-driven map navigation. */
+
+.node-archive {
+  touch-action: none;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.node-archive.is-panning,
+.node-archive.is-panning .task-card,
+.node-archive.is-panning .node-pill {
+  cursor: grabbing;
+}
+
+/* Never let the locate transition fight a live finger during a drag. */
+.node-archive.is-panning .world-pan {
+  transition: none !important;
+}
+
+.node-archive .task-card,
+.node-archive .node-pill,
+.node-archive .task-add,
+.node-archive .mindmap-fold {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
+/* Keep the active card flat while the map itself is moving under a finger. */
+.node-archive.is-panning .task-card__plate {
+  transition: none;
+}

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { TaskNode } from '../shared/types'
-import { countTasks, latestTask, statusDotClass, taskPreview } from '../src/lib/format'
+import {
+  cardTitle,
+  countTasks,
+  latestTask,
+  statusDotClass,
+  summarizeTreeStatus,
+  taskPreview,
+} from '../src/lib/format'
 
 let sequence = 0
 
@@ -51,7 +58,7 @@ describe('task previews', () => {
     })
     expect(taskPreview(node)).toEqual({
       label: 'LIVE',
-      text: 'bash · npm test',
+      text: 'Running tests',
       tone: 'live',
     })
   })
@@ -113,6 +120,40 @@ describe('forest counts and ordering', () => {
     })
   })
 
+  it('summarizes a tree by running count even when the newest node is done', () => {
+    const nodes = [
+      task({ status: 'running', createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ status: 'running', createdAt: '2026-01-01T00:00:05.000Z' }),
+      task({ status: 'running', createdAt: '2026-01-01T00:00:10.000Z' }),
+      task({ status: 'done', createdAt: '2026-01-01T00:00:20.000Z' }),
+    ]
+    expect(summarizeTreeStatus(nodes)).toEqual({
+      status: 'running',
+      label: '3 working',
+      running: 3,
+      queued: 0,
+    })
+  })
+
+  it('reports queued work before falling back to the latest node status', () => {
+    const queued = summarizeTreeStatus([
+      task({ status: 'queued', createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ status: 'done', createdAt: '2026-01-01T00:00:10.000Z' }),
+    ])
+    expect(queued).toMatchObject({ status: 'queued', label: '1 queued', queued: 1 })
+    const idle = summarizeTreeStatus([
+      task({ status: 'error', createdAt: '2026-01-01T00:00:00.000Z' }),
+      task({ status: 'done', createdAt: '2026-01-01T00:00:10.000Z' }),
+    ])
+    expect(idle).toMatchObject({ status: 'done', label: 'Done', running: 0, queued: 0 })
+    expect(summarizeTreeStatus([])).toEqual({
+      status: null,
+      label: '',
+      running: 0,
+      queued: 0,
+    })
+  })
+
   it('finds the latest task by creation time and ignores result nodes', () => {
     const older = task({ createdAt: '2026-01-01T00:00:00.000Z' })
     const newer = task({ createdAt: '2026-01-01T00:00:10.000Z' })
@@ -125,9 +166,56 @@ describe('forest counts and ordering', () => {
     expect(latestTask([])).toBeUndefined()
   })
 
+  it('labels free thoughts as local map nodes', () => {
+    expect(taskPreview(task({ kind: 'thought', prompt: 'An idea' }))).toEqual({
+      label: 'THOUGHT',
+      text: 'Free map node · no agent reply',
+      tone: 'result',
+    })
+  })
+
   it('prefers the model outcome over the raw result', () => {
     expect(
       taskPreview(task({ status: 'done', result: 'long raw result', outcome: 'Short outcome' })),
     ).toMatchObject({ text: 'Short outcome', label: 'OUTCOME' })
+  })
+})
+
+describe('card titles', () => {
+  it('keeps the same full human prompt-derived title on done cards as on working cards', () => {
+    const prompt = 'node的title prompt被莫名cutoff了，不需要cut'
+    const working = task({
+      status: 'running',
+      title: 'node的title prompt被莫名cutoff了',
+      prompt,
+      summary: undefined,
+    })
+    const done = task({
+      status: 'done',
+      title: 'node的title prompt被莫名cutoff了',
+      prompt,
+      summary: '修复节点标题被截断的问题',
+    })
+    expect(cardTitle(working)).toBe(prompt)
+    expect(cardTitle(done)).toBe(prompt)
+  })
+
+  it('expands legacy clipped prompt titles without touching the stored title', () => {
+    const node = task({
+      status: 'done',
+      title: '增加一个only show active and new toggle…',
+      prompt: '增加一个only show active and new toggle 相当于一个filter的新flow',
+    })
+    expect(cardTitle(node)).toBe('增加一个only show active and new toggle 相当于一个filter的新flow')
+  })
+
+  it('still prefers the agent summary while a task is running', () => {
+    const node = task({ status: 'running', title: 'Prompt title', prompt: 'Prompt title', summary: 'Agent intent' })
+    expect(cardTitle(node)).toBe('Agent intent')
+  })
+
+  it('falls back to the summary when a finished card has no prompt or title', () => {
+    const node = task({ status: 'done', title: '', prompt: '', summary: '模型总结' })
+    expect(cardTitle(node)).toBe('模型总结')
   })
 })

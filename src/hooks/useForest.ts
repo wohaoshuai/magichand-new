@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
+  CreateNodeRequest,
+  CreateNodeResponse,
   CreateNoteRequest,
   CreateNoteResponse,
   CreateTaskRequest,
   CreateTaskResponse,
   ForestState,
+  SessionUpdateResponse,
+  UpdateNodeResponse,
 } from '../../shared/types'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting'
@@ -103,8 +107,124 @@ export function useForest() {
     return body
   }, [])
 
+  const createNode = useCallback(async (request: CreateNodeRequest): Promise<CreateNodeResponse> => {
+    const response = await fetch('/api/nodes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as CreateNodeResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const updateNodeContent = useCallback(
+    async (id: string, content: string, reevaluate = false): Promise<UpdateNodeResponse> => {
+      const response = await fetch(`/api/nodes/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content, reevaluate }),
+      })
+      if (!response.ok) throw new Error(await readError(response))
+      const body = (await response.json()) as UpdateNodeResponse
+      setState((previous) => newer(previous, body.state))
+      return body
+    },
+    [],
+  )
+
+  const markNodeRead = useCallback(async (id: string): Promise<UpdateNodeResponse> => {
+    const response = await fetch(`/api/nodes/${encodeURIComponent(id)}/read`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as UpdateNodeResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const retryNode = useCallback(async (id: string): Promise<UpdateNodeResponse> => {
+    const response = await fetch(`/api/nodes/${encodeURIComponent(id)}/retry`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as UpdateNodeResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const stopNode = useCallback(async (id: string): Promise<UpdateNodeResponse> => {
+    const response = await fetch(`/api/nodes/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as UpdateNodeResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const resumeNode = useCallback(async (id: string): Promise<UpdateNodeResponse> => {
+    const response = await fetch(`/api/nodes/${encodeURIComponent(id)}/resume`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as UpdateNodeResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const askNode = useCallback(async (id: string): Promise<CreateNodeResponse> => {
+    const response = await fetch(`/api/nodes/${encodeURIComponent(id)}/ask`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as CreateNodeResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const renameSession = useCallback(async (id: string, title: string): Promise<SessionUpdateResponse> => {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title }),
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as SessionUpdateResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const archiveSession = useCallback(async (id: string): Promise<SessionUpdateResponse> => {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/archive`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as SessionUpdateResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
+  const restoreSession = useCallback(async (id: string): Promise<SessionUpdateResponse> => {
+    const response = await fetch(`/api/sessions/${encodeURIComponent(id)}/restore`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as SessionUpdateResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
   const decideApproval = useCallback(
-    async (id: string, decision: 'allowed-once' | 'rejected' | 'cancelled') => {
+    async (id: string, decision: 'allowed-once' | 'always' | 'rejected' | 'cancelled') => {
       const response = await fetch(`/api/approvals/${encodeURIComponent(id)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -115,5 +235,22 @@ export function useForest() {
     [],
   )
 
-  return { state, connection, loadError, createTask, createNote, decideApproval }
+  return {
+    state,
+    connection,
+    loadError,
+    createTask,
+    createNote,
+    createNode,
+    updateNodeContent,
+    markNodeRead,
+    retryNode,
+    stopNode,
+    resumeNode,
+    askNode,
+    renameSession,
+    archiveSession,
+    restoreSession,
+    decideApproval,
+  }
 }

@@ -1,0 +1,62 @@
+/* Focus-from-activity highlight: pulse the target card without opening it.
+ *
+ * The locator runs while the camera is moving (or right after a tree switch),
+ * so the highlight must not repaint the card plate itself. Animating a
+ * box-shadow/outline on .task-card__plate (a size container with clipped
+ * children) could make the whole card flash dark for a frame or two. Draw the
+ * ring as a separate overlay on the anchor and animate only transform/opacity
+ * so the card content is left untouched and stays on the compositor.
+ */
+.task-anchor[data-located='true'] {
+  z-index: 8 !important;
+}
+
+.task-anchor[data-located='true']::after,
+.mobile-task[data-located='true']::after {
+  content: '';
+  position: absolute;
+  inset: -7px;
+  border: 2px solid rgba(37, 99, 235, 0.92);
+  border-radius: calc(var(--node-radius) + 7px);
+  pointer-events: none;
+  animation: locate-node-pulse 0.95s ease-out 2;
+}
+
+.mobile-task {
+  position: relative;
+}
+
+.mobile-task[data-located='true']::after {
+  inset: -5px;
+  border-radius: calc(var(--node-radius) + 5px);
+}
+
+.world-pan.is-locating {
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes locate-node-pulse {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  65% {
+    opacity: 0.4;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-anchor[data-located='true']::after,
+  .mobile-task[data-located='true']::after {
+    animation: none;
+  }
+
+  .world-pan.is-locating {
+    transition: none;
+  }
+}

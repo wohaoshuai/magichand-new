@@ -81,6 +81,15 @@ export function WarningIcon(props: IconProps) {
   )
 }
 
+export function EditIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12.6 4.6 15.4 7.4 7.8 15H5v-2.8l7.6-7.6Z" />
+      <path d="m11.2 6 2.8 2.8" />
+    </svg>
+  )
+}
+
 export function CopyIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
@@ -90,11 +99,105 @@ export function CopyIcon(props: IconProps) {
   )
 }
 
+export function StopIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="5.2" y="5.2" width="9.6" height="9.6" rx="1.6" />
+    </svg>
+  )
+}
+
+export function PlayIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M6.6 4.4 15.4 10l-8.8 5.6V4.4Z" />
+    </svg>
+  )
+}
+
+export function RetryIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M15.7 6.7A6.2 6.2 0 1 0 16.1 11" />
+      <path d="M15.9 3.4v3.6h-3.6" />
+    </svg>
+  )
+}
+
+export function ArchiveIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.2" y="4" width="13.6" height="3.8" rx="1" />
+      <path d="M4.8 7.8v6.7A1.5 1.5 0 0 0 6.3 16h7.4a1.5 1.5 0 0 0 1.5-1.5V7.8M8 11.6h4" />
+    </svg>
+  )
+}
+
+export function RestoreIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4.4 7.2A6.2 6.2 0 1 1 4 10.5" />
+      <path d="M4.2 3.6v3.8h3.8" />
+    </svg>
+  )
+}
+
 export function RuntimeIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
       <circle cx="10" cy="10" r="6.3" />
       <circle cx="10" cy="10" r="2.1" fill="currentColor" stroke="none" />
+    </svg>
+  )
+}
+
+export function FilterIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M3.6 4.8h12.8L11.7 10v4.2l-3.4 1.6V10L3.6 4.8Z" />
+    </svg>
+  )
+}
+
+export function GanttIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="3.4" y="4.2" width="7.2" height="2.6" rx="1.3" />
+      <rect x="7.2" y="8.7" width="8.4" height="2.6" rx="1.3" />
+      <rect x="5" y="13.2" width="6.2" height="2.6" rx="1.3" />
+    </svg>
+  )
+}
+
+export function ExpandIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M12.2 3.8h4v4M16.2 3.8 11 9M7.8 16.2h-4v-4M3.8 16.2 9 11" />
+    </svg>
+  )
+}
+
+export function CollapseIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M11 9h4.6v4.6M15.6 9 10 14.6M9 11H4.4V6.4M4.4 11 10 5.4" />
+    </svg>
+  )
+}
+
+export function MoonIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M16.1 12.2A6.6 6.6 0 0 1 7.8 3.9 6.9 6.9 0 1 0 16.1 12.2Z" />
+    </svg>
+  )
+}
+
+export function SunIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="10" cy="10" r="3.2" />
+      <path d="M10 3v1.6M10 15.4V17M3 10h1.6M15.4 10H17M5 5l1.2 1.2M13.8 13.8 15 15M15 5l-1.2 1.2M6.2 13.8 5 15" />
     </svg>
   )
 }

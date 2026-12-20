@@ -1,22 +1,97 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ForestState, TaskNode } from '../shared/types'
+import type { ForestState, NodeCreateMode, SessionRecord, TaskNode } from '../shared/types'
 import { ActivityPanel } from './components/ActivityPanel'
+import { ArchivePanel } from './components/ArchivePanel'
+import { CompletionCenter, CompletionToasts } from './components/CompletionCenter'
 import { Composer } from './components/Composer'
 import { FocusOverlay } from './components/FocusOverlay'
 import { ForestCanvas } from './components/ForestCanvas'
+import { GanttPanel } from './components/GanttPanel'
+import { MindmapPanel } from './components/MindmapPanel'
 import { MobileForest } from './components/MobileForest'
 import { NoticeStack } from './components/NoticeStack'
+import { RenameDialog } from './components/RenameDialog'
 import { RuntimePopover } from './components/RuntimePopover'
 import { TopBar } from './components/TopBar'
+import { useCompletions } from './hooks/useCompletions'
 import { useForest } from './hooks/useForest'
 import { useMediaQuery } from './hooks/useMediaQuery'
 import { useTextScale } from './hooks/useTextScale'
+import { useTheme } from './hooks/useTheme'
+import { partitionForest } from './lib/archive'
+import type { CompletionAlert, CompletionItem } from './lib/completions'
 import { countTasks } from './lib/format'
-import type { Rect } from './lib/motion'
+import {
+  countNodeFilters,
+  filterNodes,
+  leavesFilterAfterRead,
+  matchesNodeFilter,
+  nodeFilterForProject,
+  readStoredNodeFiltersByProject,
+  serializeNodeFiltersByProject,
+  setNodeFilterForProject,
+  EMPTY_NODE_FILTER,
+  NODE_FILTERS_BY_PROJECT_STORAGE_KEY,
+  ROOT_FILTER_SCOPE,
+  type NodeFilterByProject,
+  type NodeFilterState,
+} from './lib/node-filter'
+import { ancestorsOf } from './lib/layout'
+import { editResultToast, type NodeEditOptions } from './lib/node-edit'
+import { hasUnreadResult } from './lib/read-state'
+import { isPerspectiveId, type PerspectiveId } from './lib/perspective'
+import type { LocateRequest } from './lib/locate'
+import { prefersReducedMotion, type Rect } from './lib/motion'
 
 interface FocusState {
   nodeId: string
   origin: Rect
+}
+
+const FOLD_STORAGE_KEY = 'magichand:folded'
+const PERSPECTIVE_STORAGE_KEY = 'magichand:perspective'
+
+function readFoldedBySession(): Record<string, string[]> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(FOLD_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object') return {}
+    const result: Record<string, string[]> = {}
+    for (const [sessionId, ids] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!sessionId || !Array.isArray(ids)) continue
+      result[sessionId] = ids.filter((id): id is string => typeof id === 'string')
+    }
+    return result
+  } catch {
+    return {}
+  }
+}
+
+function readPerspective(): PerspectiveId {
+  if (typeof window === 'undefined') return 'flow'
+  try {
+    const stored = window.localStorage.getItem(PERSPECTIVE_STORAGE_KEY)
+    return isPerspectiveId(stored) ? stored : 'flow'
+  } catch {
+    return 'flow'
+  }
+}
+
+function readInitialNodeFilters(): NodeFilterByProject {
+  if (typeof window === 'undefined') return {}
+  try {
+    const storedView = window.localStorage.getItem('magichand:view')
+    const legacySessionId =
+      storedView === 'root' || !storedView ? ROOT_FILTER_SCOPE : storedView
+    return readStoredNodeFiltersByProject(
+      (key) => window.localStorage.getItem(key),
+      legacySessionId,
+    )
+  } catch {
+    return {}
+  }
 }
 
 function LoadingScreen({ error }: { error: string | null }) {
@@ -39,28 +114,108 @@ function LoadingScreen({ error }: { error: string | null }) {
 }
 
 export default function App() {
-  const { state, connection, loadError, createTask, createNote, decideApproval } = useForest()
+  const {
+    state,
+    connection,
+    loadError,
+    createTask,
+    createNote,
+    createNode,
+    updateNodeContent,
+    markNodeRead,
+    retryNode,
+    stopNode,
+    resumeNode,
+    askNode,
+    renameSession,
+    archiveSession,
+    restoreSession,
+    decideApproval,
+  } = useForest()
   const mobile = useMediaQuery('(max-width: 900px)')
   const {
     scale: textScale,
+    setScale: setTextScale,
     stepScale,
     canDecrease: canDecreaseTextSize,
     canIncrease: canIncreaseTextSize,
   } = useTextScale()
+  const { theme, toggleTheme } = useTheme()
   const [selectedSessionId, setSelectedSessionId] = useState<string | null | undefined>(undefined)
   const initialized = useRef(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
   const [activityOpen, setActivityOpen] = useState(false)
+  const [ganttOpen, setGanttOpen] = useState(false)
+  const [completionsOpen, setCompletionsOpen] = useState(false)
+  const [mindmapOpen, setMindmapOpen] = useState(false)
+  const [archivedOpen, setArchivedOpen] = useState(false)
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
+  const [perspective, setPerspectiveState] = useState<PerspectiveId>(readPerspective)
+  const [nodeFiltersByProject, setNodeFiltersByProject] =
+    useState<NodeFilterByProject>(readInitialNodeFilters)
+  const filterScope = selectedSessionId ?? ROOT_FILTER_SCOPE
+  const nodeFilter = nodeFiltersByProject[filterScope] ?? EMPTY_NODE_FILTER
+  const [foldedBySession, setFoldedBySession] = useState<Record<string, string[]>>(
+    readFoldedBySession,
+  )
   const [focus, setFocus] = useState<FocusState | null>(null)
   const [focusClosing, setFocusClosing] = useState(false)
+  const [locateRequest, setLocateRequest] = useState<LocateRequest | null>(null)
+  const locateTokenRef = useRef(0)
+  const mobileLocateTokenRef = useRef(0)
   const [toast, setToast] = useState<string | null>(null)
   const toastTimer = useRef<number | null>(null)
+  const markingReadRef = useRef<Set<string>>(new Set())
 
   const showToast = useCallback((message: string) => {
     setToast(message)
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(null), 5_000)
   }, [])
+
+  const setPerspective = useCallback((next: PerspectiveId) => {
+    setPerspectiveState(next)
+    try {
+      window.localStorage.setItem(PERSPECTIVE_STORAGE_KEY, next)
+    } catch {
+      // Persistence is optional.
+    }
+  }, [])
+
+  const updateNodeFilterForProject = useCallback(
+    (sessionId: string | null | undefined, next: NodeFilterState) => {
+      setNodeFiltersByProject((previous) => {
+        const updated = setNodeFilterForProject(previous, sessionId, next)
+        try {
+          window.localStorage.setItem(
+            NODE_FILTERS_BY_PROJECT_STORAGE_KEY,
+            serializeNodeFiltersByProject(updated),
+          )
+        } catch {
+          // Persistence is optional.
+        }
+        return updated
+      })
+    },
+    [],
+  )
+
+  const setNodeFilter = useCallback(
+    (next: NodeFilterState) => {
+      updateNodeFilterForProject(filterScope, next)
+    },
+    [filterScope, updateNodeFilterForProject],
+  )
+
+  const clearNodeFilter = useCallback(() => {
+    updateNodeFilterForProject(filterScope, EMPTY_NODE_FILTER)
+  }, [filterScope, updateNodeFilterForProject])
+
+  // Perspective control was removed from the desktop top bar; keep desktop on
+  // Flow so an older saved perspective can never strand the tree view.
+  useEffect(() => {
+    if (!mobile && perspective !== 'flow') setPerspective('flow')
+  }, [mobile, perspective, setPerspective])
 
   const handleTextScaleStep = useCallback(
     (direction: -1 | 1) => {
@@ -77,51 +232,108 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    try {
+      window.localStorage.setItem(FOLD_STORAGE_KEY, JSON.stringify(foldedBySession))
+    } catch {
+      // Private browsing or a full quota should never break the map.
+    }
+  }, [foldedBySession])
+
+  const partition = useMemo(() => (state ? partitionForest(state) : null), [state])
+  const visibleState = partition?.activeState ?? null
+  const {
+    items: completionItems,
+    unseenKeys: unseenCompletionKeys,
+    alerts: completionAlerts,
+    markAllCompletionsSeen,
+    markNodeCompletionsSeen,
+    dismissCompletionAlert,
+    clearCompletionAlerts,
+  } = useCompletions(visibleState)
+
+  useEffect(() => {
     if (!state || initialized.current) return
     initialized.current = true
+    const active = state.sessions.filter((session) => !session.archivedAt)
     let next: string | null
     const stored = window.localStorage.getItem('magichand:view')
     if (stored === 'root') {
       next = null
-    } else if (stored && state.sessions.some((session) => session.id === stored)) {
+    } else if (stored && active.some((session) => session.id === stored)) {
       next = stored
     } else {
-      next = state.sessions[0]?.id ?? null
+      next = active[0]?.id ?? null
     }
     setSelectedSessionId(next)
   }, [state])
+
+  // If the tree being viewed is archived (here or in another tab), move to
+  // another active tree instead of leaving the canvas on an empty selection.
+  useEffect(() => {
+    if (!state || selectedSessionId === undefined || selectedSessionId === null) return
+    const current = state.sessions.find((session) => session.id === selectedSessionId)
+    if (current && !current.archivedAt) return
+    const next = state.sessions.find((session) => !session.archivedAt)?.id ?? null
+    setSelectedSessionId(next)
+    try {
+      window.localStorage.setItem('magichand:view', next ?? 'root')
+    } catch {
+      // Persistence is optional.
+    }
+  }, [state, selectedSessionId])
 
   const selectSession = useCallback((id: string | null) => {
     setSelectedSessionId(id)
     setRuntimeOpen(false)
     setActivityOpen(false)
+    setGanttOpen(false)
+    setCompletionsOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen(false)
     window.localStorage.setItem('magichand:view', id ?? 'root')
   }, [])
 
   const activeSession = useMemo(
     () =>
       selectedSessionId
-        ? state?.sessions.find((session) => session.id === selectedSessionId)
+        ? visibleState?.sessions.find((session) => session.id === selectedSessionId)
         : undefined,
-    [selectedSessionId, state?.sessions],
+    [selectedSessionId, visibleState?.sessions],
   )
   const activeNodes = useMemo(
     () =>
       selectedSessionId
-        ? (state?.nodes.filter((node) => node.sessionId === selectedSessionId) ?? [])
+        ? (visibleState?.nodes.filter((node) => node.sessionId === selectedSessionId) ?? [])
         : [],
-    [selectedSessionId, state?.nodes],
+    [selectedSessionId, visibleState?.nodes],
   )
-  const taskCounts = useMemo(() => countTasks(state?.nodes ?? []), [state?.nodes])
+  // The filter dropdown summarizes the current tree, or the whole forest when
+  // the forest index is selected.
+  const filterScopeNodes = selectedSessionId ? activeNodes : visibleState?.nodes ?? []
+  const filterCounts = useMemo(() => countNodeFilters(filterScopeNodes), [filterScopeNodes])
+  const filterVisibleCount = useMemo(
+    () => filterNodes(filterScopeNodes, nodeFilter).length,
+    [filterScopeNodes, nodeFilter],
+  )
+  const taskCounts = useMemo(() => countTasks(visibleState?.nodes ?? []), [visibleState?.nodes])
+  const activeFoldedIds = useMemo(
+    () => new Set(selectedSessionId ? foldedBySession[selectedSessionId] ?? [] : []),
+    [foldedBySession, selectedSessionId],
+  )
 
-  const focusNode = focus ? state?.nodes.find((node) => node.id === focus.nodeId) : undefined
+  const focusNode = focus
+    ? visibleState?.nodes.find((node) => node.id === focus.nodeId)
+    : undefined
   const focusSession = focusNode
-    ? state?.sessions.find((session) => session.id === focusNode.sessionId)
+    ? visibleState?.sessions.find((session) => session.id === focusNode.sessionId)
     : undefined
   const focusNodes = focusNode
-    ? state?.nodes.filter((node) => node.sessionId === focusNode.sessionId) ?? []
+    ? visibleState?.nodes.filter((node) => node.sessionId === focusNode.sessionId) ?? []
     : []
   const focusIndex = focusNodes.findIndex((node) => node.id === focusNode?.id)
+  const renamingSession = renamingSessionId
+    ? state?.sessions.find((session) => session.id === renamingSessionId)
+    : undefined
 
   useEffect(() => {
     if (focus && state && !focusNode) {
@@ -130,25 +342,314 @@ export default function App() {
     }
   }, [focus, focusNode, state])
 
-  const openTask = useCallback((node: TaskNode, rect: DOMRect) => {
+  // Opening a node also acknowledges its row in the cross-tree Done inbox.
+  const focusedNodeId = focusNode?.id
+  useEffect(() => {
+    if (focusedNodeId) markNodeCompletionsSeen(focusedNodeId)
+  }, [focusedNodeId, markNodeCompletionsSeen])
+
+  // Explicit acknowledgement: opening a node or selecting its Activity row.
+  // Nothing else clears the unread marker, so a NEW highlight never fades on
+  // its own while the panel is open, refreshed, or reopened.
+  const markNodeAsRead = useCallback(
+    (node: TaskNode) => {
+      if (!hasUnreadResult(node) || markingReadRef.current.has(node.id)) return
+      const nodeId = node.id
+      markingReadRef.current.add(nodeId)
+      markNodeRead(nodeId)
+        .catch(() => {
+          // Leave the marker in place so a later open or click can retry.
+        })
+        .finally(() => {
+          markingReadRef.current.delete(nodeId)
+        })
+    },
+    [markNodeRead],
+  )
+
+  // Opening a node counts as reading its result. This also covers a result that
+  // arrives while its Focus overlay is already open.
+  useEffect(() => {
+    if (!focus || !focusNode) return
+    markNodeAsRead(focusNode)
+  }, [focus, focusNode, markNodeAsRead])
+
+  const openTask = useCallback(
+    (node: TaskNode, rect: DOMRect) => {
+      selectSession(node.sessionId)
+      setFocusClosing(false)
+      setFocus({
+        nodeId: node.id,
+        origin: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      })
+    },
+    [selectSession],
+  )
+
+  // Focusing a node from Activity moves the camera and highlights the card;
+  // it never opens the detail overlay. Ancestors are unfolded so the card is
+  // actually rendered in the Flow tree.
+  const locateNode = useCallback(
+    (node: TaskNode, options?: { force?: boolean }) => {
+      // Use the target project's own saved filter: opening a node in another
+      // tree must not clear or inspect the tree we are leaving.
+      const targetFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
+      // Clicking an Activity row also marks the node read, so a NEW result can
+      // drop out of the current filter right away. Keep that filter on and let
+      // the card leave instead of revealing the full tree or moving the camera
+      // to a card that is about to disappear. Notification focus does not mark
+      // the result read, so it can always move the camera to the card.
+      const leavesFilter = options?.force ? false : leavesFilterAfterRead(node, targetFilter)
+      // Keep the filter when the target is already visible; if the filter hides
+      // it, clear that project's filter so locating lands on a rendered card.
+      if (!matchesNodeFilter(node, targetFilter)) {
+        updateNodeFilterForProject(node.sessionId, EMPTY_NODE_FILTER)
+      }
+      setFoldedBySession((previous) => {
+        const current = previous[node.sessionId]
+        if (!current?.length) return previous
+        const ancestors = ancestorsOf(visibleState?.nodes ?? [], node.id)
+        ancestors.delete(node.id)
+        if (![...ancestors].some((id) => current.includes(id))) return previous
+        return {
+          ...previous,
+          [node.sessionId]: current.filter((id) => !ancestors.has(id)),
+        }
+      })
+      selectSession(node.sessionId)
+      setFocus(null)
+      setFocusClosing(false)
+      if (!leavesFilter) {
+        locateTokenRef.current += 1
+        setLocateRequest({
+          nodeId: node.id,
+          sessionId: node.sessionId,
+          token: locateTokenRef.current,
+        })
+      }
+    },
+    [nodeFiltersByProject, selectSession, updateNodeFilterForProject, visibleState?.nodes],
+  )
+
+  // Every newly created node (new task, note, thought or child node) should
+  // come into view instead of landing off-screen. Reuse the camera-locate
+  // request so desktop pans/centers and mobile scrolls with the same highlight.
+  const locateCreatedNode = useCallback(
+    (node: TaskNode, nodes: readonly TaskNode[]) => {
+      const targetFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
+      if (!matchesNodeFilter(node, targetFilter)) {
+        updateNodeFilterForProject(node.sessionId, EMPTY_NODE_FILTER)
+      }
+      setFoldedBySession((previous) => {
+        const current = previous[node.sessionId]
+        if (!current?.length) return previous
+        const ancestors = ancestorsOf([...nodes], node.id)
+        ancestors.delete(node.id)
+        if (![...ancestors].some((id) => current.includes(id))) return previous
+        return {
+          ...previous,
+          [node.sessionId]: current.filter((id) => !ancestors.has(id)),
+        }
+      })
+      selectSession(node.sessionId)
+      setFocus(null)
+      setFocusClosing(false)
+      locateTokenRef.current += 1
+      setLocateRequest({
+        nodeId: node.id,
+        sessionId: node.sessionId,
+        token: locateTokenRef.current,
+      })
+    },
+    [nodeFiltersByProject, selectSession, updateNodeFilterForProject],
+  )
+
+  // On mobile there is no pannable canvas; scroll the matching card into view
+  // and apply the same highlight pulse used by the desktop tree.
+  useEffect(() => {
+    if (!mobile || !locateRequest) return
+    if (selectedSessionId !== locateRequest.sessionId) return
+    if (mobileLocateTokenRef.current === locateRequest.token) return
+    mobileLocateTokenRef.current = locateRequest.token
+
+    let cancelled = false
+    let frame = 0
+    let removeTimer = 0
+    let cleanup = () => {}
+    const started = performance.now()
+    const findTarget = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]')).find(
+        (element) => element.dataset.taskId === locateRequest.nodeId,
+      )
+    const tryLocate = () => {
+      if (cancelled) return
+      const target = findTarget()
+      if (!target) {
+        if (performance.now() - started < 2500) frame = requestAnimationFrame(tryLocate)
+        return
+      }
+      target.setAttribute('data-located', 'true')
+      target.scrollIntoView({
+        behavior: prefersReducedMotion() ? 'auto' : 'smooth',
+        block: 'center',
+        inline: 'nearest',
+      })
+      removeTimer = window.setTimeout(() => {
+        target.removeAttribute('data-located')
+      }, 2600)
+    }
+    cleanup = () => {
+      cancelled = true
+      cancelAnimationFrame(frame)
+      window.clearTimeout(removeTimer)
+      document
+        .querySelectorAll<HTMLElement>('[data-located="true"]')
+        .forEach((element) => element.removeAttribute('data-located'))
+    }
+    frame = requestAnimationFrame(tryLocate)
+    return cleanup
+  }, [locateRequest, mobile, selectedSessionId])
+
+  const openCompletions = useCallback(() => {
     setRuntimeOpen(false)
     setActivityOpen(false)
-    setFocusClosing(false)
-    setFocus({
-      nodeId: node.id,
-      origin: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-    })
-  }, [])
+    setGanttOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen(false)
+    clearCompletionAlerts()
+    setCompletionsOpen(true)
+  }, [clearCompletionAlerts])
+
+  const closeCompletions = useCallback(() => {
+    setCompletionsOpen(false)
+    markAllCompletionsSeen()
+  }, [markAllCompletionsSeen])
 
   const toggleRuntime = useCallback(() => {
     setActivityOpen(false)
+    setGanttOpen(false)
+    setCompletionsOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen(false)
     setRuntimeOpen((open) => !open)
   }, [])
 
   const toggleActivity = useCallback(() => {
     setRuntimeOpen(false)
+    setGanttOpen(false)
+    setCompletionsOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen(false)
     setActivityOpen((open) => !open)
   }, [])
+
+  const openGanttFromRuntime = useCallback(() => {
+    setRuntimeOpen(false)
+    setActivityOpen(false)
+    setCompletionsOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen(false)
+    setGanttOpen(true)
+  }, [])
+
+  const toggleMindmap = useCallback(() => {
+    setRuntimeOpen(false)
+    setActivityOpen(false)
+    setGanttOpen(false)
+    setCompletionsOpen(false)
+    setArchivedOpen(false)
+    setMindmapOpen((open) => !open)
+  }, [])
+
+  const toggleArchived = useCallback(() => {
+    setRuntimeOpen(false)
+    setActivityOpen(false)
+    setGanttOpen(false)
+    setCompletionsOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen((open) => !open)
+  }, [])
+
+  const openRenameSession = useCallback((session: SessionRecord) => {
+    setRuntimeOpen(false)
+    setActivityOpen(false)
+    setGanttOpen(false)
+    setCompletionsOpen(false)
+    setMindmapOpen(false)
+    setArchivedOpen(false)
+    setRenamingSessionId(session.id)
+  }, [])
+
+  const handleOpenCompletion = useCallback(
+    (item: CompletionItem, rect: DOMRect) => {
+      setCompletionsOpen(false)
+      markAllCompletionsSeen()
+      openTask(item.node, rect)
+    },
+    [markAllCompletionsSeen, openTask],
+  )
+
+  const handleOpenCompletionAlert = useCallback(
+    (alert: CompletionAlert) => {
+      dismissCompletionAlert(alert.id)
+      if (alert.items.length === 1) {
+        const item = alert.items[0]
+        const origin =
+          typeof DOMRect !== 'undefined'
+            ? new DOMRect(window.innerWidth / 2, 84, 0, 0)
+            : ({ left: window.innerWidth / 2, top: 84, width: 0, height: 0 } as DOMRect)
+        openTask(item.node, origin)
+        return
+      }
+      openCompletions()
+    },
+    [dismissCompletionAlert, openCompletions, openTask],
+  )
+
+  // Focusing from a notification or the finished inbox moves the camera to the
+  // node without opening its detail overlay. The result stays unread until the
+  // node is actually opened, so it remains highlighted on the map.
+  const handleFocusCompletion = useCallback(
+    (item: CompletionItem) => {
+      markNodeCompletionsSeen(item.node.id)
+      locateNode(item.node, { force: true })
+    },
+    [locateNode, markNodeCompletionsSeen],
+  )
+
+  const handleFocusCompletionAlert = useCallback(
+    (alert: CompletionAlert) => {
+      dismissCompletionAlert(alert.id)
+      const item = alert.items[0]
+      if (!item) return
+      handleFocusCompletion(item)
+    },
+    [dismissCompletionAlert, handleFocusCompletion],
+  )
+
+  const handleToggleFold = useCallback((sessionId: string, nodeId: string) => {
+    setFoldedBySession((previous) => {
+      const current = previous[sessionId] ?? []
+      const next = current.includes(nodeId)
+        ? current.filter((id) => id !== nodeId)
+        : [...current, nodeId]
+      return { ...previous, [sessionId]: next }
+    })
+  }, [])
+
+  const handleSetFolded = useCallback((sessionId: string, nodeIds: string[]) => {
+    setFoldedBySession((previous) => ({
+      ...previous,
+      [sessionId]: [...new Set(nodeIds)],
+    }))
+  }, [])
+
+  const handleToggleActiveFold = useCallback(
+    (nodeId: string) => {
+      if (selectedSessionId) handleToggleFold(selectedSessionId, nodeId)
+    },
+    [handleToggleFold, selectedSessionId],
+  )
 
   const handleCreate = useCallback(
     async (prompt: string, mode: 'inherit' | 'new') => {
@@ -159,14 +660,14 @@ export default function App() {
           mode,
           sessionId: mode === 'inherit' ? activeSession?.id ?? null : null,
         })
-        if (response.session.id !== selectedSessionId) selectSession(response.session.id)
+        locateCreatedNode(response.node, response.state.nodes)
         return true
       } catch (error) {
         showToast(error instanceof Error ? error.message : 'Could not create the task.')
         return false
       }
     },
-    [activeSession?.id, createTask, selectedSessionId, selectSession, showToast, state],
+    [activeSession?.id, createTask, locateCreatedNode, showToast, state],
   )
 
   const handleCreateNote = useCallback(
@@ -176,7 +677,8 @@ export default function App() {
         return false
       }
       try {
-        await createNote({ sessionId: activeSession.id, content })
+        const response = await createNote({ sessionId: activeSession.id, content })
+        locateCreatedNode(response.node, response.state.nodes)
         showToast('Note queued — the agent will read it and decide what to do.')
         return true
       } catch (error) {
@@ -184,11 +686,161 @@ export default function App() {
         return false
       }
     },
-    [activeSession, createNote, showToast],
+    [activeSession, createNote, locateCreatedNode, showToast],
+  )
+
+  const handleCreateChild = useCallback(
+    async (parent: TaskNode, content: string, mode: NodeCreateMode) => {
+      try {
+        const response = await createNode({
+          sessionId: parent.sessionId,
+          parentId: parent.id,
+          content,
+          mode,
+        })
+        locateCreatedNode(response.node, response.state.nodes)
+        showToast(
+          mode === 'agent'
+            ? 'Child node sent to the agent with its tree position.'
+            : 'Thought added to the map.',
+        )
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not add the child node.')
+        return false
+      }
+    },
+    [createNode, locateCreatedNode, showToast],
+  )
+
+  const handleRetryNode = useCallback(
+    async (node: TaskNode) => {
+      try {
+        await retryNode(node.id)
+        showToast(
+          node.finishReason === 'interrupted'
+            ? 'Continue queued — the agent will pick up from saved progress.'
+            : 'Retry queued — the agent will run this node again.',
+        )
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not retry the failed task.')
+        return false
+      }
+    },
+    [retryNode, showToast],
+  )
+
+  const handleStopNode = useCallback(
+    async (node: TaskNode) => {
+      try {
+        await stopNode(node.id)
+        showToast('Task stopped — saved progress is kept. Resume it any time.')
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not stop this task.')
+        return false
+      }
+    },
+    [showToast, stopNode],
+  )
+
+  const handleResumeNode = useCallback(
+    async (node: TaskNode) => {
+      try {
+        await resumeNode(node.id)
+        showToast('Resume queued — the agent will continue from saved progress.')
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not resume this task.')
+        return false
+      }
+    },
+    [resumeNode, showToast],
+  )
+
+  const handleAskNode = useCallback(
+    async (node: TaskNode) => {
+      try {
+        await askNode(node.id)
+        showToast('Sent to the agent — it will read this node in its tree position.')
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not send this node to the agent.')
+        return false
+      }
+    },
+    [askNode, showToast],
+  )
+
+  const handleEditNode = useCallback(
+    async (node: TaskNode, content: string, options?: NodeEditOptions) => {
+      try {
+        const reevaluate = options?.reevaluate === true
+        const response = await updateNodeContent(node.id, content, reevaluate)
+        showToast(editResultToast(response.node, reevaluate))
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not update the node.')
+        return false
+      }
+    },
+    [showToast, updateNodeContent],
+  )
+
+  const handleArchiveSession = useCallback(
+    async (session: SessionRecord) => {
+      try {
+        const response = await archiveSession(session.id)
+        if (selectedSessionId === session.id) {
+          const next = response.state.sessions.find((item) => !item.archivedAt)?.id ?? null
+          setSelectedSessionId(next)
+          try {
+            window.localStorage.setItem('magichand:view', next ?? 'root')
+          } catch {
+            // Persistence is optional.
+          }
+        }
+        showToast(`Archived "${session.title}". Restore it from Archived trees.`)
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not archive this tree.')
+        return false
+      }
+    },
+    [archiveSession, selectedSessionId, showToast],
+  )
+
+  const handleRestoreSession = useCallback(
+    async (session: SessionRecord) => {
+      try {
+        await restoreSession(session.id)
+        showToast(`Restored "${session.title}" to the active forest.`)
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not restore this tree.')
+        return false
+      }
+    },
+    [restoreSession, showToast],
+  )
+
+  const handleRenameSession = useCallback(
+    async (session: SessionRecord, title: string) => {
+      try {
+        const response = await renameSession(session.id, title)
+        showToast(`Renamed tree to "${response.session.title}".`)
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not rename this tree.')
+        return false
+      }
+    },
+    [renameSession, showToast],
   )
 
   const handleDecide = useCallback(
-    async (id: string, decision: 'allowed-once' | 'rejected' | 'cancelled') => {
+    async (id: string, decision: 'allowed-once' | 'always' | 'rejected' | 'cancelled') => {
       try {
         await decideApproval(id, decision)
       } catch (error) {
@@ -198,25 +850,21 @@ export default function App() {
     [decideApproval, showToast],
   )
 
-  const focusComposer = useCallback(() => {
-    requestAnimationFrame(() => {
-      const input = document.getElementById('composer-input') as HTMLTextAreaElement | null
-      input?.focus()
-    })
-  }, [])
-
-  if (!state || selectedSessionId === undefined) {
+  if (!state || !visibleState || !partition || selectedSessionId === undefined) {
     return <LoadingScreen error={connection === 'reconnecting' ? 'Reconnecting to the local API…' : loadError} />
   }
 
-  const showIndex = () => selectSession(null)
-  const showTasks = () => {
-    if (selectedSessionId !== null) return
-    if (state.sessions[0]) selectSession(state.sessions[0].id)
-    else focusComposer()
-  }
   const focusOpen = focus !== null && focusNode !== undefined
-  const readableState: ForestState = state
+  const modalOpen =
+    focusOpen ||
+    runtimeOpen ||
+    activityOpen ||
+    ganttOpen ||
+    completionsOpen ||
+    mindmapOpen ||
+    archivedOpen ||
+    Boolean(renamingSession)
+  const readableState: ForestState = visibleState
   const activeCount = taskCounts.running + taskCounts.queued
   const metaParts = [
     `${readableState.sessions.length} ${readableState.sessions.length === 1 ? 'tree' : 'trees'}`,
@@ -232,23 +880,36 @@ export default function App() {
     <div
       className={`app-shell ${focusOpen ? 'is-focus-open' : ''} ${
         focusClosing ? 'is-focus-closing' : ''
-      }`}
+      } ${textScale >= 1.35 ? 'is-text-large' : ''} ${modalOpen ? 'is-modal-open' : ''}`}
     >
       <TopBar
         runtime={readableState.runtime}
         connection={connection}
+        sessions={readableState.sessions}
+        nodes={readableState.nodes}
         selectedSessionId={selectedSessionId}
-        hasSessions={readableState.sessions.length > 0}
         activeCount={activeCount}
-        onNewTask={focusComposer}
+        archivedCount={partition.archivedSessions.length}
         onRuntime={toggleRuntime}
         onActivity={toggleActivity}
-        onShowIndex={showIndex}
-        onShowTasks={showTasks}
+        onSelectSession={selectSession}
+        onRenameSession={openRenameSession}
+        onArchiveSession={handleArchiveSession}
+        onShowArchived={toggleArchived}
+        showFilter={!mobile && readableState.nodes.length > 0}
+        filter={nodeFilter}
+        filterCounts={filterCounts}
+        filterVisibleCount={filterVisibleCount}
+        filterTotalCount={filterScopeNodes.length}
+        onFilterChange={setNodeFilter}
+        onClearFilter={clearNodeFilter}
         textScale={textScale}
         canDecreaseTextSize={canDecreaseTextSize}
         canIncreaseTextSize={canIncreaseTextSize}
         onTextScaleStep={handleTextScaleStep}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        showTreeSwitcher={!mobile}
       />
 
       {mobile ? (
@@ -258,7 +919,19 @@ export default function App() {
           onSelectSession={selectSession}
           onOpenTask={openTask}
           onActivity={toggleActivity}
+          onMindmap={toggleMindmap}
+          onCreateChild={handleCreateChild}
+          scale={textScale}
           blurred={focusOpen}
+          perspective={perspective}
+          onPerspectiveChange={setPerspective}
+          filter={nodeFilter}
+          onFilterChange={setNodeFilter}
+          onClearFilter={clearNodeFilter}
+          archivedCount={partition.archivedSessions.length}
+          onArchiveSession={handleArchiveSession}
+          onRenameSession={openRenameSession}
+          onShowArchived={toggleArchived}
         />
       ) : (
         <ForestCanvas
@@ -266,6 +939,18 @@ export default function App() {
           selectedSessionId={selectedSessionId}
           onSelectSession={selectSession}
           onOpenTask={openTask}
+          onCreateChild={handleCreateChild}
+          foldedIds={activeFoldedIds}
+          onToggleFold={handleToggleActiveFold}
+          scale={textScale}
+          perspective={perspective}
+          filter={nodeFilter}
+          onClearFilter={clearNodeFilter}
+          archivedCount={partition.archivedSessions.length}
+          onArchiveSession={handleArchiveSession}
+          onRenameSession={openRenameSession}
+          onShowArchived={toggleArchived}
+          locateRequest={locateRequest}
         />
       )}
 
@@ -283,11 +968,18 @@ export default function App() {
 
       <NoticeStack
         runtime={readableState.runtime}
-        sessions={readableState.sessions}
+        sessions={state.sessions}
         toast={toast}
         onDismissToast={() => setToast(null)}
         onDecide={handleDecide}
-      />
+      >
+        <CompletionToasts
+          alerts={completionAlerts}
+          onDismiss={dismissCompletionAlert}
+          onOpen={handleOpenCompletionAlert}
+          onFocus={handleFocusCompletionAlert}
+        />
+      </NoticeStack>
 
       {runtimeOpen && (
         <RuntimePopover
@@ -298,14 +990,71 @@ export default function App() {
           canDecreaseTextSize={canDecreaseTextSize}
           canIncreaseTextSize={canIncreaseTextSize}
           onTextScaleStep={handleTextScaleStep}
+          onTextScaleChange={setTextScale}
+          onOpenGantt={openGanttFromRuntime}
         />
       )}
 
       {activityOpen && (
         <ActivityPanel
           state={readableState}
+          selectedSessionId={selectedSessionId}
           onClose={() => setActivityOpen(false)}
-          onSelectSession={selectSession}
+          onFocusNode={locateNode}
+          onMarkRead={markNodeAsRead}
+        />
+      )}
+
+      {ganttOpen && (
+        <GanttPanel
+          state={readableState}
+          selectedSessionId={selectedSessionId}
+          onClose={() => setGanttOpen(false)}
+          onFocusNode={locateNode}
+        />
+      )}
+
+      {completionsOpen && (
+        <CompletionCenter
+          items={completionItems}
+          unseenKeys={unseenCompletionKeys}
+          selectedSessionId={selectedSessionId}
+          onClose={closeCompletions}
+          onOpenNode={handleOpenCompletion}
+          onFocusNode={handleFocusCompletion}
+        />
+      )}
+
+      {mindmapOpen && (
+        <MindmapPanel
+          state={readableState}
+          selectedSessionId={selectedSessionId}
+          foldedBySession={foldedBySession}
+          onToggleFold={handleToggleFold}
+          onSetFolded={handleSetFolded}
+          onClose={() => setMindmapOpen(false)}
+          onOpenTask={openTask}
+          onCreateChild={handleCreateChild}
+          onEditNode={handleEditNode}
+          perspective={perspective}
+          onPerspectiveChange={setPerspective}
+        />
+      )}
+
+      {archivedOpen && (
+        <ArchivePanel
+          state={state}
+          onClose={() => setArchivedOpen(false)}
+          onRestore={handleRestoreSession}
+          onRename={openRenameSession}
+        />
+      )}
+
+      {renamingSession && (
+        <RenameDialog
+          session={renamingSession}
+          onClose={() => setRenamingSessionId(null)}
+          onRename={(title) => handleRenameSession(renamingSession, title)}
         />
       )}
 
@@ -320,6 +1069,13 @@ export default function App() {
             setFocus(null)
             setFocusClosing(false)
           }}
+          onCreateChild={handleCreateChild}
+          onAskNode={handleAskNode}
+          onEditNode={handleEditNode}
+          onRetryNode={handleRetryNode}
+          onStopNode={handleStopNode}
+          onResumeNode={handleResumeNode}
+          scale={textScale}
         />
       )}
     </div>

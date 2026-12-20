@@ -1,0 +1,12 @@
+/* Quick Active & new toggle sits to the left of the consolidated Filter dropdown. */
+
+.topbar-filter-group {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(8px * min(var(--ui-scale, 1), 1.4));
+}
+
+.mobile-filter-row {
+  gap: calc(8px * min(var(--ui-scale, 1), 1.4));
+}

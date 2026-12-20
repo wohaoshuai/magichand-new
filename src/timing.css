@@ -1,0 +1,110 @@
+/* Live timing for working tasks: elapsed working time + latest response age. */
+
+.task-summary__timing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 7px;
+  min-width: 0;
+  margin-bottom: 1px;
+  font-variant-numeric: tabular-nums;
+}
+
+.task-summary__timing-item {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.task-summary__timing-label {
+  color: rgb(var(--live-deep-rgb) / 0.62);
+  font-size: calc((7.5px) * var(--ui-font-scale, 1));
+  line-height: 1.15;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+}
+
+.task-summary__timing-value {
+  color: rgb(var(--live-deep-rgb) / 0.94);
+  font-size: calc((8.5px) * var(--ui-font-scale, 1));
+  line-height: 1.15;
+  font-weight: 650;
+  letter-spacing: 0;
+}
+
+.task-summary__foot--live .task-summary__foot-text {
+  margin-top: 1px;
+}
+
+/* Done cards reuse working's timing row in a calmer, non-live ink. */
+.task-summary__foot--done .task-summary__timing-label {
+  color: rgb(var(--ink-rgb) / 0.42);
+}
+
+.task-summary__foot--done .task-summary__timing-value {
+  color: rgb(var(--ink-rgb) / 0.68);
+}
+
+.mobile-task__timing {
+  color: rgb(var(--live-deep-rgb) / 0.82);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.mobile-task__timing--done {
+  color: rgb(var(--ink-rgb) / 0.56);
+}
+
+.session-pill__progress--response {
+  color: rgb(var(--live-deep-rgb) / 0.62);
+}
+
+.activity-row__foot {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+.activity-row__timing {
+  color: rgb(var(--live-deep-rgb) / 0.82);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-transform: none;
+}
+
+.activity-row__timing--response {
+  color: rgb(var(--ink-rgb) / 0.5);
+}
+
+.focus-live-timing {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--live-ink);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+}
+
+.focus-live-timing__sep {
+  opacity: 0.5;
+}
+
+.focus-bar__relative--live {
+  color: var(--live-ink);
+  font-variant-numeric: tabular-nums;
+}
+.mobile-session-row__timing {
+  flex: none;
+  color: rgb(var(--live-deep-rgb) / 0.82);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+
+.mobile-session-row__timing--response {
+  color: rgb(var(--ink-rgb) / 0.46);
+}

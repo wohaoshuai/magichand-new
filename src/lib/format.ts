@@ -1,5 +1,6 @@
 import type { TaskNode, TaskStatus } from '../../shared/types'
-import { stripMarkdown } from '../../shared/title'
+import { deriveTaskTitle, stripMarkdown } from '../../shared/title'
+import { activityLabel, describeActivity } from './activity'
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Queued',
@@ -49,6 +50,43 @@ export function countTasks(nodes: TaskNode[]): TaskCounts {
   return counts
 }
 
+export interface TreeStatusSummary {
+  /** Aggregate status for the whole tree, or null when it has no nodes. */
+  status: TaskStatus | null
+  /** Short label such as "3 working", "1 queued" or the latest node's status. */
+  label: string
+  running: number
+  queued: number
+}
+
+/**
+ * A tree can run several parallel fork sessions at once, so the newest node is
+ * not a reliable indicator of the tree's state. Prefer live counts over the
+ * latest node's status.
+ */
+export function summarizeTreeStatus(nodes: TaskNode[]): TreeStatusSummary {
+  const counts = countTasks(nodes)
+  if (counts.running > 0) {
+    return {
+      status: 'running',
+      label: `${counts.running} working`,
+      running: counts.running,
+      queued: counts.queued,
+    }
+  }
+  if (counts.queued > 0) {
+    return {
+      status: 'queued',
+      label: `${counts.queued} queued`,
+      running: 0,
+      queued: counts.queued,
+    }
+  }
+  const latest = latestTask(nodes)
+  if (!latest) return { status: null, label: '', running: 0, queued: 0 }
+  return { status: latest.status, label: statusLabel(latest.status), running: 0, queued: 0 }
+}
+
 export type TaskPreviewTone = 'live' | 'queued' | 'result' | 'error' | 'stopped'
 
 export interface TaskPreview {
@@ -80,16 +118,32 @@ export function taskPreview(node: TaskNode): TaskPreview {
       tone: 'result',
     }
   }
+  if (kind === 'thought') {
+    return {
+      label: 'THOUGHT',
+      text: 'Free map node · no agent reply',
+      tone: 'result',
+    }
+  }
   if (node.status === 'running') {
     const last = node.activity.at(-1)
-    const activity = last ? [last.name, last.detail].filter(Boolean).join(' · ') : ''
     return {
       label: 'LIVE',
-      text: activity || 'DSH is working…',
+      text: last ? activityLabel(describeActivity(last)) : 'DSH is working…',
       tone: 'live',
     }
   }
   if (node.status === 'queued') {
+    if (node.resumeRequested) {
+      return {
+        label: 'RESUME',
+        text:
+          kind === 'note'
+            ? 'Continuing after restart — queued for the agent to read'
+            : 'Continuing after restart — picking up from saved progress',
+        tone: 'queued',
+      }
+    }
     return {
       label: 'QUEUE',
       text:
@@ -103,9 +157,14 @@ export function taskPreview(node: TaskNode): TaskPreview {
     return { label: 'ERROR', text: node.error || 'Task failed.', tone: 'error' }
   }
   if (node.status === 'cancelled') {
+    const interrupted = node.finishReason === 'interrupted'
     return {
-      label: 'STOPPED',
-      text: stripMarkdown(node.outcome ?? '') || summarizeResult(node.result) || 'Stopped before completion.',
+      label: interrupted ? 'INTERRUPTED' : 'STOPPED',
+      text:
+        (interrupted ? node.error ?? '' : '') ||
+        stripMarkdown(node.outcome ?? '') ||
+        summarizeResult(node.result) ||
+        (interrupted ? 'Interrupted before completion.' : 'Stopped before completion.'),
       tone: 'stopped',
     }
   }
@@ -114,6 +173,24 @@ export function taskPreview(node: TaskNode): TaskPreview {
     text: stripMarkdown(node.outcome ?? '') || summarizeResult(node.result) || 'Done with no text result.',
     tone: 'result',
   }
+}
+
+/**
+ * Headline shown on card faces. Working cards use the short, prompt-derived
+ * title; finished cards should keep that same human wording instead of the
+ * agent's formal intent rewrite, which reads like a report and is harder to
+ * scan at a glance. Derive the title from the prompt so legacy nodes whose
+ * stored title was clipped immediately show the complete wording too.
+ */
+export function cardTitle(node: TaskNode): string {
+  const kind = node.kind ?? 'task'
+  if (kind === 'artifact') return stripMarkdown(node.artifact?.title || node.title)
+  const promptTitle = node.prompt.trim() ? deriveTaskTitle(node.prompt) : ''
+  if (kind === 'thought') return promptTitle || stripMarkdown(node.title)
+  if (node.status === 'done') {
+    return promptTitle || stripMarkdown(node.title || node.summary || node.prompt)
+  }
+  return stripMarkdown(node.summary || promptTitle || node.title || node.prompt)
 }
 
 export function latestTask(nodes: TaskNode[]): TaskNode | undefined {

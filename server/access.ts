@@ -127,7 +127,20 @@ function authPage({ kind, heading, lede, body, error, success }: AuthPageInput):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#ffffff">
+<script>
+  (function () {
+    try {
+      var stored = localStorage.getItem('magichand.theme')
+      var theme = stored === 'dark' || stored === 'light' ? stored : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
+      document.documentElement.dataset.theme = theme
+      document.documentElement.style.colorScheme = theme
+      var meta = document.querySelector('meta[name="theme-color"]')
+      if (meta) meta.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff')
+    } catch (error) {}
+  })()
+</script>
 <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <title>Magic Hand — ${kind === 'login' ? 'sign in' : kind === 'setup' ? 'set password' : kind === 'manage' ? 'password &amp; access' : 'access'}</title>
 <style>
@@ -161,6 +174,22 @@ function authPage({ kind, heading, lede, body, error, success }: AuthPageInput):
   .back:hover { color: #000; }
   .meta { margin: 0 0 18px; color: rgba(0,0,0,.4); font-size: 10px; line-height: 15px; }
   .hidden { display: none; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  :root[data-theme="dark"] body { background: #000; color: #f2efe7; }
+  :root[data-theme="dark"] .lede { color: rgba(242,239,231,.52); }
+  :root[data-theme="dark"] label { color: rgba(242,239,231,.58); }
+  :root[data-theme="dark"] input[type=password] { border-color: rgba(242,239,231,.2); background: #1b1b19; color: #f2efe7; }
+  :root[data-theme="dark"] input[type=password]:focus { border-color: rgba(242,239,231,.68); }
+  :root[data-theme="dark"] button { background: #efebe2; color: #151514; }
+  :root[data-theme="dark"] button:hover { background: #fff; }
+  :root[data-theme="dark"] button.ghost { background: transparent; color: rgba(242,239,231,.6); border-color: rgba(242,239,231,.16); }
+  :root[data-theme="dark"] button.ghost:hover { background: rgba(242,239,231,.06); color: #f2efe7; }
+  :root[data-theme="dark"] .alert--error { color: #f0b080; background: rgba(163,80,10,.18); border-color: rgba(224,160,92,.3); }
+  :root[data-theme="dark"] .alert--ok { color: #8fe0b0; background: rgba(49,143,90,.16); border-color: rgba(79,172,118,.3); }
+  :root[data-theme="dark"] .rule { background: rgba(242,239,231,.1); }
+  :root[data-theme="dark"] .note, :root[data-theme="dark"] .meta { color: rgba(242,239,231,.48); }
+  :root[data-theme="dark"] .back { color: rgba(242,239,231,.56); }
+  :root[data-theme="dark"] .back:hover { color: #f2efe7; }
 </style>
 </head>
 <body>

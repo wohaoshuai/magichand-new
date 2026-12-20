@@ -7,19 +7,41 @@ import {
   useState,
   type CSSProperties,
 } from 'react'
-import type { SessionRecord, TaskNode } from '../../shared/types'
+import type { NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
 import { useViewportSize } from '../hooks/useViewportSize'
+import { usePresence } from '../hooks/usePresence'
 import {
   FOCUS_CLOSE_MS,
   focusTargetRect,
   prefersReducedMotion,
   type Rect,
 } from '../lib/motion'
-import { formatDuration, formatRelative, shortId, statusLabel, todoSummary } from '../lib/format'
+import { cardTitle, formatDuration, formatRelative, shortId, statusLabel, todoSummary } from '../lib/format'
+import { useLiveClock } from '../hooks/useLiveClock'
+import {
+  formatResponseAge,
+  formatWorkingTime,
+  latestResponseAgeMs,
+  timingTitle,
+  workingElapsedMs,
+} from '../lib/timing'
+import {
+  canEditNodeInput,
+  canReevaluateNode,
+  canResumeTask,
+  canRetryFailedNode,
+  canStopTask,
+  isStoppedNode,
+  nodeInputIsStale,
+  type NodeEditOptions,
+} from '../lib/node-edit'
 import { stripMarkdown } from '../../shared/title'
+import { focusActivityLog } from '../lib/focus-activity'
 import { ArtifactTable } from './ArtifactTable'
-import { CloseIcon, CopyIcon } from './Icons'
+import { CloseIcon, CopyIcon, EditIcon, PlayIcon, PlusIcon, RetryIcon, StopIcon } from './Icons'
 import { Markdown } from './Markdown'
+import { NodeComposer } from './NodeComposer'
+import { NodeInputEditor } from './NodeInputEditor'
 
 interface FocusOverlayProps {
   node: TaskNode
@@ -28,6 +50,13 @@ interface FocusOverlayProps {
   originRect: Rect
   onClosed: () => void
   onClosingStart?: () => void
+  onCreateChild: (parent: TaskNode, content: string, mode: NodeCreateMode) => Promise<boolean>
+  onAskNode: (node: TaskNode) => Promise<boolean>
+  onEditNode: (node: TaskNode, content: string, options?: NodeEditOptions) => Promise<boolean>
+  onRetryNode: (node: TaskNode) => Promise<boolean>
+  onStopNode: (node: TaskNode) => Promise<boolean>
+  onResumeNode: (node: TaskNode) => Promise<boolean>
+  scale: number
 }
 
 type Phase = 'origin' | 'open' | 'closing'
@@ -59,16 +88,36 @@ export function FocusOverlay({
   originRect,
   onClosed,
   onClosingStart,
+  onCreateChild,
+  onAskNode,
+  onEditNode,
+  onRetryNode,
+  onStopNode,
+  onResumeNode,
+  scale,
 }: FocusOverlayProps) {
   const viewport = useViewportSize()
   const target = useMemo(
-    () => focusTargetRect(viewport.width, viewport.height),
-    [viewport.width, viewport.height],
+    () => focusTargetRect(viewport.width, viewport.height, scale),
+    [viewport.width, viewport.height, scale],
   )
   const reduced = useRef(prefersReducedMotion())
   const [phase, setPhase] = useState<Phase>('origin')
   const [rect, setRect] = useState<Rect>(originRect)
   const [copied, setCopied] = useState(false)
+  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [asking, setAsking] = useState(false)
+  const [reevaluating, setReevaluating] = useState(false)
+  const [retrying, setRetrying] = useState(false)
+  const [stopping, setStopping] = useState(false)
+  const [resuming, setResuming] = useState(false)
+  const addPresence = usePresence(adding)
+  const editPresence = usePresence(editing)
+  const liveNow = useLiveClock(node.status === 'running')
+  const liveWorkingMs = workingElapsedMs(node, liveNow)
+  const liveResponseAge = latestResponseAgeMs(node, liveNow)
+  const liveTimingTitle = timingTitle(node, liveNow)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const shellRef = useRef<HTMLDivElement>(null)
   const closeTimer = useRef<number | null>(null)
@@ -125,6 +174,14 @@ export function FocusOverlay({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
+        if (editing) {
+          setEditing(false)
+          return
+        }
+        if (adding) {
+          setAdding(false)
+          return
+        }
         requestClose()
         return
       }
@@ -147,7 +204,7 @@ export function FocusOverlay({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [requestClose])
+  }, [adding, editing, requestClose])
 
   useEffect(() => {
     return () => {
@@ -167,22 +224,78 @@ export function FocusOverlay({
     }
   }
 
+  const handleSaveEdit = useCallback(
+    async (content: string, options: NodeEditOptions) => {
+      const ok = await onEditNode(node, content, options)
+      if (ok) setEditing(false)
+      return ok
+    },
+    [node, onEditNode],
+  )
+
+  const handleReevaluate = useCallback(async () => {
+    if (reevaluating) return
+    setReevaluating(true)
+    try {
+      await onEditNode(node, node.prompt, { reevaluate: true })
+    } finally {
+      setReevaluating(false)
+    }
+  }, [node, onEditNode, reevaluating])
+
+  const handleRetry = useCallback(async () => {
+    if (retrying) return
+    setRetrying(true)
+    try {
+      await onRetryNode(node)
+    } finally {
+      setRetrying(false)
+    }
+  }, [node, onRetryNode, retrying])
+
+  const handleStop = useCallback(async () => {
+    if (stopping) return
+    setStopping(true)
+    try {
+      await onStopNode(node)
+    } finally {
+      setStopping(false)
+    }
+  }, [node, onStopNode, stopping])
+
+  const handleResume = useCallback(async () => {
+    if (resuming) return
+    setResuming(true)
+    try {
+      await onResumeNode(node)
+    } finally {
+      setResuming(false)
+    }
+  }, [node, onResumeNode, resuming])
+
   const figureStyle: CSSProperties = {
     left: rect.left,
     top: rect.top,
     width: rect.width,
     height: rect.height,
   }
-  const barTop = target.top - 40
-  const railTop = target.top + target.height + 16
+  const barTop = target.top - 40 * Math.min(scale, 1.5)
+  const railTop = target.top + target.height + 16 * Math.min(scale, 1.25)
   const railItems = node.todos.slice(0, 4)
   const kind = node.kind ?? 'task'
   const artifact = kind === 'artifact' ? node.artifact : undefined
   const isArtifact = Boolean(artifact)
   const isNote = kind === 'note'
-  const kindLabel = isArtifact ? 'Result' : isNote ? 'Note' : 'Task'
-  const kindLabelUpper = isArtifact ? 'RESULT' : isNote ? 'NOTE' : 'TASK'
-  const title = stripMarkdown(artifact?.title || node.summary || node.title)
+  const isThought = kind === 'thought'
+  const isInterrupted = node.status === 'cancelled' && node.finishReason === 'interrupted'
+  const isStopped = isStoppedNode(node)
+  const canRetry = canRetryFailedNode(node)
+  const canStop = canStopTask(node)
+  const canResume = canResumeTask(node)
+  const kindLabel = isArtifact ? 'Result' : isThought ? 'Thought' : isNote ? 'Note' : 'Task'
+  const kindLabelUpper = isArtifact ? 'RESULT' : isThought ? 'THOUGHT' : isNote ? 'NOTE' : 'TASK'
+  const title = stripMarkdown(artifact?.title || node.summary || cardTitle(node))
+  const activityLog = focusActivityLog(node.activity, 8)
 
   return (
     <div
@@ -213,18 +326,104 @@ export function FocusOverlay({
           <span className="focus-bar__session">{session?.title ?? 'Unassigned session'}</span>
           <span className="focus-bar__slash">/</span>
           <span className="focus-bar__task">{kindLabel} {String(index + 1).padStart(2, '0')}</span>
-          <span className="focus-bar__relative">{formatRelative(node.updatedAt)}</span>
+          <span
+            className={`focus-bar__relative ${
+              node.status === 'running' ? 'focus-bar__relative--live' : ''
+            }`}
+            title={node.status === 'running' ? liveTimingTitle : undefined}
+          >
+            {node.status === 'running'
+              ? `working ${formatWorkingTime(liveWorkingMs)} · last response ${formatResponseAge(liveResponseAge)}`
+              : formatRelative(node.updatedAt)}
+          </span>
         </div>
         <div className="focus-bar__actions">
+          <button
+            type="button"
+            className="focus-copy focus-add"
+            onClick={() => setAdding((open) => !open)}
+            title="Add a child node at this position"
+            aria-expanded={adding}
+          >
+            <PlusIcon size={14} />
+            <span>Add child</span>
+          </button>
+          {canEditNodeInput(node) && (
+            <button
+              type="button"
+              className={`focus-copy focus-edit ${editing ? 'is-active' : ''}`}
+              onClick={() => {
+                setAdding(false)
+                setEditing((open) => !open)
+              }}
+              title="Edit this node's input"
+              aria-expanded={editing}
+            >
+              <EditIcon size={14} />
+              <span>{editing ? 'Close editor' : 'Edit input'}</span>
+            </button>
+          )}
+          {canRetry && (
+            <button
+              type="button"
+              className="focus-copy focus-retry-top"
+              onClick={() => void handleRetry()}
+              disabled={retrying}
+              title={
+                isInterrupted
+                  ? 'Continue this interrupted task from its saved progress and session'
+                  : 'Retry this failed task with the same input'
+              }
+            >
+              <RetryIcon size={14} />
+              <span>
+                {retrying
+                  ? isInterrupted
+                    ? 'Continuing…'
+                    : 'Retrying…'
+                  : isInterrupted
+                    ? 'Continue'
+                    : 'Retry'}
+              </span>
+            </button>
+          )}
+          {canStop && (
+            <button
+              type="button"
+              className="focus-copy focus-stop"
+              onClick={() => void handleStop()}
+              disabled={stopping}
+              aria-label={stopping ? 'Stopping task' : 'Stop task'}
+              title="Stop this task and keep its progress so it can be resumed"
+            >
+              <StopIcon size={14} />
+              <span>{stopping ? 'Stopping…' : 'Stop'}</span>
+            </button>
+          )}
+          {canResume && (
+            <button
+              type="button"
+              className="focus-copy focus-resume"
+              onClick={() => void handleResume()}
+              disabled={resuming}
+              aria-label={resuming ? 'Resuming task' : 'Resume task'}
+              title="Resume this stopped task from its saved progress"
+            >
+              <PlayIcon size={14} />
+              <span>{resuming ? 'Resuming…' : 'Resume'}</span>
+            </button>
+          )}
           {!isArtifact && (
             <button
               type="button"
               className="focus-copy"
               onClick={handleCopy}
-              title={isNote ? 'Copy this note' : 'Copy this prompt'}
+              title={isThought ? 'Copy this thought' : isNote ? 'Copy this note' : 'Copy this prompt'}
             >
               <CopyIcon size={14} />
-              <span>{copied ? 'Copied' : isNote ? 'Copy note' : 'Copy prompt'}</span>
+              <span>
+                {copied ? 'Copied' : isThought ? 'Copy thought' : isNote ? 'Copy note' : 'Copy prompt'}
+              </span>
             </button>
           )}
           <button
@@ -255,13 +454,40 @@ export function FocusOverlay({
             ) : (
               <>
                 <span className={`status-dot task-dot--${node.status}`} aria-hidden="true" />
-                <span>{statusLabel(node.status)}</span>
+                <span>{isThought ? 'Free thought' : statusLabel(node.status)}</span>
+                {node.forked && (
+                  <span className="focus-fork-chip">Parallel session</span>
+                )}
                 {node.todos.length > 0 && <span>{todoSummary(node)} steps</span>}
-                {node.durationMs !== null && <span>{formatDuration(node.durationMs)}</span>}
+                {node.status === 'running' ? (
+                  <span className="focus-live-timing" title={liveTimingTitle}>
+                    <span>working {formatWorkingTime(liveWorkingMs)}</span>
+                    <span className="focus-live-timing__sep" aria-hidden="true">
+                      ·
+                    </span>
+                    <span>last response {formatResponseAge(liveResponseAge)}</span>
+                  </span>
+                ) : (
+                  node.durationMs !== null && <span>{formatDuration(node.durationMs)}</span>
+                )}
               </>
             )}
           </div>
           <h2 className="focus-info__title">{title}</h2>
+
+          {addPresence.mounted && (
+            <div
+              className={`modal-presence${addPresence.closing ? ' is-closing' : ''}`}
+              aria-hidden={addPresence.closing || undefined}
+            >
+              <NodeComposer
+                className="node-composer--focus"
+                parentNode={node}
+                onCreate={(content, mode) => onCreateChild(node, content, mode)}
+                onClose={() => setAdding(false)}
+              />
+            </div>
+          )}
 
           {artifact ? (
             <section className="focus-section focus-section--artifact">
@@ -271,25 +497,155 @@ export function FocusOverlay({
           ) : (
             <>
               <section className="focus-section">
-                <div className="focus-label">{isNote ? 'HUMAN NOTE' : 'PROMPT'}</div>
-                <Markdown source={node.prompt} className="focus-prompt" />
+                <div className="focus-label">
+                  {isThought ? 'THOUGHT' : isNote ? 'HUMAN NOTE' : 'PROMPT'}
+                </div>
+                {editPresence.mounted ? (
+                  <div
+                    className={`modal-presence${editPresence.closing ? ' is-closing' : ''}`}
+                    aria-hidden={editPresence.closing || undefined}
+                  >
+                    <NodeInputEditor
+                      node={node}
+                      className="node-editor--focus"
+                      onSave={handleSaveEdit}
+                      onCancel={() => setEditing(false)}
+                    />
+                  </div>
+                ) : (
+                  <Markdown source={node.prompt} className="focus-prompt" />
+                )}
               </section>
 
               <section className="focus-section focus-section--result">
                 <div className="focus-label">
-                  {isNote ? 'AGENT RESPONSE' : 'RESULT'}
-                  {node.status === 'running' && <span className="focus-working">DSH is working</span>}
+                  {isThought ? 'AGENT' : isNote ? 'AGENT RESPONSE' : 'RESULT'}
+                  {node.status === 'running' && (
+                    <span className="focus-working" title={liveTimingTitle}>
+                      DSH is working · {formatWorkingTime(liveWorkingMs)}
+                    </span>
+                  )}
                 </div>
-                {node.error ? (
-                  <p className="focus-error">{node.error}</p>
+                {nodeInputIsStale(node) && (
+                  <div className="node-reeval-banner" role="status">
+                    <span>
+                      {node.status === 'running'
+                        ? 'Input changed — re-evaluate after this run finishes.'
+                        : 'Input changed — the current result may be stale.'}
+                    </span>
+                    {canReevaluateNode(node) && (
+                      <button
+                        type="button"
+                        disabled={reevaluating}
+                        onClick={() => void handleReevaluate()}
+                      >
+                        {reevaluating ? 'Re-evaluating…' : 'Re-evaluate'}
+                      </button>
+                    )}
+                  </div>
+                )}
+                {isThought ? (
+                  <div className="focus-thought">
+                    <p className="focus-empty">
+                      This is a free mind-map node. The agent has not read it yet.
+                    </p>
+                    <button
+                      type="button"
+                      className="focus-ask-agent"
+                      disabled={asking}
+                      onClick={async () => {
+                        setAsking(true)
+                        try {
+                          await onAskNode(node)
+                        } finally {
+                          setAsking(false)
+                        }
+                      }}
+                    >
+                      <span>{asking ? 'Sending…' : 'Ask agent about this node'}</span>
+                    </button>
+                    <p className="focus-thought__hint">
+                      The agent receives this node&apos;s position in the whole tree.
+                    </p>
+                  </div>
+                ) : isStopped ? (
+                  <>
+                    <div className="focus-error-block focus-stop-block">
+                      <p className="focus-error">
+                        {node.error || 'Stopped before completion. Saved progress is kept.'}
+                      </p>
+                      {canResume && (
+                        <div className="focus-retry">
+                          <button
+                            type="button"
+                            className="focus-retry__btn"
+                            disabled={resuming}
+                            onClick={() => void handleResume()}
+                          >
+                            <PlayIcon size={14} />
+                            <span>{resuming ? 'Resuming…' : 'Resume task'}</span>
+                          </button>
+                          <span className="focus-retry__hint">
+                            Continues from the saved progress, activity, and previous DSH session.
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    {node.result && <Markdown source={node.result} className="focus-result" />}
+                  </>
+                ) : node.error || canRetry ? (
+                  <div className="focus-error-block">
+                    <p className="focus-error">
+                      {node.error || (isInterrupted ? 'Interrupted before completion.' : 'Task failed.')}
+                    </p>
+                    {canRetry && (
+                      <div className="focus-retry">
+                        <button
+                          type="button"
+                          className="focus-retry__btn"
+                          disabled={retrying}
+                          onClick={() => void handleRetry()}
+                        >
+                          <RetryIcon size={14} />
+                          <span>
+                            {retrying
+                              ? isInterrupted
+                                ? 'Continuing…'
+                                : 'Retrying…'
+                              : isInterrupted
+                                ? 'Continue interrupted task'
+                                : 'Retry failed task'}
+                          </span>
+                        </button>
+                        <span className="focus-retry__hint">
+                          {isInterrupted
+                            ? 'Continues from the saved progress and previous DSH session.'
+                            : 'Runs this node again with the same input and tree position.'}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                ) : node.status === 'queued' && node.resumeRequested && node.result ? (
+                  <>
+                    <p className="focus-empty">
+                      {isNote
+                        ? 'Continuing — the agent will read this node.'
+                        : 'Continuing from saved progress — picking up where it stopped.'}
+                    </p>
+                    <Markdown source={node.result} className="focus-result" />
+                  </>
                 ) : node.result ? (
                   <Markdown source={node.result} className="focus-result" />
                 ) : (
                   <p className="focus-empty">
                     {node.status === 'queued'
-                      ? isNote
-                        ? 'Queued for the agent to read.'
-                        : 'Queued for the next DSH turn.'
+                      ? node.resumeRequested
+                        ? isNote
+                          ? 'Continuing after restart — the agent will read this node.'
+                          : 'Continuing after restart — picking up from saved progress.'
+                        : isNote
+                          ? 'Queued for the agent to read.'
+                          : 'Queued for the next DSH turn.'
                       : node.status === 'running'
                         ? isNote
                           ? 'The agent is reading this node…'
@@ -313,17 +669,40 @@ export function FocusOverlay({
                 </section>
               )}
 
-              {node.activity.length > 0 && (
+              {activityLog.length > 0 && (
                 <section className="focus-section focus-section--activity">
-                  <div className="focus-label">ACTIVITY</div>
-                  <div className="focus-activity">
-                    {node.activity.slice(-5).map((item) => (
-                      <span key={item.id} className="activity-chip">
-                        {item.name}
-                        {item.detail ? ` · ${item.detail}` : ''}
+                  <div className="focus-label">
+                    <span>AGENT ACTIVITY</span>
+                    {node.activity.length > activityLog.length && (
+                      <span className="focus-activity__summary">
+                        Latest {activityLog.length} of {node.activity.length} actions
                       </span>
-                    ))}
+                    )}
                   </div>
+                  <ol className="focus-activity">
+                    {activityLog.map((item) => (
+                      <li key={item.id} className="focus-activity__item">
+                        <span className="focus-activity__dot" aria-hidden="true" />
+                        <span className="focus-activity__text">
+                          <span className="focus-activity__action">{item.action}</span>
+                          {item.target && (
+                            <span className="focus-activity__target">{item.target}</span>
+                          )}
+                          {item.count > 1 && (
+                            <span
+                              className="focus-activity__repeat"
+                              title={`Repeated ${item.count} times in a row`}
+                            >
+                              ×{item.count}
+                            </span>
+                          )}
+                        </span>
+                        <time className="focus-activity__time" dateTime={item.at}>
+                          {formatRelative(item.at)}
+                        </time>
+                      </li>
+                    ))}
+                  </ol>
                 </section>
               )}
             </>
@@ -359,8 +738,16 @@ export function FocusOverlay({
                 ]
               : [
                   ['STATUS', statusLabel(node.status)],
-                  ['DURATION', formatDuration(node.durationMs)],
-                  ['SESSION', shortId(session?.dshSessionId ?? '—', 7, 4)],
+                  [
+                    'DURATION',
+                    node.status === 'running'
+                      ? formatWorkingTime(liveWorkingMs)
+                      : formatDuration(node.durationMs),
+                  ],
+                  [
+                    node.forked ? 'FORK SESSION' : 'SESSION',
+                    shortId(node.execDshSessionId ?? session?.dshSessionId ?? '—', 7, 4),
+                  ],
                 ]
             ).map(([label, value]) => (
               <div key={label} className="focus-rail__tile">

@@ -1,0 +1,262 @@
+/* Flow filter: only show in-flight tasks and unread NEW results. */
+
+.flow-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: calc(7px * min(var(--ui-scale, 1), 1.4));
+  padding: calc(6px * min(var(--ui-scale, 1), 1.4))
+    calc(10px * min(var(--ui-scale, 1), 1.4)) calc(6px * min(var(--ui-scale, 1), 1.4))
+    calc(7px * min(var(--ui-scale, 1), 1.4));
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
+  border-radius: 999px;
+  background: rgb(var(--surface-rgb) / 0.86);
+  box-shadow: 0 10px 24px -22px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px);
+  color: rgb(var(--ink-rgb) / 0.64);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  line-height: 1.2;
+  font-weight: 550;
+  letter-spacing: 0.005em;
+  white-space: nowrap;
+  transition:
+    border-color 0.18s ease,
+    background 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.flow-filter-toggle:hover {
+  border-color: rgb(var(--ink-rgb) / 0.34);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.flow-filter-toggle:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 3px;
+}
+
+.flow-filter-toggle__track {
+  position: relative;
+  flex: none;
+  width: calc(24px * min(var(--ui-scale, 1), 1.4));
+  height: calc(14px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.13);
+  transition: background 0.18s ease;
+}
+
+.flow-filter-toggle__thumb {
+  position: absolute;
+  top: 50%;
+  left: calc(2px * min(var(--ui-scale, 1), 1.4));
+  width: calc(10px * min(var(--ui-scale, 1), 1.4));
+  height: calc(10px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 50%;
+  background: var(--knob);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  transform: translateY(-50%);
+  transition: transform 0.18s ease;
+}
+
+.flow-filter-toggle.is-active .flow-filter-toggle__thumb {
+  transform: translate(calc(10px * min(var(--ui-scale, 1), 1.4)), -50%);
+}
+
+.flow-filter-toggle__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(16px * min(var(--ui-scale, 1), 1.4));
+  height: calc(16px * min(var(--ui-scale, 1), 1.4));
+  padding: 0 calc(4px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.07);
+  color: rgb(var(--ink-rgb) / 0.56);
+  font-size: calc(9px * var(--ui-font-scale, 1));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Desktop Flow empty state when the filter matches nothing. */
+.flow-filter-empty {
+  position: fixed;
+  top: 46%;
+  left: 50%;
+  z-index: 8;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(5px * min(var(--ui-scale, 1), 1.4));
+  width: min(calc(320px * var(--ui-scale, 1)), calc(100vw - 40px));
+  padding: calc(16px * min(var(--ui-scale, 1), 1.4))
+    calc(18px * min(var(--ui-scale, 1), 1.4));
+  border: 1px dashed rgb(var(--ink-rgb) / 0.18);
+  border-radius: calc(14px * min(var(--ui-scale, 1), 1.4));
+  background: rgb(var(--surface-rgb) / 0.76);
+  backdrop-filter: blur(12px);
+  color: rgb(var(--ink-rgb) / 0.58);
+  font-size: calc(11.5px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+  text-align: center;
+  pointer-events: none;
+  transform: translate(-50%, -50%);
+}
+
+.flow-filter-empty strong {
+  color: var(--ink);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+
+/* Mobile toggle sits under the perspective tabs for Flow. */
+.mobile-flow-filter {
+  display: flex;
+  margin: calc(-10px * min(var(--ui-scale, 1), 1.4)) 0
+    calc(18px * min(var(--ui-scale, 1), 1.4));
+}
+
+.mobile-flow-filter-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: calc(8px * min(var(--ui-scale, 1), 1.4));
+  padding: calc(16px * min(var(--ui-scale, 1), 1.4));
+  border: 1px dashed rgb(var(--ink-rgb) / 0.18);
+  border-radius: calc(14px * min(var(--ui-scale, 1), 1.4));
+  color: rgb(var(--ink-rgb) / 0.58);
+  font-size: calc(12px * var(--ui-font-scale, 1));
+  line-height: 1.45;
+}
+
+.mobile-flow-filter-empty strong {
+  color: var(--ink);
+  font-size: calc(13px * var(--ui-font-scale, 1));
+  font-weight: 600;
+}
+
+.mobile-flow-filter-empty button {
+  padding: calc(6px * min(var(--ui-scale, 1), 1.4))
+    calc(10px * min(var(--ui-scale, 1), 1.4));
+  border: 1px solid rgb(var(--ink-rgb) / 0.18);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: calc(11px * var(--ui-font-scale, 1));
+  font-weight: 550;
+}
+
+.mobile-flow-filter-empty button:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 3px;
+}
+
+
+/* ------------------------------------------------- flow filter transitions */
+
+/* Cards stay mounted inside a zero-size wrapper placed at their slot centre.
+   Filtering slides active cards to the compact layout while the remaining
+   cards fade in place, so turning the filter on or off always animates
+   instead of snapping or replaying the original bloom entrance. */
+/* Keep filter toggles cheap to composite in Chrome. Cards only fade their
+   opacity in place: no scale transform and no `visibility` transition (both
+   forced extra raster work / main-thread animation ticks across every hidden
+   card). Hidden cards stay `aria-hidden` and are removed from tab order in JS
+   instead of toggling `inert` on the wrapper, which restyled every descendant
+   card on each filter change. */
+.bloom-node {
+  position: absolute;
+  width: 0;
+  height: 0;
+  opacity: 1;
+  transition: opacity 0.26s ease var(--flow-node-delay, 0ms);
+}
+
+.bloom-node.is-filter-hidden {
+  opacity: 0;
+}
+
+/* Hidden cards keep their DOM (so they can fade back in) but must not be
+   clickable. A transparent shield matching the card plus its corner buttons
+   catches pointer input without switching inherited pointer-events / inert on
+   the subtree, which made Chrome restyle every descendant card (~2000 nodes)
+   at the start of each filter change. Visible cards sit above it via z-index. */
+.bloom-node.is-filter-hidden::after {
+  content: '';
+  position: absolute;
+  left: calc(var(--bloom-card-w, 0px) / -2 - 20px);
+  top: calc(var(--bloom-card-h, 0px) / -2 - 20px);
+  width: calc(var(--bloom-card-w, 0px) + 40px);
+  height: calc(var(--bloom-card-h, 0px) + 40px);
+  z-index: 10;
+  pointer-events: auto;
+}
+
+/* Hidden links are removed from paint (not faded per group). Animating opacity
+   on each SVG <g> made Chrome promote 70+ overlapping groups to their own
+   compositor layers, which was the main source of filter-toggle raster jank. */
+.bloom-link-group {
+  opacity: 1;
+}
+
+.bloom-link-group.is-filter-hidden {
+  display: none;
+}
+
+.flow-filter-empty {
+  animation: flow-filter-empty-in 0.26s ease backwards;
+}
+
+@keyframes flow-filter-empty-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* Mobile Flow cards replay a short staggered unfold after each filter toggle.
+   Two identical keyframe names let every toggle restart the animation. */
+.mobile-tasks[data-flow-filter-anim='on'] .mobile-task-row {
+  animation: mobile-filter-expand-on 0.44s var(--archive-ease) backwards;
+  animation-delay: calc(var(--row-order, 0) * 22ms);
+}
+
+.mobile-tasks[data-flow-filter-anim='off'] .mobile-task-row {
+  animation: mobile-filter-expand-off 0.44s var(--archive-ease) backwards;
+  animation-delay: calc(var(--row-order, 0) * 22ms);
+}
+
+.mobile-flow-filter-empty {
+  animation: flow-filter-empty-in 0.26s ease backwards;
+}
+
+@keyframes mobile-filter-expand-on {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes mobile-filter-expand-off {
+  from {
+    opacity: 0;
+    transform: translateY(-8px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Empty states for the consolidated Filter menu share the same entrance. */
+.node-filter-empty,
+.mobile-node-filter-empty {
+  animation: flow-filter-empty-in 0.26s ease backwards;
+}

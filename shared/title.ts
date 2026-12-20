@@ -61,16 +61,11 @@ function clipAtWord(text: string, max: number): string {
 }
 
 export function deriveTaskTitle(prompt: string): string {
+  // Task titles are the human's full wording in plain text. Cutting at a clause
+  // boundary or an arbitrary word count dropped meaningful instructions from
+  // node titles; the card layout handles overflow visually if a prompt is huge.
   const clean = normalize(stripMarkdown(prompt))
-  if (!clean) return 'Untitled task'
-  if (CJK.test(clean)) {
-    const punct = clean.search(/[，。！？；：,.!?;:]/)
-    const head = punct > 5 ? clean.slice(0, punct) : clean
-    return clipAtWord(head, 44)
-  }
-  const words = clean.split(' ')
-  const head = words.slice(0, 5).join(' ')
-  return clipAtWord(head, 44)
+  return clean || 'Untitled task'
 }
 
 export function isTrivialPrompt(prompt: string): boolean {

@@ -144,7 +144,11 @@ export function springSettled(
  * Starts with the exact clicked screen rect and ends on a 940 × 559 figure
  * constrained by the viewport, leaving room for the title bar and thumb rail.
  */
-export function focusTargetRect(viewportWidth: number, viewportHeight: number): Rect {
+export function focusTargetRect(
+  viewportWidth: number,
+  viewportHeight: number,
+  scale = 1,
+): Rect {
   if (viewportWidth <= 900) {
     return {
       left: 12,
@@ -154,8 +158,9 @@ export function focusTargetRect(viewportWidth: number, viewportHeight: number): 
     }
   }
   const ratio = 940 / 559
+  const safeScale = clamp(scale, 0.7, 2)
   const maxHeight = Math.max(260, viewportHeight - 300)
-  const width = Math.min(940, viewportWidth - 112, maxHeight * ratio)
+  const width = Math.min(940 * safeScale, viewportWidth - 112, maxHeight * ratio)
   const height = width / ratio
   return {
     left: (viewportWidth - width) / 2,

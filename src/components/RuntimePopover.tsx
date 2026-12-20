@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
+import { useModalDismiss } from '../hooks/useModalDismiss'
 import type { ForestState } from '../../shared/types'
-import { CloseIcon } from './Icons'
+import { CloseIcon, GanttIcon } from './Icons'
 import { TextSizeControl } from './TextSizeControl'
 
 interface RuntimePopoverProps {
@@ -11,6 +12,8 @@ interface RuntimePopoverProps {
   canDecreaseTextSize: boolean
   canIncreaseTextSize: boolean
   onTextScaleStep: (direction: -1 | 1) => void
+  onTextScaleChange: (scale: number) => void
+  onOpenGantt: () => void
 }
 
 function shortenHome(value: string): string {
@@ -25,25 +28,28 @@ export function RuntimePopover({
   canDecreaseTextSize,
   canIncreaseTextSize,
   onTextScaleStep,
+  onTextScaleChange,
+  onOpenGantt,
 }: RuntimePopoverProps) {
   const { runtime } = state
   const live = runtime.mode === 'live'
+  const { closing, requestClose } = useModalDismiss(onClose)
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
+      if (event.key === 'Escape') requestClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  }, [requestClose])
 
   return (
-    <div className="runtime-layer">
+    <div className={`runtime-layer${closing ? ' is-closing' : ''}`}>
       <button
         type="button"
         className="runtime-catcher"
         aria-label="Close runtime information"
-        onClick={onClose}
+        onClick={requestClose}
       />
       <aside className="runtime-card" role="dialog" aria-modal="false" aria-label="Runtime">
         <header className="runtime-card__head">
@@ -62,7 +68,7 @@ export function RuntimePopover({
               {runtime.label}
             </div>
           </div>
-          <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
+          <button type="button" className="icon-button" onClick={requestClose} aria-label="Close">
             <CloseIcon size={16} />
           </button>
         </header>
@@ -105,16 +111,28 @@ export function RuntimePopover({
         <div className="runtime-text-size">
           <div>
             <div className="eyebrow">TEXT SIZE</div>
-            <p className="runtime-text-size__hint">Adjust reading size across the map.</p>
+            <p className="runtime-text-size__hint">
+              70%–200% · text and interface scale together.
+            </p>
           </div>
           <TextSizeControl
             scale={textScale}
             canDecrease={canDecreaseTextSize}
             canIncrease={canIncreaseTextSize}
             onStep={onTextScaleStep}
+            onChange={onTextScaleChange}
             showValue
+            showSlider
           />
         </div>
+
+        <button type="button" className="runtime-gantt" onClick={onOpenGantt}>
+          <span className="runtime-gantt__label">
+            <GanttIcon size={14} />
+            Gantt schedule
+          </span>
+          <span aria-hidden="true">→</span>
+        </button>
 
         {runtime.error && <p className="runtime-card__note is-error">{runtime.error}</p>}
         <p className="runtime-card__note">

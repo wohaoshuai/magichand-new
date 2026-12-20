@@ -4,13 +4,17 @@ import { fileURLToPath } from 'node:url'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import type {
   ApprovalRequest,
+  CreateNodeResponse,
   CreateNoteResponse,
   CreateTaskResponse,
+  NodeCreateMode,
   RuntimeInfo,
   SessionRecord,
+  SessionUpdateResponse,
   TaskActivity,
   TaskNode,
   TodoItem,
+  UpdateNodeResponse,
 } from '../shared/types'
 import { clip } from '../shared/title'
 import { AccessGate, parsePublicOrigins } from './access'
@@ -18,7 +22,9 @@ import { DshBridge } from './dsh-bridge'
 import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
+import { planExecution } from './dispatch-plan'
 import { parseMapResult } from './map-protocol'
+import { buildNodePrompt } from './tree-context'
 import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -53,10 +59,18 @@ let store: ForestStore
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
-const contextUnavailable = new Set<string>()
+/**
+ * DSH sessions whose task was stopped locally while the SDK turn was still in
+ * flight. The SDK profile cannot abort a single turn, so these sessions stay
+ * marked busy (resuming forks a fresh inherited session) and all late events
+ * are ignored until the old turn ends or the agent becomes idle.
+ */
+const detachedDshSessions = new Set<string>()
+const unavailableDshSessions = new Set<string>()
 const sseClients = new Set<Response>()
-const dispatchingNotes = new Set<string>()
+const dispatchingNodes = new Set<string>()
 let queuePumpScheduled = false
+let shuttingDown = false
 
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
@@ -98,44 +112,30 @@ function scheduleQueuePump(): void {
   queuePumpScheduled = true
   setTimeout(() => {
     queuePumpScheduled = false
-    pumpQueuedNotes()
+    pumpQueuedNodes()
   }, 120)
 }
 
 /**
- * Notes are the only queued nodes. The normal prompt API keeps its one-active
- * task restriction, while human nodes are allowed to wait for the current turn.
+ * Any queued node (human notes, notes kept across a restart, or nodes queued
+ * for re-evaluation) is dispatched immediately. If the inherited DSH session is
+ * busy, dispatchLive forks a new inherited session instead of waiting.
  */
-function pumpQueuedNotes(): void {
-  if (!store) return
+function pumpQueuedNodes(): void {
+  if (!store || shuttingDown) return
   if (bridge && !bridge.isReady) return
   if (!bridge && !demo) return
   for (const session of store.state.sessions) {
+    if (session.archivedAt) continue
     const nodes = store.sessionsFor(session.id)
-    if (nodes.some((node) => node.status === 'running')) continue
-    if (bridge && activeByDshSession.has(session.dshSessionId)) continue
-    const next = nodes.find(
-      (node) =>
-        node.kind === 'note' && node.status === 'queued' && !dispatchingNotes.has(node.id),
-    )
-    if (!next) continue
-    dispatchingNotes.add(next.id)
-    if (bridge) dispatchLive(next, session)
-    else dispatchDemo(next, session)
+    for (const node of nodes) {
+      const kind = node.kind ?? 'task'
+      if (kind === 'thought' || kind === 'artifact') continue
+      if (node.status !== 'queued') continue
+      if (dispatchingNodes.has(node.id)) continue
+      dispatchNode(node, session)
+    }
   }
-}
-
-function promptForNode(node: TaskNode): string {
-  if ((node.kind ?? 'task') !== 'note') return node.prompt
-  return [
-    '[Human node inserted into the shared project map]',
-    'A human added this node while the project is at this stage. Read it together with the session context and decide whether it needs a response or action.',
-    '--- HUMAN NODE ---',
-    node.prompt,
-    '--- END HUMAN NODE ---',
-    'If it changes the plan, answers a question, or reveals work, act on it or respond concisely.',
-    'If it requires no action, reply exactly "No action needed."',
-  ].join('\n')
 }
 
 function completeWithResult(node: TaskNode, raw: string, finishReason: string): void {
@@ -151,6 +151,9 @@ function completeWithResult(node: TaskNode, raw: string, finishReason: string): 
     finishReason,
     result,
     error: null,
+    resultReadAt: null,
+    resumeRequested: undefined,
+    resumeReason: undefined,
     ...(parsed.intent ? { summary: parsed.intent } : {}),
     ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
   })
@@ -234,6 +237,8 @@ function handleTurnEnd(sessionId: string, node: TaskNode, reason: any): void {
       status: 'cancelled',
       finishReason: 'aborted',
       error: `Task aborted (${String(reason?.reason?.kind ?? 'cancelled')}).`,
+      resumeRequested: undefined,
+      resumeReason: undefined,
     })
   } else {
     const message =
@@ -245,21 +250,34 @@ function handleTurnEnd(sessionId: string, node: TaskNode, reason: any): void {
       status: 'error',
       finishReason: kind,
       error: clip(String(message), 600),
+      resumeRequested: undefined,
+      resumeReason: undefined,
     })
   }
   finishActive(sessionId, node.id)
 }
 
 function handleDshEvent(sessionId: string, event: any): void {
+  const type = String(event?.type ?? '')
+  if (detachedDshSessions.has(sessionId)) {
+    if (type === 'turn/end') detachedDshSessions.delete(sessionId)
+    return
+  }
   const node = activeNode(sessionId)
   if (!node) return
-  const type = String(event?.type ?? '')
+  // A stopped task stays cancelled even if an in-flight run emits late events.
+  if (node.status !== 'queued' && node.status !== 'running') {
+    if (type === 'turn/end') finishActive(sessionId, node.id)
+    return
+  }
   const data = event?.data ?? {}
   const markRunning = () => {
     if (node.status === 'queued') {
+      const now = new Date().toISOString()
       store.updateNode(node.id, {
         status: 'running',
-        startedAt: node.startedAt ?? new Date().toISOString(),
+        startedAt: node.startedAt ?? now,
+        lastResponseAt: node.lastResponseAt ?? node.startedAt ?? now,
       })
     }
   }
@@ -276,7 +294,12 @@ function handleDshEvent(sessionId: string, event: any): void {
     case 'assistant/message': {
       markRunning()
       const text = extractText(data?.message?.content).trim()
-      if (text) store.updateNode(node.id, { result: text })
+      if (text) {
+        store.updateNode(node.id, {
+          result: text,
+          lastResponseAt: new Date().toISOString(),
+        })
+      }
       break
     }
     case 'tool/call': {
@@ -290,12 +313,13 @@ function handleDshEvent(sessionId: string, event: any): void {
       const current = store.nodeById(node.id)
       store.updateNode(node.id, {
         activity: [...(current?.activity ?? []), entry].slice(-40),
+        lastResponseAt: entry.at,
       })
       break
     }
     case 'todo/write': {
       const todos = normalizeTodos(data?.todos)
-      store.updateNode(node.id, { todos })
+      store.updateNode(node.id, { todos, lastResponseAt: new Date().toISOString() })
       break
     }
     case 'turn/end': {
@@ -320,13 +344,19 @@ function handleRuntimeNotification(method: string, params: Record<string, any>):
       handleDshEvent(String(params.sessionId ?? ''), params.event)
     } else if (method === 'session.status') {
       const sessionId = String(params.sessionId ?? '')
+      if (detachedDshSessions.has(sessionId)) {
+        if (params.status === 'idle') detachedDshSessions.delete(sessionId)
+        return
+      }
       const node = activeNode(sessionId)
       if (!node) return
       if (params.status === 'running') {
         if (node.status === 'queued') {
+          const now = new Date().toISOString()
           store.updateNode(node.id, {
             status: 'running',
-            startedAt: node.startedAt ?? new Date().toISOString(),
+            startedAt: node.startedAt ?? now,
+            lastResponseAt: node.lastResponseAt ?? node.startedAt ?? now,
           })
         }
       } else if (params.status === 'idle' && node.status === 'running') {
@@ -338,6 +368,8 @@ function handleRuntimeNotification(method: string, params: Record<string, any>):
             status: 'error',
             finishReason: 'idle',
             error: 'The DSH session became idle before producing a response.',
+            resumeRequested: undefined,
+            resumeReason: undefined,
           })
         }
         finishActive(sessionId, node.id)
@@ -348,33 +380,99 @@ function handleRuntimeNotification(method: string, params: Record<string, any>):
   }
 }
 
+function dispatchNode(node: TaskNode, session: SessionRecord): void {
+  if (dispatchingNodes.has(node.id) || shuttingDown) return
+  dispatchingNodes.add(node.id)
+  if (store.state.runtime.mode === 'demo') {
+    try {
+      dispatchDemo(node, session)
+    } catch (error) {
+      store.setTaskError(node.id, cleanError(error))
+      console.error('[magichand] task dispatch failed:', error)
+    } finally {
+      dispatchingNodes.delete(node.id)
+    }
+    return
+  }
+  try {
+    dispatchLive(node, session)
+  } catch (error) {
+    dispatchingNodes.delete(node.id)
+    store.setTaskError(node.id, cleanError(error))
+    console.error('[magichand] task dispatch failed:', error)
+  }
+}
+
 function dispatchLive(node: TaskNode, session: SessionRecord): void {
   if (!bridge?.isReady) {
+    dispatchingNodes.delete(node.id)
     store.setTaskError(node.id, 'The local DSH runtime is not connected.')
     return
   }
-  markActiveNode(session.dshSessionId, node.id)
+  const resuming = node.resumeRequested === true
+  const plan = planExecution({
+    node,
+    session,
+    sessionNodes: store.sessionsFor(session.id),
+    busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions]),
+    unavailableDshSessionIds: unavailableDshSessions,
+  })
+  const updated = store.updateNode(node.id, {
+    execDshSessionId: plan.dshSessionId,
+    forked: plan.forked,
+  })
+  const reusedInterruptedSession =
+    resuming && Boolean(node.execDshSessionId) && plan.dshSessionId === node.execDshSessionId
+  const prompt = buildNodePrompt(updated, session, store.sessionsFor(session.id), {
+    forked: plan.forked,
+    activeNodes: plan.activeNodes,
+    resume: resuming,
+    reusedSession: resuming ? reusedInterruptedSession : undefined,
+  })
+  markActiveNode(plan.dshSessionId, node.id)
   bridge
-    .prompt(session.dshSessionId, promptForNode(node))
+    .prompt(plan.dshSessionId, prompt)
     .then((receipt) => {
+      // Stop may have detached this run while the prompt RPC was in flight.
+      if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
       const current = store.nodeById(node.id)
       if (!current) return
       if (current.status === 'queued') {
+        const now = new Date().toISOString()
         store.updateNode(node.id, {
           status: 'running',
-          startedAt: current.startedAt ?? new Date().toISOString(),
+          startedAt: current.startedAt ?? now,
+          lastResponseAt: current.lastResponseAt ?? current.startedAt ?? now,
           dshMessageId: receipt.messageId,
+          resumeRequested: undefined,
+          resumeReason: undefined,
         })
-      } else {
-        store.updateNode(node.id, { dshMessageId: receipt.messageId })
+      } else if (current.status === 'running') {
+        store.updateNode(node.id, {
+          dshMessageId: receipt.messageId,
+          resumeRequested: undefined,
+          resumeReason: undefined,
+        })
       }
     })
     .catch((error) => {
-      finishActive(session.dshSessionId, node.id)
+      // A detached session never started a turn if the prompt itself failed.
+      if (detachedDshSessions.has(plan.dshSessionId)) {
+        detachedDshSessions.delete(plan.dshSessionId)
+        return
+      }
+      if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
+      finishActive(plan.dshSessionId, node.id)
       const current = store.nodeById(node.id)
       if (current && (current.status === 'queued' || current.status === 'running')) {
         store.setTaskError(node.id, cleanError(error))
       }
+    })
+    .finally(() => {
+      // Release the in-flight guard once the prompt was accepted/rejected so a
+      // later Continue, Resume or Re-evaluate can dispatch this same node again.
+      dispatchingNodes.delete(node.id)
+      scheduleQueuePump()
     })
 }
 
@@ -447,6 +545,16 @@ async function bootstrap(): Promise<void> {
 
   bridge.onNotification = handleRuntimeNotification
   bridge.onApproval = (approval: ApprovalRequest) => {
+    // "Always allow" rules are enforced here: DSH still asks for every call,
+    // but we answer matching requests immediately without showing a prompt.
+    if (store.isApprovalAutoAllowed(approval.sessionId, approval.toolName, approval.reason)) {
+      if (bridge?.decideApproval(approval.id, 'allowed-once')) {
+        console.log(
+          `[magichand] auto-approved ${approval.toolName} for ${approval.sessionId}: ${approval.reason}`,
+        )
+      }
+      return
+    }
     const node = activeNode(approval.sessionId)
     if (node) {
       const current = store.nodeById(node.id)
@@ -483,21 +591,28 @@ async function bootstrap(): Promise<void> {
       }
     }
     activeByDshSession.clear()
+    detachedDshSessions.clear()
   }
 
-  // Reattach context from a previous process. Resuming is best-effort: a
-  // missing session produces a warning instead of preventing the UI from
-  // opening. New nodes in that visual tree will still run.
-  const resumable = store.state.sessions.filter((session) =>
-    store.sessionsFor(session.id).length > 0,
-  )
-  for (const session of resumable) {
+  // Reattach every DSH session this tree has used (main plus inherited forks).
+  // Resuming is best-effort: a missing session marks that DSH id unavailable,
+  // and the next request forks a fresh inherited session with tree context.
+  const resumableDshSessions = new Set<string>()
+  for (const session of store.state.sessions) {
+    if (store.sessionsFor(session.id).length > 0) {
+      resumableDshSessions.add(session.dshSessionId)
+    }
+  }
+  for (const node of store.state.nodes) {
+    if (node.execDshSessionId) resumableDshSessions.add(node.execDshSessionId)
+  }
+  for (const dshSessionId of resumableDshSessions) {
     try {
-      await bridge.resume(session.dshSessionId)
+      await bridge.resume(dshSessionId)
     } catch (error) {
-      contextUnavailable.add(session.id)
+      unavailableDshSessions.add(dshSessionId)
       console.warn(
-        `[magichand] could not resume DSH session ${session.dshSessionId}: ${cleanError(error)}`,
+        `[magichand] could not resume DSH session ${dshSessionId}: ${cleanError(error)}`,
       )
     }
   }
@@ -574,26 +689,11 @@ function createApp(): express.Express {
       if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
-      if (mode === 'inherit' && sessionId && contextUnavailable.has(sessionId)) {
-        throw new HttpError(
-          409,
-          'The DSH context for this tree could not be restored after a restart. Start a new tree.',
-        )
-      }
-
       const { session, node } = store.createTask({ prompt, mode, sessionId })
       const reply: CreateTaskResponse = { session, node, state: store.state }
       response.status(201).json(reply)
 
-      setImmediate(() => {
-        try {
-          if (store.state.runtime.mode === 'demo') dispatchDemo(node, session)
-          else dispatchLive(node, session)
-        } catch (error) {
-          store.setTaskError(node.id, cleanError(error))
-          console.error('[magichand] task dispatch failed:', error)
-        }
-      })
+      setImmediate(() => dispatchNode(node, session))
     } catch (error) {
       next(error)
     }
@@ -601,11 +701,12 @@ function createApp(): express.Express {
 
   app.post('/api/notes', (request, response, next) => {
     try {
-      const body = request.body as { sessionId?: unknown; content?: unknown }
+      const body = request.body as { sessionId?: unknown; content?: unknown; parentId?: unknown }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
       const content = typeof body.content === 'string' ? body.content : ''
+      const parentId = typeof body.parentId === 'string' ? body.parentId : undefined
       if (!sessionId) throw new HttpError(400, 'sessionId is required.')
-      const { node } = store.createNote({ sessionId, content })
+      const { node } = store.createNote({ sessionId, content, parentId })
       const reply: CreateNoteResponse = { node, state: store.state }
       response.status(201).json(reply)
       scheduleQueuePump()
@@ -614,14 +715,231 @@ function createApp(): express.Express {
     }
   })
 
+  /** Add a child node from a specific spot in the tree: free thought or agent note. */
+  app.post('/api/nodes', (request, response, next) => {
+    try {
+      const body = request.body as {
+        sessionId?: unknown
+        parentId?: unknown
+        content?: unknown
+        mode?: unknown
+      }
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : null
+      const parentId =
+        body.parentId === null
+          ? null
+          : typeof body.parentId === 'string'
+            ? body.parentId
+            : undefined
+      const content = typeof body.content === 'string' ? body.content : ''
+      const mode: NodeCreateMode | null =
+        body.mode === 'thought' || body.mode === 'agent' ? body.mode : null
+      if (!mode) throw new HttpError(400, 'mode must be "thought" or "agent".')
+      if (!parentId && !sessionId) throw new HttpError(400, 'sessionId or parentId is required.')
+      if (mode === 'agent' && store.state.runtime.mode === 'live' && !bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
+      }
+      const { node } = store.createMapNode({ sessionId, parentId, content, mode })
+      const reply: CreateNodeResponse = { node, state: store.state }
+      response.status(201).json(reply)
+      if (mode === 'agent') scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Rename any tree (including archived ones) without touching its nodes. */
+  app.patch('/api/sessions/:id', (request, response, next) => {
+    try {
+      const body = (request.body ?? {}) as { title?: unknown }
+      if (typeof body.title !== 'string') throw new HttpError(400, 'title must be a string.')
+      const session = store.renameSession(request.params.id, body.title)
+      const reply: SessionUpdateResponse = { session, state: store.state }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Archive any tree without deleting it; queued nodes pause until restored. */
+  app.post('/api/sessions/:id/archive', (request, response, next) => {
+    try {
+      const session = store.archiveSession(request.params.id)
+      const reply: SessionUpdateResponse = { session, state: store.state }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Restore an archived tree to the active forest and resume its queue. */
+  app.post('/api/sessions/:id/restore', (request, response, next) => {
+    try {
+      const session = store.restoreSession(request.params.id)
+      const reply: SessionUpdateResponse = { session, state: store.state }
+      response.json(reply)
+      scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Send an existing free thought to the agent without changing its tree position. */
+  app.post('/api/nodes/:id/ask', (request, response, next) => {
+    try {
+      if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
+      }
+      const { node } = store.queueNodeForAgent(request.params.id)
+      const reply: CreateNodeResponse = { node, state: store.state }
+      response.json(reply)
+      scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Re-run a failed node, or continue an interrupted one from its saved progress. */
+  app.post('/api/nodes/:id/retry', (request, response, next) => {
+    try {
+      if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
+      }
+      const { node } = store.retryFailedNode(request.params.id)
+      const reply: UpdateNodeResponse = { node, state: store.state }
+      response.json(reply)
+      scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Continue an interrupted node with its preserved progress and session. */
+  app.post('/api/nodes/:id/continue', (request, response, next) => {
+    try {
+      if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
+      }
+      const { node } = store.continueInterruptedNode(request.params.id)
+      const reply: UpdateNodeResponse = { node, state: store.state }
+      response.json(reply)
+      scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Stop a queued or running task while keeping its progress for Resume. */
+  app.post('/api/nodes/:id/stop', (request, response, next) => {
+    try {
+      const existing = store.nodeById(request.params.id)
+      const { node } = store.stopNode(request.params.id)
+      if (demo) demo.stop(node.id)
+      // Detach any in-flight live run so late events cannot overwrite the
+      // stopped node or a later resumed run. The old DSH session stays busy
+      // until its turn ends or the agent goes idle.
+      if (existing && existing.status === 'running') {
+        for (const [dshSessionId, nodeId] of activeByDshSession) {
+          if (nodeId === node.id) {
+            activeByDshSession.delete(dshSessionId)
+            detachedDshSessions.add(dshSessionId)
+          }
+        }
+      }
+      const reply: UpdateNodeResponse = { node, state: store.state }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Resume a task stopped by the user, preserving any partial progress. */
+  app.post('/api/nodes/:id/resume', (request, response, next) => {
+    try {
+      if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
+      }
+      const { node } = store.resumeNode(request.params.id)
+      const reply: UpdateNodeResponse = { node, state: store.state }
+      response.json(reply)
+      scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** A person opened this node; clear its unread-result marker. */
+  app.post('/api/nodes/:id/read', (request, response, next) => {
+    try {
+      const { node } = store.markResultRead(request.params.id)
+      const reply: UpdateNodeResponse = { node, state: store.state }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /**
+   * Edit a node's input. `reevaluate: true` re-queues the node so the agent can
+   * judge the revised input; otherwise evaluated nodes are marked stale.
+   */
+  app.patch('/api/nodes/:id', (request, response, next) => {
+    try {
+      const body = (request.body ?? {}) as { content?: unknown; reevaluate?: unknown }
+      const content = typeof body.content === 'string' ? body.content : ''
+      const reevaluate = body.reevaluate === true
+      if (reevaluate && store.state.runtime.mode === 'live' && !bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
+      }
+      const { node } = store.updateNodeContent(request.params.id, { content, reevaluate })
+      const reply: UpdateNodeResponse = { node, state: store.state }
+      response.json(reply)
+      if (reevaluate) scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
   app.post('/api/approvals/:id', (request, response, next) => {
     try {
       const decision = (request.body as { decision?: unknown })?.decision
-      if (decision !== 'allowed-once' && decision !== 'rejected' && decision !== 'cancelled') {
-        throw new HttpError(400, 'decision must be "allowed-once", "rejected" or "cancelled".')
+      if (
+        decision !== 'allowed-once' &&
+        decision !== 'always' &&
+        decision !== 'rejected' &&
+        decision !== 'cancelled'
+      ) {
+        throw new HttpError(
+          400,
+          'decision must be "allowed-once", "always", "rejected" or "cancelled".',
+        )
       }
       const id = request.params.id
       if (!bridge) throw new HttpError(409, 'The demo runtime does not have pending approvals.')
+      if (decision === 'always') {
+        const approval = store.state.runtime.pendingApprovals.find((item) => item.id === id)
+        if (!approval) throw new HttpError(404, 'That approval is no longer pending.')
+        if (!bridge.decideApproval(id, 'allowed-once')) {
+          throw new HttpError(404, 'That approval is no longer pending.')
+        }
+        store.removeApproval(id)
+        const remembered = store.allowApprovalAlways(approval)
+        if (!remembered) throw new HttpError(404, 'The tree for this approval no longer exists.')
+        // Also clear any other pending requests that the new rule already covers.
+        let autoApproved = 1
+        for (const pending of [...store.state.runtime.pendingApprovals]) {
+          if (
+            pending.id !== id &&
+            store.isApprovalAutoAllowed(pending.sessionId, pending.toolName, pending.reason) &&
+            bridge.decideApproval(pending.id, 'allowed-once')
+          ) {
+            store.removeApproval(pending.id)
+            autoApproved += 1
+          }
+        }
+        response.json({ ok: true, autoApproved })
+        return
+      }
       if (!bridge.decideApproval(id, decision)) throw new HttpError(404, 'That approval is no longer pending.')
       store.removeApproval(id)
       response.json({ ok: true })
@@ -686,6 +1004,8 @@ async function main(): Promise<void> {
   })
 
   const shutdown = () => {
+    if (shuttingDown) return
+    shuttingDown = true
     for (const client of sseClients) {
       try {
         client.end()
@@ -695,19 +1015,7 @@ async function main(): Promise<void> {
     }
     sseClients.clear()
     demo?.dispose()
-    for (const node of store.state.nodes) {
-      if (node.status === 'queued' || node.status === 'running') {
-        store.updateNode(
-          node.id,
-          {
-            status: 'error',
-            error: 'Interrupted when the local server stopped before this task finished.',
-            finishReason: 'interrupted',
-          },
-          false,
-        )
-      }
-    }
+    store.markInterrupted()
     store.persist()
     bridge?.close()
     server.close(() => process.exit(0))

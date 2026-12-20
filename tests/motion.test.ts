@@ -116,6 +116,15 @@ describe('focus target rect', () => {
     expect(rect.top).toBeGreaterThan(150)
   })
 
+  it('grows the panel with the UI scale while staying inside the viewport', () => {
+    const base = focusTargetRect(1440, 900)
+    const large = focusTargetRect(1440, 900, 2)
+    expect(large.width).toBeGreaterThan(base.width)
+    expect(large.height).toBeGreaterThan(base.height)
+    expect(large.width).toBeLessThanOrEqual(1440 - 112)
+    expect(large.left).toBeGreaterThanOrEqual(0)
+  })
+
   it('portraits the panel on phones', () => {
     const rect = focusTargetRect(390, 844)
     expect(rect.left).toBe(12)

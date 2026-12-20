@@ -1,28 +1,18 @@
-import { useEffect, useState } from 'react'
+import { useKeyboardViewport } from './useKeyboardViewport'
 
 export interface ViewportSize {
   width: number
   height: number
 }
 
+/**
+ * Layout viewport size used by the tree and focus overlay.
+ *
+ * Reads the keyboard-aware layout viewport: while the iPad keyboard is up the
+ * height stays at the pre-keyboard baseline so the camera and tree are not
+ * redrawn or repositioned; only the composer follows the keyboard.
+ */
 export function useViewportSize(): ViewportSize {
-  const [size, setSize] = useState<ViewportSize>(() => ({
-    width: typeof window === 'undefined' ? 1440 : window.innerWidth,
-    height: typeof window === 'undefined' ? 900 : window.innerHeight,
-  }))
-
-  useEffect(() => {
-    const update = () => {
-      setSize((previous) =>
-        previous.width === window.innerWidth && previous.height === window.innerHeight
-          ? previous
-          : { width: window.innerWidth, height: window.innerHeight },
-      )
-    }
-    update()
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [])
-
-  return size
+  const { width, height } = useKeyboardViewport()
+  return { width, height }
 }

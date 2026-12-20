@@ -1,0 +1,548 @@
+/*
+ * Activity modal: tabs for IN FLIGHT and DONE, with the tab body as the only
+ * scroll region. The card itself never scrolls, so the header, counts, and tab
+ * switcher stay visible while long in-flight or done lists scroll underneath.
+ */
+.activity-layer .activity-catcher {
+  background: var(--overlay);
+  backdrop-filter: blur(2px);
+  animation: activity-catcher-in 0.18s ease both;
+}
+
+@keyframes activity-catcher-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.activity-layer .activity-card {
+  overflow: hidden;
+  max-height: min(calc(100vh - 110px), var(--activity-max-height, 100vh));
+  outline: none;
+}
+
+.activity-card > .activity-card__head,
+.activity-card > .activity-overview,
+.activity-card > .activity-counts,
+.activity-card > .activity-tabs {
+  flex: 0 0 auto;
+}
+
+/* Overall progress across every node in the forest */
+.activity-overview {
+  margin-top: 12px;
+  padding: 9px 2px 10px;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.09);
+  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.09);
+}
+
+.activity-overview__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  color: rgb(var(--ink-rgb) / 0.46);
+  font-size: calc((9px) * var(--ui-font-scale, 1));
+  line-height: calc((13px) * var(--ui-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.activity-overview__value {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  color: rgb(var(--ink-rgb) / 0.44);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  text-align: right;
+  text-transform: none;
+}
+
+.activity-overview__value strong {
+  color: rgb(var(--ink-rgb) / 0.86);
+  font-size: calc((13px) * var(--ui-font-scale, 1));
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-overview__track {
+  display: flex;
+  gap: 2px;
+  height: calc(7px * min(var(--ui-scale, 1), 1.5));
+  margin-top: 7px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.07);
+}
+
+.activity-overview__seg {
+  flex: 0 0 auto;
+  height: 100%;
+  min-width: 2px;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.activity-overview__seg.is-done {
+  background: var(--live);
+}
+
+.activity-overview__seg.is-working {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--live-bar) 0,
+    var(--live-bar) 5px,
+    var(--live-bar-light) 5px,
+    var(--live-bar-light) 10px
+  );
+  background-size: 200% 100%;
+  animation: activity-stripes 1.6s linear infinite;
+}
+
+.activity-overview__seg.is-queued {
+  background: var(--queued-bar);
+}
+
+.activity-overview__seg.is-error {
+  background: var(--error);
+}
+
+.activity-overview__seg.is-stopped {
+  background: rgb(var(--ink-rgb) / 0.22);
+}
+
+@keyframes activity-stripes {
+  from {
+    background-position: 14px 0;
+  }
+  to {
+    background-position: 0 0;
+  }
+}
+
+/* Legend directly under the bar, without a second top border. */
+.activity-overview + .activity-counts {
+  margin-top: 0;
+  padding-top: 8px;
+  padding-bottom: 8px;
+  border-top: 0;
+}
+
+/* Tabs */
+.activity-tabs {
+  display: flex;
+  gap: 2px;
+  margin-top: 10px;
+  padding: 3px;
+  border-radius: 10px;
+  background: rgb(var(--ink-rgb) / 0.05);
+}
+
+.activity-tab {
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 0;
+  padding: calc(7px * min(var(--ui-scale, 1), 1.4)) 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.52);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: calc((14px) * var(--ui-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+
+.activity-tab:hover {
+  color: rgb(var(--ink-rgb) / 0.78);
+}
+
+.activity-tab:focus-visible {
+  outline: 2px solid rgb(var(--ink-rgb) / 0.35);
+  outline-offset: 1px;
+}
+
+.activity-tab.is-selected {
+  background: var(--surface);
+  color: rgb(var(--ink-rgb) / 0.88);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+.activity-tab__count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: calc(17px * var(--ui-font-scale, 1));
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.07);
+  color: rgb(var(--ink-rgb) / 0.55);
+  font-size: calc((9.5px) * var(--ui-font-scale, 1));
+  line-height: calc((15px) * var(--ui-font-scale, 1));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.activity-tab.is-selected .activity-tab__count {
+  background: rgb(var(--ink-rgb) / 0.08);
+  color: rgb(var(--ink-rgb) / 0.78);
+}
+
+.activity-tab .status-dot {
+  width: 6px;
+  height: 6px;
+}
+
+/* Scrollable body shared by both tabs */
+.activity-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-top: 8px;
+  padding: 0 2px 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.activity-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* Done filters */
+.activity-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 9px;
+}
+
+.activity-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: calc(4px * min(var(--ui-scale, 1), 1.4)) 9px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.1);
+  border-radius: 999px;
+  background: rgb(var(--surface-rgb) / 0.72);
+  color: rgb(var(--ink-rgb) / 0.56);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: calc((14px) * var(--ui-font-scale, 1));
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.activity-filter:hover {
+  border-color: rgb(var(--ink-rgb) / 0.2);
+  color: rgb(var(--ink-rgb) / 0.8);
+}
+
+.activity-filter:focus-visible {
+  outline: 2px solid rgb(var(--ink-rgb) / 0.35);
+  outline-offset: 1px;
+}
+
+.activity-filter[aria-pressed='true'] {
+  border-color: var(--pressed-border);
+  background: var(--pressed-bg);
+  color: var(--pressed-ink);
+}
+
+.activity-filter__count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.62;
+}
+
+/* Keep lists at natural height inside the scrolling body. */
+.activity-card .activity-section {
+  min-height: auto;
+}
+
+.activity-card .activity-list,
+.activity-card .activity-row {
+  flex: 0 0 auto;
+}
+
+.activity-card .activity-list {
+  min-height: auto;
+}
+
+.activity-inline-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: rgb(var(--ink-rgb) / 0.8);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* Stay above the composer; ActivityPanel measures the exact clearance. */
+@media (max-width: 680px) {
+  .activity-layer .activity-card {
+    left: 16px;
+    width: min(calc(430px * var(--ui-scale, 1)), calc(100vw - 32px));
+  }
+}
+
+/* Human-readable live activity and per-task progress */
+.activity-row__now {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: rgb(var(--live-rgb) / 0.08);
+  color: rgb(var(--live-deep-rgb) / 0.92);
+  font-size: calc((11px) * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
+.activity-row__now-label {
+  flex: none;
+  margin-top: 1px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: rgb(var(--live-rgb) / 0.16);
+  font-size: calc((8.5px) * var(--ui-font-scale, 1));
+  line-height: calc((15px) * var(--ui-font-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.activity-row__now-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px 6px;
+  min-width: 0;
+}
+
+.activity-row__now-action {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.activity-row__now-target {
+  max-width: 100%;
+  overflow: hidden;
+  padding: 0 5px;
+  border: 1px solid rgb(var(--live-rgb) / 0.16);
+  border-radius: 4px;
+  background: rgb(var(--surface-rgb) / 0.65);
+  color: rgb(var(--live-deep-rgb) / 0.78);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: calc((16px) * var(--ui-font-scale, 1));
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-row__now--queued {
+  background: rgb(var(--demo-rgb) / 0.08);
+  color: var(--warn-deep);
+}
+
+.activity-row__now--queued .activity-row__now-label {
+  background: rgb(var(--demo-rgb) / 0.16);
+}
+
+.activity-row__trail {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 1px 0;
+  padding-left: 7px;
+  border-left: 1px solid rgb(var(--ink-rgb) / 0.1);
+}
+
+.activity-row__trail-item {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  color: rgb(var(--ink-rgb) / 0.48);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
+.activity-row__trail-time {
+  flex: none;
+  width: calc(48px * var(--ui-font-scale, 1));
+  color: rgb(var(--ink-rgb) / 0.34);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.activity-row__trail-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.activity-row__trail-target {
+  color: rgb(var(--ink-rgb) / 0.36);
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, monospace;
+  font-size: 0.94em;
+}
+
+.activity-row__plan {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 7px;
+  background: rgb(var(--live-rgb) / 0.06);
+}
+
+.activity-row__plan-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: rgb(var(--live-deep-rgb) / 0.78);
+  font-size: calc((9px) * var(--ui-font-scale, 1));
+  line-height: calc((13px) * var(--ui-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.activity-row__plan-track {
+  display: flex;
+  gap: 1px;
+  height: calc(5px * min(var(--ui-scale, 1), 1.5));
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.08);
+}
+
+.activity-row__plan-track > span {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.35s ease;
+}
+
+.activity-row__plan-track .is-done {
+  background: var(--live);
+}
+
+.activity-row__plan-track .is-active {
+  background: var(--live-bar-light);
+  animation: activity-plan-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes activity-plan-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.activity-row__plan-current {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  color: rgb(var(--ink-rgb) / 0.68);
+  font-size: calc((10.5px) * var(--ui-font-scale, 1));
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.activity-row__plan-dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: rgb(var(--ink-rgb) / 0.25);
+}
+
+.activity-row__plan-dot.is-active {
+  background: var(--live);
+  box-shadow: 0 0 0 3px rgba(49, 143, 90, 0.14);
+}
+
+.activity-card .activity-row__foot {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+
+/* Unread result highlight inside Activity. It is a persistent state marker:
+   it only clears after the row itself is clicked (which acknowledges the
+   result), never on open, tab switch, refresh, or a timer. */
+.activity-row.is-new {
+  border-color: rgb(var(--unread-rgb) / 0.32);
+  background: rgb(var(--unread-rgb) / 0.045);
+  box-shadow: inset 2px 0 0 rgba(47, 95, 196, 0.72);
+}
+
+.activity-row.is-new:hover {
+  border-color: rgb(var(--unread-rgb) / 0.46);
+  background: rgb(var(--unread-rgb) / 0.075);
+}
+
+.activity-row__new {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--unread);
+  color: #fff;
+  font-size: calc((7.5px) * var(--ui-font-scale, 1));
+  line-height: 1.35;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.activity-counts > span.is-new {
+  color: var(--unread-ink);
+  font-weight: 600;
+}
+
+.activity-new-dot {
+  display: inline-block;
+  width: calc(5px * min(var(--ui-scale, 1), 1.4));
+  height: calc(5px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 50%;
+  background: var(--unread);
+}
+
+.activity-tab__count.is-new,
+.activity-tab.is-selected .activity-tab__count.is-new {
+  background: var(--unread);
+  color: #fff;
+}
+
+.activity-counts > span.activity-other-new {
+  color: var(--unread-ink);
+  opacity: 0.78;
+}

@@ -2,11 +2,13 @@ import {
   useEffect,
   useRef,
   useState,
+  type CSSProperties,
   type FormEvent,
   type KeyboardEvent,
 } from 'react'
 import type { SessionRecord, TaskNode } from '../../shared/types'
 import { isActiveStatus } from '../lib/format'
+import { useKeyboardInset } from '../hooks/useKeyboardViewport'
 import { ArrowUpIcon, PlusIcon } from './Icons'
 
 type PromptMode = 'inherit' | 'new'
@@ -30,9 +32,10 @@ export function Composer({ activeSession, activeNodes, onCreate, onCreateNote }:
   const [submitting, setSubmitting] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const skipBlurRef = useRef(false)
+  const keyboardInset = useKeyboardInset()
 
   const busy = activeNodes.some((node) => isActiveStatus(node.status))
-  const canInherit = Boolean(activeSession && activeNodes.length > 0 && !busy)
+  const canInherit = Boolean(activeSession && activeNodes.length > 0)
   const expanded = focused || value.trim().length > 0
   const effectiveMode: Mode =
     mode === 'note' && !activeSession
@@ -60,10 +63,12 @@ export function Composer({ activeSession, activeNodes, onCreate, onCreateNote }:
 
   const placeholder = (() => {
     if (effectiveMode === 'note') {
-      if (busy) return 'Add a note — the agent reads it after this turn…'
+      if (busy)
+        return `Add a note — runs in a parallel inherited session if needed…`
       return `Add a note for the agent to read in “${activeSession?.title ?? 'this tree'}”…`
     }
-    if (effectiveMode === 'inherit' && busy) return 'This tree is working — wait or start a new tree…'
+    if (effectiveMode === 'inherit' && busy && activeSession)
+      return `Continue “${activeSession.title}” — inherits context in a parallel session…`
     if (effectiveMode === 'inherit' && activeSession)
       return `Continue in “${activeSession.title}”…`
     return 'Give Magic Hand a new task…'
@@ -124,7 +129,10 @@ export function Composer({ activeSession, activeNodes, onCreate, onCreateNote }:
   }
 
   return (
-    <div className="composer-wrap">
+    <div
+      className="composer-wrap"
+      style={{ '--keyboard-inset': `${keyboardInset}px` } as CSSProperties}
+    >
       <form
         className={`composer ${expanded ? 'is-expanded' : ''}`}
         onSubmit={onSubmit}
@@ -234,10 +242,10 @@ export function Composer({ activeSession, activeNodes, onCreate, onCreateNote }:
                 }}
                 title={
                   canInherit
-                    ? `Inherit ${activeSession?.title ?? 'this tree'}`
-                    : busy
-                      ? 'Wait for the current task to finish'
-                      : 'Start a tree first'
+                    ? busy
+                      ? `Inherit ${activeSession?.title ?? 'this tree'}; the agent may run it in a parallel inherited session`
+                      : `Inherit ${activeSession?.title ?? 'this tree'}`
+                    : 'Start a tree first'
                 }
               >
                 <span className="mode-tab__title">Continue</span>
@@ -279,13 +287,13 @@ export function Composer({ activeSession, activeNodes, onCreate, onCreateNote }:
             <div className="composer__hint">
               {effectiveMode === 'note' ? (
                 busy ? (
-                  'Queued behind the current turn — the agent will read it'
+                  'The agent reads this note in an inherited parallel session'
                 ) : (
                   'The agent will read this node and decide whether to act'
                 )
               ) : effectiveMode === 'inherit' && activeSession ? (
                 busy ? (
-                  'Waiting for the current task · ⇧↵ for a newline'
+                  'Tree is busy — runs in an inherited session when needed · ⇧↵ newline'
                 ) : (
                   <>Inherits the DSH session from “{activeSession.title}”</>
                 )

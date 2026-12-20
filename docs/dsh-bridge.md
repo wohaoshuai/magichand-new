@@ -95,8 +95,10 @@ npm run start
 
 - 新节点初始 `queued`，UI 立刻通过 SSE 收到。
 - `bridge.prompt(sessionId, prompt)` 调用 `session/prompt`；返回的 `messageId` 存在节点的 `dshMessageId`。
-- 同一个 DSH session 只允许一个 active task。原因是 SDK 的通知只给 `sessionId`，没有 per-prompt 完成事件；把多个排队 prompt 混在一个 session 里需要额外做“turn ↔ node”关联。现在在入口处拒绝 busy session，避免状态错配。
-- UI 的 Continue 在 busy 时禁用；`mode: inherit` 的 HTTP 请求也会返回 409。
+- 同一个 DSH session 仍然一次只允许一个 active task（SDK 通知只带 `sessionId`，没有 per-prompt 完成事件）。但入口不再因为树忙而拒绝请求，也不阻塞 Continue：`dispatch-plan.ts` 会沿父节点链找首选的继承 DSH session；如果它正忙或重启后无法恢复，就新建一个 fork DSH session（`execDshSessionId`，节点标记 `forked: true`）并行执行。
+- fork session 收到完整的 tree outline/路径、近期完成节点的 outcome/result，以及当前 active tasks 列表；prompt 明确要求 agent 先判断该 request 是否能安全并行，若与其他 active task 有冲突/依赖则不要做冲突改动，只说明需要等待什么。
+- 节点结束或失败后对应的 `activeByDshSession` 释放；之后子节点可以复用这个空闲的 fork session。重启时主 session 与节点用过的 fork session 都会尝试 `session/resume`，失败的 session id 标记为 unavailable，下一次请求会再 fork 一个带上下文的新 session。
+- UI 的 Continue / Note / 节点 Ask agent 在树忙时保持可用；节点卡片 `⇢` 和 Focus 的 `Parallel session` 标记 fork session。
 
 ## 4. 事件折叠
 
@@ -151,7 +153,7 @@ SDK 的 `session.event` 携带完整 `SessionEvent`：
 
 1. 把 wire id 与本地随机审批 id 分离，界面只看到本地 id；
 2. 通过 `state.runtime.pendingApprovals` 广播到 UI；
-3. UI 的 Allow once / Reject 调 `POST /api/approvals/:id`；
+3. UI 的 Allow once / Always allow / Reject 调 `POST /api/approvals/:id`；DSH 协议只支持一次性 `allowed-once`，所以 Always allow 由 Magic Hand 在本地状态里按树记住一条规则（工具 + 权限范围，例如 `bash::sandbox:danger-full-access`，不区分具体 justification），之后收到匹配的 `approval/request` 时立即自动回复 `allowed-once` 并同时清理已排队的同类审批；
 4. 桥接层回复 `{outcome: "allowed-once" | "rejected" | "cancelled"}`。
 
 如果桥接进程退出，未完成的审批会被丢弃，节点进入错误态——fail closed。当前自动测试没有强制触发审批路径；DSH 在 workspace-write sandbox 里执行我们的最小 bash 测试不需要审批。审批 UI 已接线，但不同 DSH 工具和权限组合仍需要更多端到端验证。
@@ -162,10 +164,13 @@ SDK 的 `session.event` 携带完整 `SessionEvent`：
   - demo：`.magichand/state.demo.json`
   - live：`.magichand/state.live.json`
   - DSH 的会话日志仍由 DSH 写在自己的 `$DSH_HOME` 下。
-- 进程启动时，所有 `queued` / `running` 节点会被标记为 `error`，`finishReason = "interrupted"`，不会伪装成仍在运行。
-- live 启动后，对已有任务的历史树逐棵调用 `session/resume`：
-  - 成功：继续该树时可以恢复 DSH 上下文；
-  - 失败：该树被加入 `contextUnavailable`，后续 Continue 返回 409，要求新建一棵树，避免悄悄在空 session 里继续。
+- 重启不会直接把任务标成失败：优雅关闭（SIGINT/SIGTERM）或意外崩溃后，`running` 任务会被保存为 `queued` 且 `resumeRequested: true`，保留部分 `result`、`activity`、`todos`、`execDshSessionId`；原本就在 `queued` 的任务和 note 也保持排队，不会被取消。重启后调度器自动派发这些节点续跑。
+- live 启动后，对已有任务的历史树和节点用过的 fork session 逐个调用 `session/resume`：
+  - 成功：续跑节点优先回到自己的 `execDshSessionId`，保留该会话里的上下文；
+  - 失败或原 session 正忙：自动 fork 一个新的继承 session，并在 prompt 里带上树 outline、已保存的部分输出、最近 activity、todo 状态和当前 active tasks，要求 agent 从断点继续而不是重做已完成的工作。
+  - 只有历史状态里早已被标记为 `cancelled` + `interrupted` 的节点不会自动重跑，Focus 里提供显式的 **Continue interrupted task**（`POST /api/nodes/:id/continue`），同样保留进度并优先复用原 session；真正失败（`error`）的节点仍走 Retry 从头重跑。
+  - 归档树里的排队节点和中断续跑节点保持 `queued` 暂停，Restore 后由调度器继续。
+- 同一个节点在失败/中断后再次 Continue、Retry 或 Re-evaluate 时，派发去重会在 prompt 被接受或拒绝后释放，不会永久卡在队列里。
 - DSH SDK 没有 per-session close 或 prompt cancel 方法。关闭本机 API 进程会关闭整个 SDK runtime；前端暂时没有“取消当前任务”按钮。
 
 一个需要注意的取舍：resume 是启动时串行执行的。如果历史树很多或某个 DSH 会话恢复很慢，API 启动会相应变慢；这是为了在 UI 打开前把上下文准备好。

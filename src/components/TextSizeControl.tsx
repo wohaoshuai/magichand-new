@@ -1,9 +1,13 @@
+import { TEXT_SCALE_MAX, TEXT_SCALE_MIN } from '../hooks/useTextScale'
+
 interface TextSizeControlProps {
   scale: number
   canDecrease: boolean
   canIncrease: boolean
   onStep: (direction: -1 | 1) => void
+  onChange?: (scale: number) => void
   showValue?: boolean
+  showSlider?: boolean
   className?: string
 }
 
@@ -12,7 +16,9 @@ export function TextSizeControl({
   canDecrease,
   canIncrease,
   onStep,
+  onChange,
   showValue = false,
+  showSlider = false,
   className,
 }: TextSizeControlProps) {
   const percent = Math.round(scale * 100)
@@ -45,6 +51,19 @@ export function TextSizeControl({
       >
         +
       </button>
+      {showSlider && onChange && (
+        <input
+          type="range"
+          className="text-size__slider"
+          min={Math.round(TEXT_SCALE_MIN * 100)}
+          max={Math.round(TEXT_SCALE_MAX * 100)}
+          step={5}
+          value={percent}
+          onChange={(event) => onChange(Number(event.target.value) / 100)}
+          aria-label={`Text and UI scale ${percent}%`}
+          title="Drag to scale text and interface"
+        />
+      )}
     </div>
   )
 }
