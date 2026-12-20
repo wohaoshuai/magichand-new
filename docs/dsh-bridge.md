@@ -182,13 +182,14 @@ SDK 的 `session.event` 携带完整 `SessionEvent`：
 ## 8. 安全边界
 
 - HTTP server 只绑定 `127.0.0.1:4318`（端口可用环境变量覆盖）。
-- 非 GET 的 `/api` 会检查 Origin 是否为 loopback；拒绝跨站 localhost 页面。
+- 默认没有登录：未设置 `MAGICHAND_GATE_TOKEN` 时，任何非 loopback Host 都会被拒绝；`/api` 的 Origin 只接受 loopback，防止通过隧道的误暴露或跨站请求。
+- 公网测试可以设置 `MAGICHAND_GATE_TOKEN`：页面走 `/__gate` 表单登录并得到 12 小时 HttpOnly / SameSite=Lax session cookie，API 也接受 `Authorization: Bearer`；可选用 `MAGICHAND_PUBLIC_ORIGINS` 补充被隧道改写 Host 时的 origin。这是共享令牌，不是多用户账号系统。详见 [`public-testing.md`](public-testing.md)。
 - prompt 限制 24k 字符；API 请求体限制 256kb。
 - DSH 子进程环境：
   - `cwd` 默认是 `MAGICHAND_WORKDIR` 或 API 进程 cwd；
   - 权限与 sandbox 由 DSH 自己的 tool policy 决定；
   - 本仓库不绕过 DSH 的 approval / sandbox。
-- 这是一个本地工具，不是多用户服务：没有登录、没有远程绑定、没有 CSRF token。请把它视为 localhost 开发者工具。
+- 这是一个本地单用户工具，不是多用户服务：没有账号体系、角色权限或 per-user session 隔离；gate token 是共享秘密。即使通过 gate 公网测试，所有访问者也会共享同一个森林、DSH session 和工作区。不要直接在未加 gate 的情况下暴露端口。
 
 ## 9. 验证记录
 

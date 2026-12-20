@@ -43,6 +43,8 @@ npm run build
 npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前端
 ```
 
+需要临时从公网测试时，不要直接暴露本机 DSH。项目内置可选的共享令牌访问控制和隧道使用说明，见 [公网测试](docs/public-testing.md)。
+
 ## 它在做什么
 
 - **一棵树 = 一个 DSH session**。树的 session pill 上有任务数；点击它，画布围绕这个 session 展开整棵树。
@@ -84,7 +86,7 @@ DshBridge ── stdio, newline-delimited JSON-RPC ──► dsh --profile sdk
 - live 模式使用真实 SDK 的 `session/prompt`、`session/resume` 和 `session.event`；`todo/write` 与 `tool/call` 会回填到任务节点。
 - SSE 在每次状态变化时推送完整 `ForestState`（当前规模很小，先保证实现简单、状态一致）。
 
-详细的 UI/motion 拆解见 [`docs/ui-teardown.md`](docs/ui-teardown.md)，DSH 协议与事件折叠见 [`docs/dsh-bridge.md`](docs/dsh-bridge.md)。
+详细的 UI/motion 拆解见 [`docs/ui-teardown.md`](docs/ui-teardown.md)，DSH 协议与事件折叠见 [`docs/dsh-bridge.md`](docs/dsh-bridge.md)，公网测试步骤见 [`docs/public-testing.md`](docs/public-testing.md)。
 
 ## 目录
 
@@ -98,6 +100,7 @@ magichand-new/
 │   └── styles.css
 ├── server/
 │   ├── index.ts           Express API, SSE, task dispatch, event folding
+│   ├── access.ts          optional gate-token login, cookies, origin policy
 │   ├── store.ts           sessions / nodes / scheduling state
 │   ├── dsh-bridge.ts      dsh --profile sdk stdio JSON-RPC client
 │   ├── demo-runtime.ts    simulated task execution
@@ -120,9 +123,25 @@ magichand-new/
 | `MAGICHAND_EFFORT` | `high` | SDK `reasoningEffort` |
 | `MAGICHAND_WORKDIR` | API 进程 cwd | DSH session 的工作目录 |
 | `MAGICHAND_STORE_DIR` | `.magichand/` | 本地状态目录（demo/live 分文件保存） |
+| `MAGICHAND_GATE_TOKEN` | 未设置 | 可选；设置后启用 `/__gate` 登录和 API Bearer 鉴权 |
+| `MAGICHAND_PUBLIC_ORIGINS` | 未设置 | 可选；逗号分隔的公网 origin 白名单；需要同时设置 token |
 | `PORT` | `4318` | API / 生产页面端口 |
 
 把 `.env.example` 复制为 `.env` 即可覆盖这些值（真实 shell 环境变量优先；`.env` 已加入 `.gitignore`）。实际系统里 DSH 的工具权限仍由 DSH 的 policy、sandbox 和审批机制决定。本仓库只透传 prompt 和事件，不绕过它们。
+
+## 公网测试（简要）
+
+1. 生成一个高熵 token：`openssl rand -hex 24`，写进 `.env` 的 `MAGICHAND_GATE_TOKEN`。
+2. 构建并启动生产服务：`npm run build && npm start`（前端和 API 都在 `4318`；不要暴露 Vite 开发服务器）。
+3. 用 Cloudflare Tunnel、ngrok、Tailscale 等把这个 localhost 端口发布出去，例如：
+   ```sh
+   cloudflared tunnel --url http://127.0.0.1:4318
+   ```
+   项目不会自动启动隧道。
+4. 打开隧道 URL，输入 token。浏览器拿到 12 小时的 HttpOnly session cookie；API 也支持 `Authorization: Bearer <token>`。
+5. 如果隧道改写了 `Host` / `X-Forwarded-Host` 导致 POST 被 403，把公开 URL 的 origin 填进 `MAGICHAND_PUBLIC_ORIGINS`。
+
+只测 UI 时使用 `MAGICHAND_MODE=demo`；测试真实 DSH 时至少使用独立工作区和独立 DSH home，并且只分享给受信任的测试者。完整命令、风险、验证和清理步骤见 [public-testing.md](docs/public-testing.md)。
 
 ## API
 
@@ -138,13 +157,14 @@ magichand-new/
 
 - UI：首屏、悬停、bloom 进/退场、缩放到父节点、hover 避让、focus FLIP、森林索引、相机飞行、wheel + drag 平移、手机列表。
 - 输入：Continue 继承、New tree、submit 后收拢、busy 状态禁用、错误 toast、审批条。
+- 公网保护：可选的高熵 token 登录、HttpOnly session cookie、Bearer API、Origin 白名单、非 loopback Host 的默认拒绝。
 - 真实 DSH（隔离 home、`live`）：
   - prompt 执行，节点 running → done；
   - 同 session 继续，返回值带有上一轮上下文（`MAGICHAND_LIVE_OK_2`）；
   - `todo_write` → todo rail / focus panel 中的 AGENT TODO；
   - bash tool → tool activity 与结果回填；
   - API 重启后 `session/resume` 恢复上下文，继续追问得到 `MAGICHAND_BASH_OK_RESUMED`。
-- `npm test`：29 个单测。
+- `npm test`：42 个单测（含访问 gate 的 HTTP 测试）。
 - `npm run build`：生产构建通过。
 
 ## 截图
@@ -166,7 +186,8 @@ magichand-new/
 - 悬停避让使用距离力场近似，不是原页面捕获的 60 卡布局。
 - 没有 token 级流式文本；工具与 todo 活动是实时/step 级的。
 - 审批 UI 已接线，但 workspace-write 下的最小 bash 测试不需要审批，因此不同工具的审批边缘路径仍需更多验证。
-- 本地单用户工具，没有登录、远程绑定、CSRF token；`/api` 只接受 loopback Origin，server 也只 bind `127.0.0.1`。
+- 默认只 bind `127.0.0.1`，面向本地单用户；没有多用户账号隔离。公网测试需显式开启 `MAGICHAND_GATE_TOKEN`，所有测试者共享一个访问令牌、一个森林和工作区；未开启 token 时任何非 loopback Host 都会被拒绝。
+- gate 不会把访问者区分成不同用户，也不隔离浏览器到 DSH workspace 的权限；session 只保存在 API 进程内存中，重启后需要重新登录。
 
 进一步的限制与下一轮路线见 [`docs/dsh-bridge.md`](docs/dsh-bridge.md)。
 
@@ -178,7 +199,7 @@ npm run typecheck
 npm run build
 ```
 
-`tests/` 覆盖：cubic-bezier、damped spring、bloom 时间线、focus rect、布局 slot 与树关系、store 状态机、demo seed、标题派生。
+`tests/` 覆盖：cubic-bezier、damped spring、bloom 时间线、focus rect、布局 slot 与树关系、store 状态机、demo seed、标题派生、访问 gate 的 token / cookie / Origin / 过期行为。
 
 ## 设计来源
 

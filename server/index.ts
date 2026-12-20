@@ -12,6 +12,7 @@ import type {
   TodoItem,
 } from '../shared/types'
 import { clip } from '../shared/title'
+import { AccessGate, createGateFromEnv } from './access'
 import { DshBridge } from './dsh-bridge'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
@@ -41,6 +42,7 @@ const EFFORT = process.env.MAGICHAND_EFFORT ?? 'high'
 const WORKDIR = path.resolve(process.env.MAGICHAND_WORKDIR ?? process.cwd())
 const DEBUG_DSH = process.env.MAGICHAND_DEBUG_DSH === '1'
 
+let accessGate: AccessGate
 let store: ForestStore
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
@@ -433,31 +435,31 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-function allowedOrigin(request: Request): boolean {
-  const origin = request.headers.origin
-  if (!origin) return true
-  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(origin)
-}
-
-function requireLocalOrigin(request: Request, response: Response, next: NextFunction): void {
-  if (!allowedOrigin(request)) {
-    response.status(403).json({ error: 'This workspace API only accepts local browser origins.' })
-    return
-  }
-  next()
-}
-
 function createApp(): express.Express {
   const app = express()
   app.disable('x-powered-by')
   app.use(express.json({ limit: '256kb' }))
+  app.use(express.urlencoded({ extended: false, limit: '16kb' }))
+  app.use((_request, response, next) => {
+    response.setHeader('X-Content-Type-Options', 'nosniff')
+    response.setHeader('Referrer-Policy', 'no-referrer')
+    response.setHeader('X-Frame-Options', 'DENY')
+    next()
+  })
+  app.use(accessGate.middleware)
   app.use((request, response, next) => {
-    if (request.path.startsWith('/api')) {
-      response.setHeader('Cache-Control', 'no-store')
-      requireLocalOrigin(request, response, next)
-    } else {
+    if (!request.path.startsWith('/api')) {
       next()
+      return
     }
+    response.setHeader('Cache-Control', 'no-store')
+    if (!accessGate.isOriginAllowed(request)) {
+      response.status(403).json({
+        error: 'This workspace API rejected the browser origin.',
+      })
+      return
+    }
+    next()
   })
 
   app.get('/api/health', (_request, response) => {
@@ -570,12 +572,24 @@ function createApp(): express.Express {
 }
 
 async function main(): Promise<void> {
+  accessGate = createGateFromEnv(process.env)
   await bootstrap()
   const app = createApp()
   const server = app.listen(PORT, HOST, () => {
     console.log(`[magichand] ${store.state.runtime.label} · ${PROVIDER}/${MODEL}`)
     console.log(`[magichand] http://${HOST}:${PORT}`)
     console.log(`[magichand] workspace: ${WORKDIR}`)
+    if (accessGate.enabled) {
+      console.log(
+        `[magichand] access gate: on${
+          accessGate.publicOrigins.length
+            ? ` · public origins: ${accessGate.publicOrigins.join(', ')}`
+            : ' · public same-origin allowed'
+        }`,
+      )
+    } else {
+      console.log('[magichand] access gate: off · non-loopback Hosts are rejected')
+    }
   })
 
   const shutdown = () => {
