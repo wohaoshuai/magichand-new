@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import type { ForestState, TaskNode } from '../../shared/types'
+import { stripMarkdown } from '../../shared/title'
 import {
   countTasks,
   formatRelative,
@@ -35,6 +36,8 @@ function ActivityRow({
 }) {
   const preview = taskPreview(node)
   const active = node.status === 'running' || node.status === 'queued'
+  const artifact = node.kind === 'artifact' ? node.artifact : undefined
+  const displayPrompt = stripMarkdown(artifact?.title || node.prompt)
   const age = formatRelative(
     active ? (node.startedAt ?? node.createdAt) : (node.completedAt ?? node.updatedAt),
   )
@@ -44,19 +47,19 @@ function ActivityRow({
       type="button"
       className={`activity-row activity-row--${node.status}`}
       onClick={onSelect}
-      aria-label={`${statusLabel(node.status)} task in ${sessionTitle}. ${node.prompt}`}
+      aria-label={`${artifact ? 'Table' : statusLabel(node.status)} node in ${sessionTitle}. ${displayPrompt}`}
     >
       <span className="activity-row__top">
         <span className={`activity-row__status activity-row__status--${node.status}`}>
           <span className={`status-dot ${statusDotClass(node.status)}`} aria-hidden="true" />
-          <span>{statusLabel(node.status)}</span>
+          <span>{artifact ? 'Table' : statusLabel(node.status)}</span>
           {node.status === 'running' && node.todos.length > 0 && (
             <span className="activity-row__progress">{todoSummary(node)}</span>
           )}
         </span>
         <span className="activity-row__session">{sessionTitle}</span>
       </span>
-      <span className="activity-row__prompt">{node.prompt}</span>
+      <span className="activity-row__prompt">{displayPrompt}</span>
       <span className={`activity-row__detail activity-row__detail--${preview.tone}`}>
         {preview.text}
       </span>
@@ -119,7 +122,7 @@ export function ActivityPanel({ state, onClose, onSelectSession }: ActivityPanel
           </button>
         </header>
 
-        <div className="activity-counts" aria-label="Forest task totals">
+        <div className="activity-counts" aria-label="Forest node totals">
           <span>
             <span className="status-dot is-live" aria-hidden="true" /> {counts.running} working
           </span>

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url'
 import express, { type NextFunction, type Request, type Response } from 'express'
 import type {
   ApprovalRequest,
+  CreateNoteResponse,
   CreateTaskResponse,
   RuntimeInfo,
   SessionRecord,
@@ -17,6 +18,7 @@ import { DshBridge } from './dsh-bridge'
 import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
+import { parseMapResult } from './map-protocol'
 import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -53,6 +55,8 @@ let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
 const contextUnavailable = new Set<string>()
 const sseClients = new Set<Response>()
+const dispatchingNotes = new Set<string>()
+let queuePumpScheduled = false
 
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
@@ -81,11 +85,76 @@ function broadcast(): void {
       sseClients.delete(client)
     }
   }
+  scheduleQueuePump()
 }
 
 function addSseClient(response: Response): void {
   sseClients.add(response)
   response.write(`event: state\ndata: ${JSON.stringify(store.state)}\n\n`)
+}
+
+function scheduleQueuePump(): void {
+  if (queuePumpScheduled) return
+  queuePumpScheduled = true
+  setTimeout(() => {
+    queuePumpScheduled = false
+    pumpQueuedNotes()
+  }, 120)
+}
+
+/**
+ * Notes are the only queued nodes. The normal prompt API keeps its one-active
+ * task restriction, while human nodes are allowed to wait for the current turn.
+ */
+function pumpQueuedNotes(): void {
+  if (!store) return
+  if (bridge && !bridge.isReady) return
+  if (!bridge && !demo) return
+  for (const session of store.state.sessions) {
+    const nodes = store.sessionsFor(session.id)
+    if (nodes.some((node) => node.status === 'running')) continue
+    if (bridge && activeByDshSession.has(session.dshSessionId)) continue
+    const next = nodes.find(
+      (node) =>
+        node.kind === 'note' && node.status === 'queued' && !dispatchingNotes.has(node.id),
+    )
+    if (!next) continue
+    dispatchingNotes.add(next.id)
+    if (bridge) dispatchLive(next, session)
+    else dispatchDemo(next, session)
+  }
+}
+
+function promptForNode(node: TaskNode): string {
+  if ((node.kind ?? 'task') !== 'note') return node.prompt
+  return [
+    '[Human node inserted into the shared project map]',
+    'A human added this node while the project is at this stage. Read it together with the session context and decide whether it needs a response or action.',
+    '--- HUMAN NODE ---',
+    node.prompt,
+    '--- END HUMAN NODE ---',
+    'If it changes the plan, answers a question, or reveals work, act on it or respond concisely.',
+    'If it requires no action, reply exactly "No action needed."',
+  ].join('\n')
+}
+
+function completeWithResult(node: TaskNode, raw: string, finishReason: string): void {
+  const parsed = parseMapResult(raw ?? '')
+  const result =
+    parsed.text ||
+    parsed.outcome ||
+    (parsed.artifacts.length > 0
+      ? 'The agent produced a result node.'
+      : 'The agent completed without returning text.')
+  store.updateNode(node.id, {
+    status: 'done',
+    finishReason,
+    result,
+    error: null,
+    ...(parsed.intent ? { summary: parsed.intent } : {}),
+    ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
+  })
+  if (parsed.artifacts.length > 0) store.addArtifacts(node.id, parsed.artifacts)
 }
 
 function extractText(content: unknown): string {
@@ -157,13 +226,9 @@ function markActiveNode(sessionId: string, nodeId: string): void {
 
 function handleTurnEnd(sessionId: string, node: TaskNode, reason: any): void {
   const kind = String(reason?.kind ?? 'error')
+  const current = store.nodeById(node.id) ?? node
   if (kind === 'completed' || kind === 'max-tokens') {
-    store.updateNode(node.id, {
-      status: 'done',
-      finishReason: kind,
-      result: node.result || 'The agent completed without returning text.',
-      error: null,
-    })
+    completeWithResult(current, current.result, kind)
   } else if (kind === 'aborted') {
     store.updateNode(node.id, {
       status: 'cancelled',
@@ -264,14 +329,10 @@ function handleRuntimeNotification(method: string, params: Record<string, any>):
             startedAt: node.startedAt ?? new Date().toISOString(),
           })
         }
-      } else if (params.status === 'idle' && (node.status === 'queued' || node.status === 'running')) {
+      } else if (params.status === 'idle' && node.status === 'running') {
         const current = store.nodeById(node.id) ?? node
         if (current.result.trim()) {
-          store.updateNode(node.id, {
-            status: 'done',
-            finishReason: 'completed',
-            error: null,
-          })
+          completeWithResult(current, current.result, 'completed')
         } else {
           store.updateNode(node.id, {
             status: 'error',
@@ -294,7 +355,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   }
   markActiveNode(session.dshSessionId, node.id)
   bridge
-    .prompt(session.dshSessionId, node.prompt)
+    .prompt(session.dshSessionId, promptForNode(node))
     .then((receipt) => {
       const current = store.nodeById(node.id)
       if (!current) return
@@ -340,6 +401,7 @@ async function startLiveBridge(): Promise<DshBridge> {
     model: MODEL,
     effort: EFFORT,
     debug: DEBUG_DSH,
+    patch: path.join(HERE, 'map-protocol.yml'),
   })
   await candidate.start()
   return candidate
@@ -363,6 +425,7 @@ async function bootstrap(): Promise<void> {
       )
       demo = new DemoRuntime(store)
       store.subscribe(broadcast)
+      scheduleQueuePump()
       return
     }
   }
@@ -375,6 +438,7 @@ async function bootstrap(): Promise<void> {
     )
     demo = new DemoRuntime(store)
     store.subscribe(broadcast)
+    scheduleQueuePump()
     return
   }
 
@@ -437,6 +501,7 @@ async function bootstrap(): Promise<void> {
       )
     }
   }
+  scheduleQueuePump()
 }
 
 function createApp(): express.Express {
@@ -529,6 +594,21 @@ function createApp(): express.Express {
           console.error('[magichand] task dispatch failed:', error)
         }
       })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.post('/api/notes', (request, response, next) => {
+    try {
+      const body = request.body as { sessionId?: unknown; content?: unknown }
+      const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
+      const content = typeof body.content === 'string' ? body.content : ''
+      if (!sessionId) throw new HttpError(400, 'sessionId is required.')
+      const { node } = store.createNote({ sessionId, content })
+      const reply: CreateNoteResponse = { node, state: store.state }
+      response.status(201).json(reply)
+      scheduleQueuePump()
     } catch (error) {
       next(error)
     }

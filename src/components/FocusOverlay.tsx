@@ -16,8 +16,10 @@ import {
   type Rect,
 } from '../lib/motion'
 import { formatDuration, formatRelative, shortId, statusLabel, todoSummary } from '../lib/format'
+import { stripMarkdown } from '../../shared/title'
+import { ArtifactTable } from './ArtifactTable'
 import { CloseIcon, CopyIcon } from './Icons'
-import { TaskArt } from './TaskArt'
+import { Markdown } from './Markdown'
 
 interface FocusOverlayProps {
   node: TaskNode
@@ -174,6 +176,13 @@ export function FocusOverlay({
   const barTop = target.top - 40
   const railTop = target.top + target.height + 16
   const railItems = node.todos.slice(0, 4)
+  const kind = node.kind ?? 'task'
+  const artifact = kind === 'artifact' ? node.artifact : undefined
+  const isArtifact = Boolean(artifact)
+  const isNote = kind === 'note'
+  const kindLabel = isArtifact ? 'Result' : isNote ? 'Note' : 'Task'
+  const kindLabelUpper = isArtifact ? 'RESULT' : isNote ? 'NOTE' : 'TASK'
+  const title = stripMarkdown(artifact?.title || node.summary || node.title)
 
   return (
     <div
@@ -181,7 +190,7 @@ export function FocusOverlay({
       className={`focus-shell phase-${phase}`}
       role="dialog"
       aria-modal="true"
-      aria-label={`Task details: ${node.title}`}
+      aria-label={`${kindLabel} details: ${title}`}
       data-focus-node={node.id}
       data-origin-x={Math.round(originRect.left)}
       data-origin-y={Math.round(originRect.top)}
@@ -192,7 +201,7 @@ export function FocusOverlay({
         type="button"
         className="focus-hit"
         tabIndex={-1}
-        aria-label="Close task details"
+        aria-label="Close details"
         onClick={requestClose}
       />
 
@@ -203,25 +212,27 @@ export function FocusOverlay({
         <div className="focus-bar__context">
           <span className="focus-bar__session">{session?.title ?? 'Unassigned session'}</span>
           <span className="focus-bar__slash">/</span>
-          <span className="focus-bar__task">Task {String(index + 1).padStart(2, '0')}</span>
+          <span className="focus-bar__task">{kindLabel} {String(index + 1).padStart(2, '0')}</span>
           <span className="focus-bar__relative">{formatRelative(node.updatedAt)}</span>
         </div>
         <div className="focus-bar__actions">
-          <button
-            type="button"
-            className="focus-copy"
-            onClick={handleCopy}
-            title="Copy this prompt"
-          >
-            <CopyIcon size={14} />
-            <span>{copied ? 'Copied' : 'Copy prompt'}</span>
-          </button>
+          {!isArtifact && (
+            <button
+              type="button"
+              className="focus-copy"
+              onClick={handleCopy}
+              title={isNote ? 'Copy this note' : 'Copy this prompt'}
+            >
+              <CopyIcon size={14} />
+              <span>{copied ? 'Copied' : isNote ? 'Copy note' : 'Copy prompt'}</span>
+            </button>
+          )}
           <button
             ref={closeButtonRef}
             type="button"
             className="focus-close"
             onClick={requestClose}
-            aria-label="Close task details"
+            aria-label="Close details"
           >
             <CloseIcon size={18} />
           </button>
@@ -233,68 +244,91 @@ export function FocusOverlay({
         style={figureStyle}
         aria-busy={phase !== 'open'}
       >
-        <TaskArt node={node} index={index} variant="focus" />
         <div className="focus-info" aria-hidden={phase !== 'open'}>
+          <div className="focus-info__inner">
           <div className="focus-info__meta">
-            <span className={`status-dot task-dot--${node.status}`} aria-hidden="true" />
-            <span>{statusLabel(node.status)}</span>
-            {node.todos.length > 0 && <span>{todoSummary(node)} steps</span>}
-            {node.durationMs !== null && <span>{formatDuration(node.durationMs)}</span>}
-          </div>
-          <h2 className="focus-info__title">{node.title}</h2>
-
-          <section className="focus-section">
-            <div className="focus-label">PROMPT</div>
-            <p className="focus-prompt">{node.prompt}</p>
-          </section>
-
-          <section className="focus-section focus-section--result">
-            <div className="focus-label">
-              RESULT
-              {node.status === 'running' && <span className="focus-working">DSH is working</span>}
-            </div>
-            {node.error ? (
-              <p className="focus-error">{node.error}</p>
-            ) : node.result ? (
-              <p className="focus-result">{node.result}</p>
+            {artifact ? (
+              <>
+                <span>{artifact.columns.length} columns</span>
+                <span>{artifact.rows.length} rows</span>
+              </>
             ) : (
-              <p className="focus-empty">
-                {node.status === 'queued'
-                  ? 'Queued for the next DSH turn.'
-                  : node.status === 'running'
-                    ? 'Waiting for the first assistant message…'
-                    : 'No result yet.'}
-              </p>
+              <>
+                <span className={`status-dot task-dot--${node.status}`} aria-hidden="true" />
+                <span>{statusLabel(node.status)}</span>
+                {node.todos.length > 0 && <span>{todoSummary(node)} steps</span>}
+                {node.durationMs !== null && <span>{formatDuration(node.durationMs)}</span>}
+              </>
             )}
-          </section>
+          </div>
+          <h2 className="focus-info__title">{title}</h2>
 
-          {node.todos.length > 0 && (
-            <section className="focus-section">
-              <div className="focus-label">AGENT TODO</div>
-              <ul className="focus-todos">
-                {node.todos.map((todo, todoIndex) => (
-                  <li key={`${todo.content}-${todoIndex}`} className={`todo-${todo.status}`}>
-                    <span className="todo-mark" aria-hidden="true" />
-                    <span>{todo.content}</span>
-                  </li>
-                ))}
-              </ul>
+          {artifact ? (
+            <section className="focus-section focus-section--artifact">
+              <div className="focus-label">TABLE</div>
+              <ArtifactTable artifact={artifact} />
             </section>
-          )}
+          ) : (
+            <>
+              <section className="focus-section">
+                <div className="focus-label">{isNote ? 'HUMAN NOTE' : 'PROMPT'}</div>
+                <Markdown source={node.prompt} className="focus-prompt" />
+              </section>
 
-          {node.activity.length > 0 && (
-            <section className="focus-section focus-section--activity">
-              <div className="focus-label">ACTIVITY</div>
-              <div className="focus-activity">
-                {node.activity.slice(-5).map((item) => (
-                  <span key={item.id} className="activity-chip">
-                    {item.name}
-                    {item.detail ? ` · ${item.detail}` : ''}
-                  </span>
-                ))}
-              </div>
-            </section>
+              <section className="focus-section focus-section--result">
+                <div className="focus-label">
+                  {isNote ? 'AGENT RESPONSE' : 'RESULT'}
+                  {node.status === 'running' && <span className="focus-working">DSH is working</span>}
+                </div>
+                {node.error ? (
+                  <p className="focus-error">{node.error}</p>
+                ) : node.result ? (
+                  <Markdown source={node.result} className="focus-result" />
+                ) : (
+                  <p className="focus-empty">
+                    {node.status === 'queued'
+                      ? isNote
+                        ? 'Queued for the agent to read.'
+                        : 'Queued for the next DSH turn.'
+                      : node.status === 'running'
+                        ? isNote
+                          ? 'The agent is reading this node…'
+                          : 'Waiting for the first assistant message…'
+                        : 'No result yet.'}
+                  </p>
+                )}
+              </section>
+
+              {node.todos.length > 0 && (
+                <section className="focus-section">
+                  <div className="focus-label">AGENT TODO</div>
+                  <ul className="focus-todos">
+                    {node.todos.map((todo, todoIndex) => (
+                      <li key={`${todo.content}-${todoIndex}`} className={`todo-${todo.status}`}>
+                        <span className="todo-mark" aria-hidden="true" />
+                        <span>{todo.content}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
+
+              {node.activity.length > 0 && (
+                <section className="focus-section focus-section--activity">
+                  <div className="focus-label">ACTIVITY</div>
+                  <div className="focus-activity">
+                    {node.activity.slice(-5).map((item) => (
+                      <span key={item.id} className="activity-chip">
+                        {item.name}
+                        {item.detail ? ` · ${item.detail}` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </>
           )}
+          </div>
         </div>
       </div>
 
@@ -304,7 +338,7 @@ export function FocusOverlay({
         aria-hidden={phase !== 'open'}
       >
         <div className="focus-rail__tile is-id">
-          <span className="focus-rail__kicker">TASK</span>
+          <span className="focus-rail__kicker">{kindLabelUpper}</span>
           <span className="focus-rail__big">{String(index + 1).padStart(2, '0')}</span>
         </div>
         {railItems.length > 0
@@ -317,11 +351,18 @@ export function FocusOverlay({
                 <span className="focus-rail__text">{todo.content}</span>
               </div>
             ))
-          : [
-              ['STATUS', statusLabel(node.status)],
-              ['DURATION', formatDuration(node.durationMs)],
-              ['SESSION', shortId(session?.dshSessionId ?? '—', 7, 4)],
-            ].map(([label, value]) => (
+          : (artifact
+              ? [
+                  ['COLUMNS', String(artifact.columns.length)],
+                  ['ROWS', String(artifact.rows.length)],
+                  ['SESSION', shortId(session?.dshSessionId ?? '—', 7, 4)],
+                ]
+              : [
+                  ['STATUS', statusLabel(node.status)],
+                  ['DURATION', formatDuration(node.durationMs)],
+                  ['SESSION', shortId(session?.dshSessionId ?? '—', 7, 4)],
+                ]
+            ).map(([label, value]) => (
               <div key={label} className="focus-rail__tile">
                 <span className="focus-rail__kicker">{label}</span>
                 <span className="focus-rail__text">{value}</span>
@@ -329,7 +370,7 @@ export function FocusOverlay({
             ))}
       </div>
       <div className="sr-only" aria-live="polite">
-        {phase === 'open' ? `Opened task ${node.title}.` : ''}
+        {phase === 'open' ? `Opened ${kindLabel.toLowerCase()} ${title}.` : ''}
       </div>
     </div>
   )

@@ -10,6 +10,7 @@ import { RuntimePopover } from './components/RuntimePopover'
 import { TopBar } from './components/TopBar'
 import { useForest } from './hooks/useForest'
 import { useMediaQuery } from './hooks/useMediaQuery'
+import { useTextScale } from './hooks/useTextScale'
 import { countTasks } from './lib/format'
 import type { Rect } from './lib/motion'
 
@@ -38,8 +39,14 @@ function LoadingScreen({ error }: { error: string | null }) {
 }
 
 export default function App() {
-  const { state, connection, loadError, createTask, decideApproval } = useForest()
+  const { state, connection, loadError, createTask, createNote, decideApproval } = useForest()
   const mobile = useMediaQuery('(max-width: 900px)')
+  const {
+    scale: textScale,
+    stepScale,
+    canDecrease: canDecreaseTextSize,
+    canIncrease: canIncreaseTextSize,
+  } = useTextScale()
   const [selectedSessionId, setSelectedSessionId] = useState<string | null | undefined>(undefined)
   const initialized = useRef(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
@@ -54,6 +61,14 @@ export default function App() {
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(null), 5_000)
   }, [])
+
+  const handleTextScaleStep = useCallback(
+    (direction: -1 | 1) => {
+      const next = stepScale(direction)
+      if (next !== textScale) showToast(`Text size: ${Math.round(next * 100)}%`)
+    },
+    [showToast, stepScale, textScale],
+  )
 
   useEffect(() => {
     return () => {
@@ -154,6 +169,24 @@ export default function App() {
     [activeSession?.id, createTask, selectedSessionId, selectSession, showToast, state],
   )
 
+  const handleCreateNote = useCallback(
+    async (content: string) => {
+      if (!activeSession) {
+        showToast('Select a tree before adding a note.')
+        return false
+      }
+      try {
+        await createNote({ sessionId: activeSession.id, content })
+        showToast('Note queued — the agent will read it and decide what to do.')
+        return true
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Could not add the note.')
+        return false
+      }
+    },
+    [activeSession, createNote, showToast],
+  )
+
   const handleDecide = useCallback(
     async (id: string, decision: 'allowed-once' | 'rejected' | 'cancelled') => {
       try {
@@ -187,7 +220,7 @@ export default function App() {
   const activeCount = taskCounts.running + taskCounts.queued
   const metaParts = [
     `${readableState.sessions.length} ${readableState.sessions.length === 1 ? 'tree' : 'trees'}`,
-    `${readableState.nodes.length} ${readableState.nodes.length === 1 ? 'task' : 'tasks'}`,
+    `${readableState.nodes.length} ${readableState.nodes.length === 1 ? 'node' : 'nodes'}`,
     ...(taskCounts.running ? [`${taskCounts.running} working`] : []),
     ...(taskCounts.queued ? [`${taskCounts.queued} queued`] : []),
     ...(taskCounts.done ? [`${taskCounts.done} done`] : []),
@@ -212,6 +245,10 @@ export default function App() {
         onActivity={toggleActivity}
         onShowIndex={showIndex}
         onShowTasks={showTasks}
+        textScale={textScale}
+        canDecreaseTextSize={canDecreaseTextSize}
+        canIncreaseTextSize={canIncreaseTextSize}
+        onTextScaleStep={handleTextScaleStep}
       />
 
       {mobile ? (
@@ -241,6 +278,7 @@ export default function App() {
         activeSession={activeSession}
         activeNodes={activeNodes}
         onCreate={handleCreate}
+        onCreateNote={handleCreateNote}
       />
 
       <NoticeStack
@@ -256,6 +294,10 @@ export default function App() {
           state={readableState}
           connection={connection}
           onClose={() => setRuntimeOpen(false)}
+          textScale={textScale}
+          canDecreaseTextSize={canDecreaseTextSize}
+          canIncreaseTextSize={canIncreaseTextSize}
+          onTextScaleStep={handleTextScaleStep}
         />
       )}
 

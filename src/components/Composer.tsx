@@ -9,19 +9,21 @@ import type { SessionRecord, TaskNode } from '../../shared/types'
 import { isActiveStatus } from '../lib/format'
 import { ArrowUpIcon, PlusIcon } from './Icons'
 
-type Mode = 'inherit' | 'new'
+type PromptMode = 'inherit' | 'new'
+type Mode = PromptMode | 'note'
 
 interface ComposerProps {
   activeSession: SessionRecord | undefined
   activeNodes: TaskNode[]
-  onCreate: (prompt: string, mode: Mode) => Promise<boolean>
+  onCreate: (prompt: string, mode: PromptMode) => Promise<boolean>
+  onCreateNote: (content: string) => Promise<boolean>
 }
 
 /**
  * The visual grammar stays quiet until you engage it: a compact prompt pill
  * expands into context controls only while the composer has focus.
  */
-export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps) {
+export function Composer({ activeSession, activeNodes, onCreate, onCreateNote }: ComposerProps) {
   const [value, setValue] = useState('')
   const [mode, setMode] = useState<Mode>(activeSession ? 'inherit' : 'new')
   const [focused, setFocused] = useState(false)
@@ -29,15 +31,21 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const skipBlurRef = useRef(false)
 
-  const latestNode = activeNodes.at(-1)
-  const busy = latestNode ? isActiveStatus(latestNode.status) : false
+  const busy = activeNodes.some((node) => isActiveStatus(node.status))
   const canInherit = Boolean(activeSession && activeNodes.length > 0 && !busy)
   const expanded = focused || value.trim().length > 0
-  const effectiveMode: Mode = mode === 'inherit' && !activeSession ? 'new' : mode
+  const effectiveMode: Mode =
+    mode === 'note' && !activeSession
+      ? 'new'
+      : mode === 'inherit' && !activeSession
+        ? 'new'
+        : mode
   const canSubmit =
     value.trim().length > 0 &&
     !submitting &&
-    !(effectiveMode === 'inherit' && !canInherit)
+    (effectiveMode === 'note'
+      ? Boolean(activeSession)
+      : !(effectiveMode === 'inherit' && !canInherit))
 
   useEffect(() => {
     setMode(activeSession ? 'inherit' : 'new')
@@ -51,6 +59,10 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
   }, [value, expanded])
 
   const placeholder = (() => {
+    if (effectiveMode === 'note') {
+      if (busy) return 'Add a note — the agent reads it after this turn…'
+      return `Add a note for the agent to read in “${activeSession?.title ?? 'this tree'}”…`
+    }
     if (effectiveMode === 'inherit' && busy) return 'This tree is working — wait or start a new tree…'
     if (effectiveMode === 'inherit' && activeSession)
       return `Continue in “${activeSession.title}”…`
@@ -60,7 +72,10 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
   const submit = async () => {
     if (!canSubmit) return
     setSubmitting(true)
-    const ok = await onCreate(value, effectiveMode)
+    const ok =
+      effectiveMode === 'note'
+        ? await onCreateNote(value)
+        : await onCreate(value, effectiveMode)
     setSubmitting(false)
     if (!ok) return
     skipBlurRef.current = true
@@ -72,7 +87,7 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
     window.setTimeout(() => {
       skipBlurRef.current = false
     }, 0)
-    if (effectiveMode === 'new') setMode('inherit')
+    if (effectiveMode !== 'inherit') setMode('inherit')
   }
 
   const onSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -98,7 +113,9 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
 
   const toggleCompactMode = () => {
     if (!activeSession) return
-    if (mode === 'inherit') {
+    if (mode === 'note') {
+      setMode(canInherit ? 'inherit' : 'new')
+    } else if (mode === 'inherit') {
       setMode('new')
     } else if (canInherit) {
       setMode('inherit')
@@ -143,30 +160,45 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
             onChange={(event) => setValue(event.target.value)}
             onKeyDown={onKeyDown}
             placeholder={placeholder}
-            aria-label="Prompt"
+            aria-label={effectiveMode === 'note' ? 'Note' : 'Prompt'}
             spellCheck={false}
             maxLength={24000}
           />
           <button
             type="button"
-            className={`mode-chip ${effectiveMode === 'inherit' && !canInherit ? 'is-unavailable' : ''}`}
+            className={`mode-chip ${
+              effectiveMode === 'inherit' && !canInherit ? 'is-unavailable' : ''
+            }`}
             onClick={toggleCompactMode}
             aria-label={
-              effectiveMode === 'inherit'
-                ? `Continue in ${activeSession?.title ?? 'current tree'}; switch to a new tree`
-                : canInherit
-                  ? `New tree; switch to continuing ${activeSession?.title ?? 'the current tree'}`
-                  : 'New tree'
+              effectiveMode === 'note'
+                ? canInherit
+                  ? `Note for the agent; switch to continuing ${activeSession?.title ?? 'the current tree'}`
+                  : 'Note for the agent; switch to a new tree'
+                : effectiveMode === 'inherit'
+                  ? `Continue in ${activeSession?.title ?? 'current tree'}; switch to a new tree`
+                  : canInherit
+                    ? `New tree; switch to continuing ${activeSession?.title ?? 'the current tree'}`
+                    : 'New tree'
             }
             title={
-              effectiveMode === 'inherit'
-                ? 'Click to switch to a new tree'
-                : canInherit
-                  ? 'Click to continue the current tree'
-                  : 'Creates a new DSH session'
+              effectiveMode === 'note'
+                ? canInherit
+                  ? 'Adds a human note; click to continue the current tree'
+                  : 'Adds a human note; click to start a new tree'
+                : effectiveMode === 'inherit'
+                  ? 'Click to switch to a new tree'
+                  : canInherit
+                    ? 'Click to continue the current tree'
+                    : 'Creates a new DSH session'
             }
           >
-            {effectiveMode === 'inherit' && activeSession ? (
+            {effectiveMode === 'note' ? (
+              <>
+                <span className="mode-chip__mark" aria-hidden="true">✎</span>
+                <span className="mode-chip__label">Note</span>
+              </>
+            ) : effectiveMode === 'inherit' && activeSession ? (
               <>
                 <span className="mode-chip__arrow">↳</span>
                 <span className="mode-chip__label">{activeSession.title}</span>
@@ -182,7 +214,7 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
             type="submit"
             className={`composer__send ${submitting ? 'is-loading' : ''}`}
             disabled={!canSubmit}
-            aria-label="Send task"
+            aria-label={effectiveMode === 'note' ? 'Send note to agent' : 'Send task'}
           >
             <ArrowUpIcon size={17} />
           </button>
@@ -225,9 +257,33 @@ export function Composer({ activeSession, activeNodes, onCreate }: ComposerProps
                 <span className="mode-tab__title">New tree</span>
                 <span className="mode-tab__sub">Fresh context</span>
               </button>
+              <button
+                type="button"
+                className={`mode-tab ${effectiveMode === 'note' ? 'is-active' : ''}`}
+                aria-pressed={effectiveMode === 'note'}
+                disabled={!activeSession}
+                onClick={() => {
+                  setMode('note')
+                  focusInput()
+                }}
+                title={
+                  activeSession
+                    ? 'Insert a human node; the agent reads it and may respond'
+                    : 'Select a tree first'
+                }
+              >
+                <span className="mode-tab__title">Note</span>
+                <span className="mode-tab__sub">Agent reads it</span>
+              </button>
             </div>
             <div className="composer__hint">
-              {effectiveMode === 'inherit' && activeSession ? (
+              {effectiveMode === 'note' ? (
+                busy ? (
+                  'Queued behind the current turn — the agent will read it'
+                ) : (
+                  'The agent will read this node and decide whether to act'
+                )
+              ) : effectiveMode === 'inherit' && activeSession ? (
                 busy ? (
                   'Waiting for the current task · ⇧↵ for a newline'
                 ) : (

@@ -6,9 +6,10 @@ import type {
   ForestState,
   RuntimeInfo,
   SessionRecord,
+  TableArtifact,
   TaskNode,
 } from '../shared/types'
-import { deriveSessionTitle, deriveTaskTitle } from '../shared/title'
+import { deriveSessionTitle, deriveTaskTitle, stripMarkdown } from '../shared/title'
 
 const TERMINAL: TaskNode['status'][] = ['done', 'error', 'cancelled']
 
@@ -41,6 +42,7 @@ export class ForestStore {
       revision: 1,
     }
     this.normalizeInterrupted()
+    this.normalizeSessionTitles()
     this.persist()
   }
 
@@ -63,6 +65,18 @@ export class ForestStore {
         console.error('[magichand] state listener failed:', error)
       }
     }
+  }
+
+  private normalizeSessionTitles(): void {
+    let changed = false
+    for (const session of this.data.sessions) {
+      const cleanTitle = stripMarkdown(session.title)
+      if (cleanTitle && cleanTitle !== session.title) {
+        session.title = cleanTitle
+        changed = true
+      }
+    }
+    if (changed) this.data.sessions = [...this.data.sessions]
   }
 
   private persistSoon(): void {
@@ -121,6 +135,15 @@ export class ForestStore {
     return nodes.at(-1)
   }
 
+  /** The latest human/agent prompt-like node; result nodes are side branches. */
+  latestTaskNode(sessionId: string): TaskNode | undefined {
+    const nodes = this.sessionsFor(sessionId)
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      if ((nodes[index].kind ?? 'task') !== 'artifact') return nodes[index]
+    }
+    return undefined
+  }
+
   hasActiveTask(sessionId: string): boolean {
     return this.sessionsFor(sessionId).some(
       (node) => node.status === 'queued' || node.status === 'running',
@@ -157,13 +180,15 @@ export class ForestStore {
       this.data.sessions.push(session)
     }
 
-    const previous = this.latestNode(session.id)
+    const previous = this.latestTaskNode(session.id)
     const node: TaskNode = {
       id: `task_${randomUUID().slice(0, 12)}`,
       sessionId: session.id,
       parentId: input.mode === 'inherit' ? previous?.id ?? null : null,
       title: deriveTaskTitle(prompt),
       prompt,
+      kind: 'task',
+      author: 'human',
       status: 'queued',
       result: '',
       error: null,
@@ -180,8 +205,90 @@ export class ForestStore {
     session.updatedAt = now
     this.data.sessions = [...this.data.sessions]
     this.data.nodes = [...this.data.nodes, node]
+    this.normalizeSessionTitles()
     this.notify()
     return { session, node }
+  }
+
+  /**
+   * A human can drop a node into the map at the current stage. Notes are queued
+   * and read by the agent through the same dispatch path as a prompt.
+   */
+  createNote(input: { sessionId: string; content: string }): {
+    session: SessionRecord
+    node: TaskNode
+  } {
+    const content = input.content.trim()
+    if (!content) throw new HttpError(400, 'Note cannot be empty.')
+    if (content.length > 24000) throw new HttpError(400, 'Note is too long (24k characters max).')
+    const session = this.data.sessions.find((item) => item.id === input.sessionId)
+    if (!session) throw new HttpError(404, 'The selected session no longer exists.')
+    const now = new Date().toISOString()
+    const previous = this.latestNode(session.id)
+    const node: TaskNode = {
+      id: `note_${randomUUID().slice(0, 12)}`,
+      sessionId: session.id,
+      parentId: previous?.id ?? null,
+      title: deriveTaskTitle(content),
+      prompt: content,
+      kind: 'note',
+      author: 'human',
+      status: 'queued',
+      result: '',
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      completedAt: null,
+      dshMessageId: null,
+      finishReason: null,
+      durationMs: null,
+      todos: [],
+      activity: [],
+    }
+    session.updatedAt = now
+    this.data.sessions = [...this.data.sessions]
+    this.data.nodes = [...this.data.nodes, node]
+    this.normalizeSessionTitles()
+    this.notify()
+    return { session, node }
+  }
+
+  /** Turn agent-marked tables into first-class result nodes linked from a task. */
+  addArtifacts(parentId: string, artifacts: TableArtifact[]): TaskNode[] {
+    if (artifacts.length === 0) return []
+    const parent = this.nodeById(parentId)
+    if (!parent) throw new HttpError(404, 'Task not found.')
+    const now = new Date().toISOString()
+    const nodes = artifacts.map((artifact) => ({
+      id: `result_${randomUUID().slice(0, 12)}`,
+      sessionId: parent.sessionId,
+      parentId: parent.id,
+      title: artifact.title,
+      prompt: '',
+      kind: 'artifact' as const,
+      author: 'agent' as const,
+      status: 'done' as const,
+      result: '',
+      error: null,
+      createdAt: now,
+      updatedAt: now,
+      startedAt: null,
+      completedAt: now,
+      dshMessageId: null,
+      finishReason: 'artifact',
+      durationMs: null,
+      todos: [],
+      activity: [],
+      artifact,
+      summary: artifact.title,
+      outcome: `${artifact.rows.length} rows × ${artifact.columns.length} columns`,
+    }))
+    this.data.nodes = [...this.data.nodes, ...nodes]
+    const session = this.data.sessions.find((item) => item.id === parent.sessionId)
+    if (session) session.updatedAt = now
+    this.notify()
+    return nodes
   }
 
   updateNode(id: string, patch: Partial<TaskNode>, notify = true): TaskNode {
@@ -244,6 +351,9 @@ export class ForestStore {
     let changed = false
     for (const node of this.data.nodes) {
       if (!TERMINAL.includes(node.status)) {
+        // A queued note was never sent to DSH; it is safe to keep it queued for
+        // the map scheduler after restart. An interrupted run is not.
+        if (node.kind === 'note' && node.status === 'queued') continue
         node.status = 'error'
         node.error = node.error ?? 'Interrupted when the local server stopped.'
         node.finishReason = node.finishReason ?? 'interrupted'

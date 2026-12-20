@@ -1,4 +1,5 @@
 import type { TaskNode, TaskStatus } from '../../shared/types'
+import { stripMarkdown } from '../../shared/title'
 
 export const STATUS_LABEL: Record<TaskStatus, string> = {
   queued: 'Queued',
@@ -61,7 +62,24 @@ export interface TaskPreview {
  * uses this in both task cards and tree capsules, so a card never has to be
  * opened just to learn whether it is live and what came back.
  */
+function summarizeResult(result: string): string {
+  const clean = stripMarkdown(result.replace(/\[Result node:[^\]]*\]/g, ' '))
+  if (!clean) return result.includes('[Result node:') ? 'Result node created.' : ''
+  const match = /[。！？.!?]/.exec(clean.slice(0, 220))
+  return match ? clean.slice(0, match.index + 1).trim() : clean.slice(0, 220).trim()
+}
+
 export function taskPreview(node: TaskNode): TaskPreview {
+  const kind = node.kind ?? 'task'
+  if (kind === 'artifact') {
+    return {
+      label: 'TABLE',
+      text: node.artifact
+        ? `${node.artifact.rows.length} rows × ${node.artifact.columns.length} columns`
+        : node.title,
+      tone: 'result',
+    }
+  }
   if (node.status === 'running') {
     const last = node.activity.at(-1)
     const activity = last ? [last.name, last.detail].filter(Boolean).join(' · ') : ''
@@ -72,7 +90,14 @@ export function taskPreview(node: TaskNode): TaskPreview {
     }
   }
   if (node.status === 'queued') {
-    return { label: 'QUEUE', text: 'Waiting for the next DSH turn', tone: 'queued' }
+    return {
+      label: 'QUEUE',
+      text:
+        kind === 'note'
+          ? 'Queued for the agent to read'
+          : 'Waiting for the next DSH turn',
+      tone: 'queued',
+    }
   }
   if (node.status === 'error') {
     return { label: 'ERROR', text: node.error || 'Task failed.', tone: 'error' }
@@ -80,13 +105,13 @@ export function taskPreview(node: TaskNode): TaskPreview {
   if (node.status === 'cancelled') {
     return {
       label: 'STOPPED',
-      text: node.result.trim() || 'Stopped before completion.',
+      text: stripMarkdown(node.outcome ?? '') || summarizeResult(node.result) || 'Stopped before completion.',
       tone: 'stopped',
     }
   }
   return {
-    label: 'RESULT',
-    text: node.result.trim() || 'Done with no text result.',
+    label: kind === 'note' ? 'AGENT' : 'OUTCOME',
+    text: stripMarkdown(node.outcome ?? '') || summarizeResult(node.result) || 'Done with no text result.',
     tone: 'result',
   }
 }
@@ -94,6 +119,7 @@ export function taskPreview(node: TaskNode): TaskPreview {
 export function latestTask(nodes: TaskNode[]): TaskNode | undefined {
   let latest: TaskNode | undefined
   for (const node of nodes) {
+    if ((node.kind ?? 'task') === 'artifact') continue
     if (!latest || Date.parse(node.createdAt) >= Date.parse(latest.createdAt)) latest = node
   }
   return latest

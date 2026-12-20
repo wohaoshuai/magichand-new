@@ -15,6 +15,8 @@ export interface DshBridgeOptions {
   model: string
   effort?: string
   debug?: boolean
+  /** Extra DSH loader patch applied after the profile layer. */
+  patch?: string
 }
 
 interface PendingRequest {
@@ -55,11 +57,19 @@ export class DshBridge {
     if (this.child) throw new Error('DSH bridge is already running.')
     const env = { ...process.env }
     if (this.options.dshHome) env.DSH_HOME = this.options.dshHome
-    const child = spawn(this.options.bin ?? 'dsh', ['--profile', 'sdk'], {
-      cwd: this.options.cwd,
-      env,
-      stdio: ['pipe', 'pipe', 'pipe'],
-    })
+    const child = spawn(
+      this.options.bin ?? 'dsh',
+      [
+        '--profile',
+        'sdk',
+        ...(this.options.patch ? ['--patch', this.options.patch] : []),
+      ],
+      {
+        cwd: this.options.cwd,
+        env,
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    )
     this.child = child
     child.stdin.on('error', () => {})
     child.stderr.setEncoding('utf8')

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import type {
+  CreateNoteRequest,
+  CreateNoteResponse,
   CreateTaskRequest,
   CreateTaskResponse,
   ForestState,
@@ -89,6 +91,18 @@ export function useForest() {
     return body
   }, [])
 
+  const createNote = useCallback(async (request: CreateNoteRequest): Promise<CreateNoteResponse> => {
+    const response = await fetch('/api/notes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(request),
+    })
+    if (!response.ok) throw new Error(await readError(response))
+    const body = (await response.json()) as CreateNoteResponse
+    setState((previous) => newer(previous, body.state))
+    return body
+  }, [])
+
   const decideApproval = useCallback(
     async (id: string, decision: 'allowed-once' | 'rejected' | 'cancelled') => {
       const response = await fetch(`/api/approvals/${encodeURIComponent(id)}`, {
@@ -101,5 +115,5 @@ export function useForest() {
     [],
   )
 
-  return { state, connection, loadError, createTask, decideApproval }
+  return { state, connection, loadError, createTask, createNote, decideApproval }
 }

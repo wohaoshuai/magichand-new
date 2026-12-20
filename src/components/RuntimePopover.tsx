@@ -1,18 +1,31 @@
 import { useEffect } from 'react'
 import type { ForestState } from '../../shared/types'
 import { CloseIcon } from './Icons'
+import { TextSizeControl } from './TextSizeControl'
 
 interface RuntimePopoverProps {
   state: ForestState
   connection: 'connecting' | 'connected' | 'reconnecting'
   onClose: () => void
+  textScale: number
+  canDecreaseTextSize: boolean
+  canIncreaseTextSize: boolean
+  onTextScaleStep: (direction: -1 | 1) => void
 }
 
 function shortenHome(value: string): string {
   return value.replace(/^\/home\/[^/]+/, '~')
 }
 
-export function RuntimePopover({ state, connection, onClose }: RuntimePopoverProps) {
+export function RuntimePopover({
+  state,
+  connection,
+  onClose,
+  textScale,
+  canDecreaseTextSize,
+  canIncreaseTextSize,
+  onTextScaleStep,
+}: RuntimePopoverProps) {
   const { runtime } = state
   const live = runtime.mode === 'live'
 
@@ -74,7 +87,7 @@ export function RuntimePopover({ state, connection, onClose }: RuntimePopoverPro
           <div>
             <dt>Sessions</dt>
             <dd>
-              {state.sessions.length} trees · {state.nodes.length} tasks
+              {state.sessions.length} trees · {state.nodes.length} nodes
             </dd>
           </div>
           <div className="runtime-grid__wide">
@@ -89,10 +102,24 @@ export function RuntimePopover({ state, connection, onClose }: RuntimePopoverPro
           )}
         </dl>
 
+        <div className="runtime-text-size">
+          <div>
+            <div className="eyebrow">TEXT SIZE</div>
+            <p className="runtime-text-size__hint">Adjust reading size across the map.</p>
+          </div>
+          <TextSizeControl
+            scale={textScale}
+            canDecrease={canDecreaseTextSize}
+            canIncrease={canIncreaseTextSize}
+            onStep={onTextScaleStep}
+            showValue
+          />
+        </div>
+
         {runtime.error && <p className="runtime-card__note is-error">{runtime.error}</p>}
         <p className="runtime-card__note">
           {live
-            ? 'A task is one prompt in a DSH session. Continuing a tree keeps the session; a new tree starts a separate DSH session.'
+            ? 'A tree is a shared map of prompts, human notes, and agent results in one DSH session. Continuing a tree keeps the session; a new tree starts a separate DSH session.'
             : 'Prompts are simulated locally. Set MAGICHAND_MODE=live and restart to send tasks to the local DSH SDK.'}
         </p>
         <a className="runtime-card__manage" href="/__gate">

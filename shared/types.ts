@@ -1,5 +1,15 @@
 export type TaskStatus = 'queued' | 'running' | 'done' | 'error' | 'cancelled'
 
+export type TaskNodeKind = 'task' | 'note' | 'artifact'
+export type TaskNodeAuthor = 'human' | 'agent'
+
+export interface TableArtifact {
+  kind: 'table'
+  title: string
+  columns: string[]
+  rows: string[][]
+}
+
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 
 export interface TodoItem {
@@ -33,6 +43,13 @@ export interface TaskNode {
   durationMs: number | null
   todos: TodoItem[]
   activity: TaskActivity[]
+  /** Missing on state written before the map model existed; treat as `task`. */
+  kind?: TaskNodeKind
+  author?: TaskNodeAuthor
+  /** Model-generated summaries. The raw prompt/result remain available. */
+  summary?: string
+  outcome?: string
+  artifact?: TableArtifact
 }
 
 export interface SessionRecord {
@@ -81,6 +98,16 @@ export interface CreateTaskRequest {
 
 export interface CreateTaskResponse {
   session: SessionRecord
+  node: TaskNode
+  state: ForestState
+}
+
+export interface CreateNoteRequest {
+  sessionId: string
+  content: string
+}
+
+export interface CreateNoteResponse {
   node: TaskNode
   state: ForestState
 }

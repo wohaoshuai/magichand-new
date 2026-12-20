@@ -45,13 +45,13 @@
 │           │   └── .task-card
 │           │       ├── .task-card__plate
 │           │       │   ├── .task-art（底纹）
-│           │       │   └── .task-summary（prompt / status / result）
+│           │       │   └── .task-summary（intent/outcome 摘要 / status）
 │           │       └── .task-caption（完整 prompt）
 │           └── .task-anchor ...
 └── .veil × 4
 ```
 
-一个 UI session 就是一棵树，也就是一个 DSH session。一个 node 是用户提出的一次 task / prompt。继续同一个 session 会让新的 node 成为当前 node 的子节点；新树会在森林里增加一个新的 session root。
+一个 UI session 就是一棵树，也就是一个 DSH session。一个 node 可以是用户提出的一次 task、一条 human note，或 agent 产出的 result（例如一张表）。继续同一个 session 会让新的 node 成为当前 node 的子节点；新树会在森林里增加一个新的 session root。
 
 ---
 
@@ -83,7 +83,7 @@ font: 500 14px/16px; letter-spacing: .04em;
 ### 2.2 卡片与连线
 
 - 卡片圆角：`5.06px`（`--node-radius: calc(11px × .46)`）。
-- 卡片底色：ink 7%；原页面用截图作为内容，本仓库用程序化图版作底纹，再叠加 prompt / status / activity / result 信息层。
+- 卡片底色：ink 7%；本仓库使用低对比纸面色（无程序化几何图版），再叠加 intent/outcome 摘要、状态与活动信息层。
 - 悬停：`translateY(-2px)`，阴影 `0 10px 24px -14px #0000008c`，`.42s`。
 - 连线：1px、`vector-effect: non-scaling-stroke`、`stroke-linecap` 默认，墨色透明度为：
   - dim 11%
@@ -277,13 +277,13 @@ FLIP 指 First、Last、Invert、Play：先记录“第一个”矩形，再得�
 
 | 项目 | 原页面 | 本仓库 |
 |---|---|---|
-| 卡片内容 | 真实项目截图 | 程序化图版作低对比底纹 + prompt / 状态 / 活动 / 结果信息层（离线可用） |
+| 卡片内容 | 真实项目截图 | 低对比纸面色 + intent/outcome 摘要 / 状态 / 活动信息层；表格结果有独立节点 |
 | 并行总览 | 原页面无 | 顶栏 Activity 面板汇总跨树运行 / 排队任务与最近结果 |
 | 节点数量 | Digital 60 / Logo 24 / Physical 22 | demo 12，用户任务可持续增长 |
 | 卡片云 | JS 计算的密集 bloom | 固定 slot 云，优先稳定和可访问性 |
 | 悬停避让 | 预捕获的 60 张卡目标 | 距离衰减力场 |
 | 连线暖化 | 同一 project 的兄弟卡 | 树的祖先链 + 直接子节点 |
-| 专注面板 | 大图 + 缩略图 rail | 相同 morph 语法，右侧扩展为 prompt/result/todo 详情，rail 显示运行 todo 或元信息 |
+| 专注面板 | 大图 + 缩略图 rail | 相同 morph 语法，面板改为全宽纸面阅读列；prompt/result 用 Markdown，note 分 prompt/response，不再保留插画背景 |
 | 悬浮漂移 | 每张卡持续 ±3px 漂移 | 没有持续漂移，避免长时间阅读任务时分散注意 |
 | 手机 | 不渲染树，渲染 grid | 不渲染树，渲染任务列表 + 森林索引 |
 | 根页面 | 根胶囊 + family pills | 相同，并作为森林索引；输入框换成了任务操作 |
@@ -313,7 +313,7 @@ FLIP 指 First、Last、Invert、Play：先记录“第一个”矩形，再得�
 npm test
 ```
 
-目前覆盖 52 个单测：
+目前覆盖 61 个单测：
 
 - cubic-bezier 边界、单调性、近似线性；
 - spring 初值、欠阻尼过冲、临界阻尼、重定向速度保留、质量公式；

@@ -75,7 +75,7 @@ describe('task previews', () => {
   it('surfaces queued, done, failed and stopped states', () => {
     expect(taskPreview(task({ status: 'queued' })).tone).toBe('queued')
     expect(taskPreview(task({ status: 'done', result: 'MAGICHAND_OK' }))).toEqual({
-      label: 'RESULT',
+      label: 'OUTCOME',
       text: 'MAGICHAND_OK',
       tone: 'result',
     })
@@ -113,10 +113,21 @@ describe('forest counts and ordering', () => {
     })
   })
 
-  it('finds the latest task by creation time rather than array order', () => {
+  it('finds the latest task by creation time and ignores result nodes', () => {
     const older = task({ createdAt: '2026-01-01T00:00:00.000Z' })
     const newer = task({ createdAt: '2026-01-01T00:00:10.000Z' })
+    const result = task({
+      createdAt: '2026-01-01T00:00:20.000Z',
+      kind: 'artifact',
+    })
     expect(latestTask([newer, older])?.id).toBe(newer.id)
+    expect(latestTask([newer, older, result])?.id).toBe(newer.id)
     expect(latestTask([])).toBeUndefined()
+  })
+
+  it('prefers the model outcome over the raw result', () => {
+    expect(
+      taskPreview(task({ status: 'done', result: 'long raw result', outcome: 'Short outcome' })),
+    ).toMatchObject({ text: 'Short outcome', label: 'OUTCOME' })
   })
 })

@@ -7,6 +7,7 @@ import {
   statusLabel,
   taskPreview,
 } from '../lib/format'
+import { stripMarkdown } from '../../shared/title'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
 
@@ -98,11 +99,11 @@ export function MobileForest({
               <h1>{active.title}</h1>
             </div>
             <div className="mobile-tree__count">
-              {tasks.length} {tasks.length === 1 ? 'task' : 'tasks'}
+              {tasks.length} {tasks.length === 1 ? 'node' : 'nodes'}
             </div>
           </header>
           {tasks.length === 0 ? (
-            <p className="mobile-empty">No tasks yet. Start one below.</p>
+            <p className="mobile-empty">No nodes yet. Start one below.</p>
           ) : (
             <div className="mobile-tasks">
               {tasks.map((node, index) => (
@@ -121,7 +122,17 @@ export function MobileForest({
                   </span>
                   <span className="mobile-task__meta">
                     <span>{formatRelative(node.updatedAt)}</span>
-                    <span>{node.parentId ? '↳ continues previous' : 'root task'}</span>
+                    <span>
+                      {node.kind === 'artifact'
+                        ? 'result node'
+                        : node.kind === 'note'
+                          ? node.parentId
+                            ? '↳ human note'
+                            : 'human note'
+                          : node.parentId
+                            ? '↳ continues previous'
+                            : 'root task'}
+                    </span>
                   </span>
                 </button>
               ))}
@@ -134,7 +145,7 @@ export function MobileForest({
             <div className="mobile-empty-block">
               <div className="eyebrow">EMPTY FOREST</div>
               <h1>Grow the first tree.</h1>
-              <p>Write a task below. A tree is one DSH session; its tasks are prompts that continue the same context.</p>
+              <p>Write a task below. A tree is one DSH session shared by prompts, human notes, and agent results.</p>
             </div>
           ) : (
             <>
@@ -143,7 +154,7 @@ export function MobileForest({
                   <div className="eyebrow">FOREST INDEX</div>
                   <h1>{sessions.length} {sessions.length === 1 ? 'tree' : 'trees'}</h1>
                 </div>
-                <div className="mobile-tree__count">{state.nodes.length} tasks</div>
+                <div className="mobile-tree__count">{state.nodes.length} nodes</div>
               </header>
               <div className="mobile-forest__stats" aria-hidden="true">
                 <span>
@@ -162,9 +173,9 @@ export function MobileForest({
                   const activeNode = latest?.status === 'running' || latest?.status === 'queued'
                   const snippet = latest
                     ? activeNode
-                      ? latest.prompt
+                      ? stripMarkdown(latest.prompt)
                       : taskPreview(latest).text
-                    : 'No tasks yet'
+                    : 'No nodes yet'
                   return (
                     <button
                       key={session.id}
@@ -176,7 +187,7 @@ export function MobileForest({
                       <span className="mobile-session-row__body">
                         <span className="mobile-session-row__title">{session.title}</span>
                         <span className="mobile-session-row__meta">
-                          {nodes.length} {nodes.length === 1 ? 'task' : 'tasks'} · {formatRelative(session.updatedAt)}
+                          {nodes.length} {nodes.length === 1 ? 'node' : 'nodes'} · {formatRelative(session.updatedAt)}
                         </span>
                         <span className="mobile-session-row__summary">
                           {latest ? (
@@ -193,7 +204,7 @@ export function MobileForest({
                               <span className="mobile-session-row__snippet">{snippet}</span>
                             </>
                           ) : (
-                            <span className="mobile-session-row__snippet">No tasks yet</span>
+                            <span className="mobile-session-row__snippet">No nodes yet</span>
                           )}
                         </span>
                       </span>

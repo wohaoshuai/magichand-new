@@ -84,6 +84,51 @@ describe('ForestStore task growth', () => {
     ).toThrow(/no longer exists/)
   })
 
+  it('queues human notes as map nodes and keeps queued notes across reload', () => {
+    const forest = store()
+    const first = forest.createTask({ prompt: 'First task', mode: 'new' })
+    forest.updateNode(first.node.id, { status: 'done' })
+    const note = forest.createNote({ sessionId: first.session.id, content: 'Add a test for this edge case.' })
+    expect(note.node.kind).toBe('note')
+    expect(note.node.status).toBe('queued')
+    expect(note.node.parentId).toBe(first.node.id)
+    expect(forest.hasActiveTask(first.session.id)).toBe(true)
+    forest.persist()
+
+    const reloaded = new ForestStore(path.join(directory, 'state.json'), runtime)
+    expect(reloaded.nodeById(note.node.id)?.status).toBe('queued')
+  })
+
+  it('attaches result nodes without changing the prompt chain', () => {
+    const forest = store()
+    const first = forest.createTask({ prompt: 'Build a comparison table', mode: 'new' })
+    forest.updateNode(first.node.id, { status: 'done', result: 'table is attached' })
+    const artifacts = forest.addArtifacts(first.node.id, [
+      {
+        kind: 'table',
+        title: 'Options',
+        columns: ['Name', 'Value'],
+        rows: [['a', '1']],
+      },
+    ])
+    expect(artifacts).toHaveLength(1)
+    expect(artifacts[0]).toMatchObject({
+      kind: 'artifact',
+      author: 'agent',
+      parentId: first.node.id,
+      status: 'done',
+    })
+    expect(forest.latestTaskNode(first.session.id)?.id).toBe(first.node.id)
+    expect(forest.latestNode(first.session.id)?.id).toBe(artifacts[0].id)
+
+    const followUp = forest.createTask({
+      prompt: 'Continue with the next step',
+      mode: 'inherit',
+      sessionId: first.session.id,
+    })
+    expect(followUp.node.parentId).toBe(first.node.id)
+  })
+
   it('marks unfinished work as interrupted on reload', () => {
     const forest = store()
     const { node } = forest.createTask({ prompt: 'Interrupted task', mode: 'new' })

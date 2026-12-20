@@ -8,6 +8,7 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { ForestState, SessionRecord, TaskNode } from '../../shared/types'
+import { stripMarkdown } from '../../shared/title'
 import { useElementSize } from '../hooks/useElementSize'
 import { useViewportSize } from '../hooks/useViewportSize'
 import {
@@ -83,9 +84,9 @@ function SessionPill({
   const active = latest?.status === 'running' || latest?.status === 'queued'
   const snippet = latest
     ? active
-      ? latest.prompt
+      ? stripMarkdown(latest.prompt)
       : preview?.text ?? ''
-    : 'No tasks yet'
+    : 'No nodes yet'
   const progress = latest?.status === 'running' ? todoSummary(latest) : ''
 
   return (
@@ -97,8 +98,8 @@ function SessionPill({
       data-session-id={session.id}
       onClick={() => onSelect(session.id)}
       aria-current={current ? 'true' : undefined}
-      aria-label={`${session.title}, ${count} ${count === 1 ? 'task' : 'tasks'}, ${
-        latest ? statusLabel(latest.status) : 'no tasks'
+      aria-label={`${session.title}, ${count} ${count === 1 ? 'node' : 'nodes'}, ${
+        latest ? statusLabel(latest.status) : 'no nodes'
       }`}
       title={session.title}
     >
@@ -117,7 +118,7 @@ function SessionPill({
             <span className="session-pill__snippet">{snippet}</span>
           </>
         ) : (
-          <span className="session-pill__snippet">No tasks yet</span>
+          <span className="session-pill__snippet">No nodes yet</span>
         )}
       </span>
     </button>
@@ -336,7 +337,7 @@ export function ForestCanvas({
               }`}
               onClick={() => onSelectSession(null)}
               aria-current={selectedSessionId === null ? 'true' : undefined}
-              aria-label={`Forest, ${state.sessions.length} trees and ${state.nodes.length} tasks`}
+              aria-label={`Forest, ${state.sessions.length} trees and ${state.nodes.length} nodes`}
             >
               <span className="node-pill__label">Forest</span>
               <span className="node-pill__count">{state.nodes.length}</span>

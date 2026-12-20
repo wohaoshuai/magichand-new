@@ -11,6 +11,8 @@ import {
   cardMass,
   type Vec2,
 } from '../lib/motion'
+import { statusLabel } from '../lib/format'
+import { stripMarkdown } from '../../shared/title'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
 
@@ -68,6 +70,12 @@ export function TaskCard({
   const opacity = Math.min(1, 1.6 * p)
   const scale = (0.38 + 0.62 * p) * grow
   const artIndex = index
+  const kind = node.kind ?? 'task'
+  const headline = stripMarkdown(kind === 'artifact' ? node.artifact?.title || node.title : node.summary || node.title)
+  const caption =
+    kind === 'artifact' && node.artifact
+      ? `${stripMarkdown(node.artifact.title)} · ${node.artifact.rows.length} rows × ${node.artifact.columns.length} columns`
+      : stripMarkdown(node.prompt || node.title)
 
   const handleLeave = useCallback(
     (event: PointerEvent<HTMLButtonElement> | FocusEvent<HTMLButtonElement>) => {
@@ -90,10 +98,13 @@ export function TaskCard({
     <div className="task-anchor" style={style} data-task-anchor={node.id}>
       <button
         type="button"
-        className={`task-card ${hovered ? 'is-hot' : ''} status-${node.status}`}
-        aria-label={`${node.title} — ${node.status}. Open task details.`}
+        className={`task-card node-kind-${kind} ${hovered ? 'is-hot' : ''} status-${node.status}`}
+        aria-label={`${headline} — ${statusLabel(node.status)}. ${
+          kind === 'artifact' ? 'Result table' : kind === 'note' ? 'Human note' : 'Task'
+        }, open details.`}
         aria-busy={node.status === 'running'}
         data-task-id={node.id}
+        data-node-kind={kind}
         onPointerEnter={() => onHover(node.id)}
         onPointerLeave={handleLeave}
         onFocus={() => onHover(node.id)}
@@ -107,7 +118,7 @@ export function TaskCard({
           <TaskArt node={node} index={artIndex} variant="card" />
           <TaskSummary node={node} index={artIndex} />
         </span>
-        <span className="task-caption">{node.prompt || node.title}</span>
+        <span className="task-caption">{caption}</span>
       </button>
     </div>
   )
