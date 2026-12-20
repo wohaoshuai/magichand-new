@@ -11,8 +11,8 @@ import {
   cardMass,
   type Vec2,
 } from '../lib/motion'
-import { taskCaption } from '../lib/format'
 import { TaskArt } from './TaskArt'
+import { TaskSummary } from './TaskSummary'
 
 export interface RelaxTarget {
   dx: number
@@ -105,9 +105,9 @@ export function TaskCard({
       >
         <span className="task-card__plate">
           <TaskArt node={node} index={artIndex} variant="card" />
-          <span className={`task-dot task-dot--${node.status}`} aria-hidden="true" />
+          <TaskSummary node={node} index={artIndex} />
         </span>
-        <span className="task-caption">{taskCaption(node)}</span>
+        <span className="task-caption">{node.prompt || node.title}</span>
       </button>
     </div>
   )

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ForestState, TaskNode } from '../shared/types'
+import { ActivityPanel } from './components/ActivityPanel'
 import { Composer } from './components/Composer'
 import { FocusOverlay } from './components/FocusOverlay'
 import { ForestCanvas } from './components/ForestCanvas'
@@ -9,6 +10,7 @@ import { RuntimePopover } from './components/RuntimePopover'
 import { TopBar } from './components/TopBar'
 import { useForest } from './hooks/useForest'
 import { useMediaQuery } from './hooks/useMediaQuery'
+import { countTasks } from './lib/format'
 import type { Rect } from './lib/motion'
 
 interface FocusState {
@@ -41,6 +43,7 @@ export default function App() {
   const [selectedSessionId, setSelectedSessionId] = useState<string | null | undefined>(undefined)
   const initialized = useRef(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
+  const [activityOpen, setActivityOpen] = useState(false)
   const [focus, setFocus] = useState<FocusState | null>(null)
   const [focusClosing, setFocusClosing] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
@@ -76,6 +79,7 @@ export default function App() {
   const selectSession = useCallback((id: string | null) => {
     setSelectedSessionId(id)
     setRuntimeOpen(false)
+    setActivityOpen(false)
     window.localStorage.setItem('magichand:view', id ?? 'root')
   }, [])
 
@@ -93,6 +97,7 @@ export default function App() {
         : [],
     [selectedSessionId, state?.nodes],
   )
+  const taskCounts = useMemo(() => countTasks(state?.nodes ?? []), [state?.nodes])
 
   const focusNode = focus ? state?.nodes.find((node) => node.id === focus.nodeId) : undefined
   const focusSession = focusNode
@@ -112,11 +117,22 @@ export default function App() {
 
   const openTask = useCallback((node: TaskNode, rect: DOMRect) => {
     setRuntimeOpen(false)
+    setActivityOpen(false)
     setFocusClosing(false)
     setFocus({
       nodeId: node.id,
       origin: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
     })
+  }, [])
+
+  const toggleRuntime = useCallback(() => {
+    setActivityOpen(false)
+    setRuntimeOpen((open) => !open)
+  }, [])
+
+  const toggleActivity = useCallback(() => {
+    setRuntimeOpen(false)
+    setActivityOpen((open) => !open)
   }, [])
 
   const handleCreate = useCallback(
@@ -168,6 +184,16 @@ export default function App() {
   }
   const focusOpen = focus !== null && focusNode !== undefined
   const readableState: ForestState = state
+  const activeCount = taskCounts.running + taskCounts.queued
+  const metaParts = [
+    `${readableState.sessions.length} ${readableState.sessions.length === 1 ? 'tree' : 'trees'}`,
+    `${readableState.nodes.length} ${readableState.nodes.length === 1 ? 'task' : 'tasks'}`,
+    ...(taskCounts.running ? [`${taskCounts.running} working`] : []),
+    ...(taskCounts.queued ? [`${taskCounts.queued} queued`] : []),
+    ...(taskCounts.done ? [`${taskCounts.done} done`] : []),
+    ...(taskCounts.error ? [`${taskCounts.error} failed`] : []),
+    ...(taskCounts.cancelled ? [`${taskCounts.cancelled} stopped`] : []),
+  ]
 
   return (
     <div
@@ -180,8 +206,10 @@ export default function App() {
         connection={connection}
         selectedSessionId={selectedSessionId}
         hasSessions={readableState.sessions.length > 0}
+        activeCount={activeCount}
         onNewTask={focusComposer}
-        onRuntime={() => setRuntimeOpen((open) => !open)}
+        onRuntime={toggleRuntime}
+        onActivity={toggleActivity}
         onShowIndex={showIndex}
         onShowTasks={showTasks}
       />
@@ -192,6 +220,7 @@ export default function App() {
           selectedSessionId={selectedSessionId}
           onSelectSession={selectSession}
           onOpenTask={openTask}
+          onActivity={toggleActivity}
           blurred={focusOpen}
         />
       ) : (
@@ -205,10 +234,7 @@ export default function App() {
 
       <div className="page-meta" aria-hidden="true">
         <span>{selectedSessionId ? activeSession?.title ?? 'Session' : 'Forest index'}</span>
-        <span>
-          {readableState.sessions.length} {readableState.sessions.length === 1 ? 'tree' : 'trees'} ·{' '}
-          {readableState.nodes.length} {readableState.nodes.length === 1 ? 'task' : 'tasks'}
-        </span>
+        <span>{metaParts.join(' · ')}</span>
       </div>
 
       <Composer
@@ -230,6 +256,14 @@ export default function App() {
           state={readableState}
           connection={connection}
           onClose={() => setRuntimeOpen(false)}
+        />
+      )}
+
+      {activityOpen && (
+        <ActivityPanel
+          state={readableState}
+          onClose={() => setActivityOpen(false)}
+          onSelectSession={selectSession}
         />
       )}
 

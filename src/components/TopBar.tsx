@@ -6,8 +6,10 @@ interface TopBarProps {
   connection: ConnectionStatus
   selectedSessionId: string | null
   hasSessions: boolean
+  activeCount: number
   onNewTask: () => void
   onRuntime: () => void
+  onActivity: () => void
   onShowIndex: () => void
   onShowTasks: () => void
 }
@@ -24,8 +26,10 @@ export function TopBar({
   connection,
   selectedSessionId,
   hasSessions,
+  activeCount,
   onNewTask,
   onRuntime,
+  onActivity,
   onShowIndex,
   onShowTasks,
 }: TopBarProps) {
@@ -44,6 +48,17 @@ export function TopBar({
         >
           <span className={`status-dot ${runtimeDot(runtime, connection)}`} aria-hidden="true" />
           Runtime
+        </button>
+        <button
+          type="button"
+          className="link-button link-button--activity"
+          onClick={onActivity}
+          aria-haspopup="dialog"
+          aria-label={`Forest activity, ${activeCount} tasks in flight`}
+        >
+          <span className={`status-dot ${activeCount > 0 ? 'is-live' : ''}`} aria-hidden="true" />
+          Activity
+          {activeCount > 0 && <span className="topbar-count">{activeCount}</span>}
         </button>
       </div>
 

@@ -11,6 +11,13 @@ import type { ForestState, SessionRecord, TaskNode } from '../../shared/types'
 import { useElementSize } from '../hooks/useElementSize'
 import { useViewportSize } from '../hooks/useViewportSize'
 import {
+  latestTask,
+  statusDotClass,
+  statusLabel,
+  taskPreview,
+  todoSummary,
+} from '../lib/format'
+import {
   SESSION_X_GAP,
   sessionPillY,
 } from '../lib/layout'
@@ -36,12 +43,13 @@ function estimateSessionPillWidth(title: string, count: number): number {
   for (const character of title) {
     text += /[\u3400-\u9fff]/.test(character) ? 13.5 : 7
   }
-  return clamp(30 + text + 8 + String(count).length * 5.7, 62, 236)
+  return clamp(30 + text + 8 + String(count).length * 5.7, 210, 300)
 }
 
 interface SessionPillProps {
   session: SessionRecord
   count: number
+  latest: TaskNode | undefined
   index: number
   x: number
   y: number
@@ -53,6 +61,7 @@ interface SessionPillProps {
 function SessionPill({
   session,
   count,
+  latest,
   index,
   x,
   y,
@@ -70,6 +79,14 @@ function SessionPill({
     top: y,
     '--pill-order': index + 1,
   } as CSSProperties
+  const preview = latest ? taskPreview(latest) : null
+  const active = latest?.status === 'running' || latest?.status === 'queued'
+  const snippet = latest
+    ? active
+      ? latest.prompt
+      : preview?.text ?? ''
+    : 'No tasks yet'
+  const progress = latest?.status === 'running' ? todoSummary(latest) : ''
 
   return (
     <button
@@ -77,13 +94,32 @@ function SessionPill({
       type="button"
       className={`node-pill session-pill ${current ? 'node-pill--current' : 'node-pill--dim'}`}
       style={style}
+      data-session-id={session.id}
       onClick={() => onSelect(session.id)}
       aria-current={current ? 'true' : undefined}
-      aria-label={`${session.title}, ${count} ${count === 1 ? 'task' : 'tasks'}`}
+      aria-label={`${session.title}, ${count} ${count === 1 ? 'task' : 'tasks'}, ${
+        latest ? statusLabel(latest.status) : 'no tasks'
+      }`}
       title={session.title}
     >
-      <span className="node-pill__label">{session.title}</span>
-      <span className="node-pill__count">{count}</span>
+      <span className="session-pill__top">
+        <span className="node-pill__label">{session.title}</span>
+        <span className="node-pill__count">{count}</span>
+      </span>
+      <span className="session-pill__meta">
+        {latest ? (
+          <>
+            <span className={`status-dot ${statusDotClass(latest.status)}`} aria-hidden="true" />
+            <span className={`session-pill__status-label session-pill__status-label--${latest.status}`}>
+              {statusLabel(latest.status)}
+            </span>
+            {progress && <span className="session-pill__progress">{progress}</span>}
+            <span className="session-pill__snippet">{snippet}</span>
+          </>
+        ) : (
+          <span className="session-pill__snippet">No tasks yet</span>
+        )}
+      </span>
     </button>
   )
 }
@@ -124,6 +160,14 @@ export function ForestCanvas({
     const counts = new Map<string, number>()
     for (const [sessionId, nodes] of nodesBySession) counts.set(sessionId, nodes.length)
     return counts
+  }, [nodesBySession])
+  const latestBySession = useMemo(() => {
+    const latest = new Map<string, TaskNode>()
+    for (const [sessionId, nodes] of nodesBySession) {
+      const node = latestTask(nodes)
+      if (node) latest.set(sessionId, node)
+    }
+    return latest
   }, [nodesBySession])
 
   const initialHasNodes =
@@ -303,6 +347,7 @@ export function ForestCanvas({
                 key={session.id}
                 session={session}
                 count={countBySession.get(session.id) ?? 0}
+                latest={latestBySession.get(session.id)}
                 index={index}
                 x={sessionX}
                 y={sessionPillY(index)}

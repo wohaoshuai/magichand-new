@@ -44,7 +44,9 @@
 │           ├── .task-anchor            任务锚点
 │           │   └── .task-card
 │           │       ├── .task-card__plate
-│           │       └── .task-caption
+│           │       │   ├── .task-art（底纹）
+│           │       │   └── .task-summary（prompt / status / result）
+│           │       └── .task-caption（完整 prompt）
 │           └── .task-anchor ...
 └── .veil × 4
 ```
@@ -81,7 +83,7 @@ font: 500 14px/16px; letter-spacing: .04em;
 ### 2.2 卡片与连线
 
 - 卡片圆角：`5.06px`（`--node-radius: calc(11px × .46)`）。
-- 卡片底色：ink 7%；原页面用截图作为内容，本仓库用程序化图版。
+- 卡片底色：ink 7%；原页面用截图作为内容，本仓库用程序化图版作底纹，再叠加 prompt / status / activity / result 信息层。
 - 悬停：`translateY(-2px)`，阴影 `0 10px 24px -14px #0000008c`，`.42s`。
 - 连线：1px、`vector-effect: non-scaling-stroke`、`stroke-linecap` 默认，墨色透明度为：
   - dim 11%
@@ -275,7 +277,8 @@ FLIP 指 First、Last、Invert、Play：先记录“第一个”矩形，再得�
 
 | 项目 | 原页面 | 本仓库 |
 |---|---|---|
-| 卡片内容 | 真实项目截图 | 由任务 id 稳定派生的程序化图版（离线可用） |
+| 卡片内容 | 真实项目截图 | 程序化图版作低对比底纹 + prompt / 状态 / 活动 / 结果信息层（离线可用） |
+| 并行总览 | 原页面无 | 顶栏 Activity 面板汇总跨树运行 / 排队任务与最近结果 |
 | 节点数量 | Digital 60 / Logo 24 / Physical 22 | demo 12，用户任务可持续增长 |
 | 卡片云 | JS 计算的密集 bloom | 固定 slot 云，优先稳定和可访问性 |
 | 悬停避让 | 预捕获的 60 张卡目标 | 距离衰减力场 |
@@ -310,7 +313,7 @@ FLIP 指 First、Last、Invert、Play：先记录“第一个”矩形，再得�
 npm test
 ```
 
-目前覆盖 46 个单测：
+目前覆盖 52 个单测：
 
 - cubic-bezier 边界、单调性、近似线性；
 - spring 初值、欠阻尼过冲、临界阻尼、重定向速度保留、质量公式；
@@ -318,11 +321,12 @@ npm test
 - 会话位置稳定、slot 不重叠、祖先/后代/距离 rank；
 - 任务继承拒绝 busy、重启后中断标记；
 - 标题派生；
+- 任务 preview（运行 activity / 结果 / 错误 / 排队 / 停止）、状态计数和 latest task 排序；
 - 密码存储（scrypt、随机盐、文件权限）、首次设置、登录与 cookie、失败限速、修改密码撤销其他会话、会话过期，以及 Origin / Host 策略和非 loopback 拒绝。
 
 浏览器侧手工/脚本验证过：
 
-- 首屏、悬停、聚焦打开/关闭、森林索引、树切换；
+- 首屏、信息卡片、运行态、完整 prompt 悬停、Activity 面板、聚焦打开/关闭、森林索引、树切换；
 - 继承新任务与新建树；新节点从父节点跃出并落到固定 slot；
 - wheel / drag 平移；
 - 390×844 的 mobile 列表与聚焦面板；

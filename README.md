@@ -47,13 +47,14 @@ npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前
 
 ## 它在做什么
 
-- **一棵树 = 一个 DSH session**。树的 session pill 上有任务数；点击它，画布围绕这个 session 展开整棵树。
-- **一个节点 = 用户的一次 prompt / task**。卡片显示程序化图版、序号、完成状态和 todo 进度。
+- **一棵树 = 一个 DSH session**。树的 session pill 显示任务数、当前 / 最新状态、todo 进度和最新活动或结果摘要；点击它，画布围绕这个 session 展开整棵树。
+- **一个节点 = 用户的一次 prompt / task**。卡片直接展示 prompt（按卡片尺寸和 line-clamp 截断）、Working / Done / Failed 等状态、todo 进度、运行中的最新工具活动和最终结果摘要；程序化图版退为低对比底纹。
 - **Continue** 继承当前树的 DSH session；新任务的 `parentId` 是上一个节点。
 - **New tree** 创建新的 DSH session 和新的树根。
 - **Forest** 胶囊回到森林索引：相机飞向中部，只保留树根胶囊；点任意树根再展开。
-- 点击卡片 → FLIP 聚焦：从卡片矩形弹到 `940×559` 面板，画布 `blur(34px) / opacity(.4)`；面板展示 prompt、DSH 结果、`todo/write` 快照和工具活动。Esc / 背景 / ✕ 关闭。
-- hover 会放大卡片、推出邻居、显示 caption、让祖先/子节点连线变暖、当前连线变 hot。
+- 点击卡片 → FLIP 聚焦：从卡片矩形弹到 `940×559` 面板，画布 `blur(34px) / opacity(.4)`；面板展示完整 prompt、DSH 结果、`todo/write` 快照和工具活动。Esc / 背景 / ✕ 关闭。
+- hover 会放大卡片、推出邻居、显示完整 prompt 的 caption、让祖先/子节点连线变暖、当前连线变 hot。
+- 顶栏 **Activity** 显示全森林 in-flight 数量；活动面板跨树列出正在运行 / 排队的任务和最近结果，点击任一任务切换到对应树。
 - 滚轮与拖动画布可平移；桌面树在 ≤900px 时退化为手机列表（和参考页一样，不在手机上画树）。
 
 ### 输入语义
@@ -188,6 +189,7 @@ pm2 logs magichand
 ## 已实现 / 已验证
 
 - UI：首屏、悬停、bloom 进/退场、缩放到父节点、hover 避让、focus FLIP、森林索引、相机飞行、wheel + drag 平移、手机列表。
+- 任务可观测性：节点卡片直接透出 prompt / 状态 / 运行活动 / 结果；树胶囊显示每个 session 的实时状态与最新摘要；全局 Activity 面板汇总并行任务并支持跨树切换；手机端同步显示。
 - 输入：Continue 继承、New tree、submit 后收拢、busy 状态禁用、错误 toast、审批条。
 - 公网保护：单管理员密码（scrypt + 随机盐）、首次设置、修改密码、退出登录、HttpOnly session cookie、登录限速、Origin 白名单；无密码时拒绝非 loopback Host。
 - 生产部署：`https://your-host.example/` 经 nginx 反代到 `127.0.0.1:4318`，PM2 进程 `magichand` 使用 Live DSH；已通过公网验证密码登录、真实任务执行与 SSE 推送。
@@ -197,16 +199,19 @@ pm2 logs magichand
   - `todo_write` → todo rail / focus panel 中的 AGENT TODO；
   - bash tool → tool activity 与结果回填；
   - API 重启后 `session/resume` 恢复上下文，继续追问得到 `MAGICHAND_BASH_OK_RESUMED`。
-- `npm test`：46 个单测（含密码 gate 的 HTTP 测试）。
+- `npm test`：52 个单测（含密码 gate 的 HTTP 测试）。
 - `npm run build`：生产构建通过。
 
 ## 截图
 
-- [首屏：三棵 demo 树](docs/screenshots/forest.png)
-- [悬停：卡片放大、邻居避让、caption 出现](docs/screenshots/hover.png)
+- [首屏：三棵 demo 树与信息卡片](docs/screenshots/forest.png)
+- [森林索引：每个 session 的状态与最新摘要](docs/screenshots/forest-index.png)
+- [运行态：Working 进度、最新活动、完整 prompt 悬停](docs/screenshots/hover.png)
+- [并行活动：Activity 面板](docs/screenshots/activity.png)
 - [聚焦：卡片 FLIP 到任务详情](docs/screenshots/focus.png)
 - [输入：Continue / New tree](docs/screenshots/composer.png)
-- [手机：列表回退](docs/screenshots/mobile.png)
+- [手机：信息卡片列表](docs/screenshots/mobile.png)
+- [手机：森林索引与树摘要](docs/screenshots/mobile-forest.png)
 - [真实 DSH：todo_write + tool activity](docs/screenshots/live-todo.png)
 - [密码登录](docs/screenshots/login.png)
 - [首次设置密码](docs/screenshots/password-setup.png)
@@ -218,7 +223,7 @@ pm2 logs magichand
 - 不支持从旧节点 fork 新树；SDK 层面的 `session/fork` 不是当前 SDK profile 的公开方法。
 - 不发送图片/文件附件；不处理 `user-question/ask`；没有模型 / effort 的 UI 切换。
 - 只列出由本 app 创建并保存在 `.magichand/state.live.json` 的树，不读取本机已有的 DSH session 列表。
-- 卡片封面是程序化图版，不是用户项目截图。
+- 卡片以程序化图版作低对比底纹，主体是 prompt / 状态 / 活动 / 结果信息层；没有用户项目截图。
 - 悬停避让使用距离力场近似，不是原页面捕获的 60 卡布局。
 - 没有 token 级流式文本；工具与 todo 活动是实时/step 级的。
 - 审批 UI 已接线，但 workspace-write 下的最小 bash 测试不需要审批，因此不同工具的审批边缘路径仍需更多验证。

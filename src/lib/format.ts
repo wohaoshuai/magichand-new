@@ -12,20 +12,91 @@ export function statusLabel(status: TaskStatus): string {
   return STATUS_LABEL[status] ?? status
 }
 
+export function statusDotClass(status: TaskStatus): string {
+  if (status === 'running') return 'is-live'
+  if (status === 'queued') return 'is-warn'
+  if (status === 'error') return 'is-error'
+  if (status === 'done') return 'is-done'
+  return ''
+}
+
 export function todoSummary(node: TaskNode): string {
   if (!node.todos.length) return ''
   const complete = node.todos.filter((todo) => todo.status === 'completed').length
   return `${complete}/${node.todos.length}`
 }
 
-export function taskCaption(node: TaskNode): string {
-  if (node.status === 'running') {
-    const summary = todoSummary(node)
-    return summary ? `Working · ${summary}` : 'Working'
+export interface TaskCounts {
+  total: number
+  running: number
+  queued: number
+  done: number
+  error: number
+  cancelled: number
+}
+
+export function countTasks(nodes: TaskNode[]): TaskCounts {
+  const counts: TaskCounts = {
+    total: nodes.length,
+    running: 0,
+    queued: 0,
+    done: 0,
+    error: 0,
+    cancelled: 0,
   }
-  if (node.status === 'error') return `Failed · ${node.title}`
-  if (node.status === 'queued') return `Queued · ${node.title}`
-  return node.title
+  for (const node of nodes) counts[node.status] += 1
+  return counts
+}
+
+export type TaskPreviewTone = 'live' | 'queued' | 'result' | 'error' | 'stopped'
+
+export interface TaskPreview {
+  label: string
+  text: string
+  tone: TaskPreviewTone
+}
+
+/**
+ * What the node is doing right now, or what it finished with. The forest map
+ * uses this in both task cards and tree capsules, so a card never has to be
+ * opened just to learn whether it is live and what came back.
+ */
+export function taskPreview(node: TaskNode): TaskPreview {
+  if (node.status === 'running') {
+    const last = node.activity.at(-1)
+    const activity = last ? [last.name, last.detail].filter(Boolean).join(' · ') : ''
+    return {
+      label: 'LIVE',
+      text: activity || 'DSH is working…',
+      tone: 'live',
+    }
+  }
+  if (node.status === 'queued') {
+    return { label: 'QUEUE', text: 'Waiting for the next DSH turn', tone: 'queued' }
+  }
+  if (node.status === 'error') {
+    return { label: 'ERROR', text: node.error || 'Task failed.', tone: 'error' }
+  }
+  if (node.status === 'cancelled') {
+    return {
+      label: 'STOPPED',
+      text: node.result.trim() || 'Stopped before completion.',
+      tone: 'stopped',
+    }
+  }
+  return {
+    label: 'RESULT',
+    text: node.result.trim() || 'Done with no text result.',
+    tone: 'result',
+  }
+}
+
+export function latestTask(nodes: TaskNode[]): TaskNode | undefined {
+  let latest: TaskNode | undefined
+  for (const node of nodes) {
+    if (!latest || Date.parse(node.createdAt) >= Date.parse(latest.createdAt)) latest = node
+  }
+  return latest
 }
 
 export function formatDuration(milliseconds: number | null): string {
