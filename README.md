@@ -43,7 +43,7 @@ npm run build
 npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前端
 ```
 
-需要临时从公网测试时，不要直接暴露本机 DSH。服务始终只 bind `127.0.0.1`，公网通过隧道进入；项目内置单管理员密码保护和隧道使用说明，见 [公网测试](docs/public-testing.md)。
+需要临时从公网测试时，不要直接暴露本机 DSH。服务始终只 bind `127.0.0.1`，公网通过本机 nginx 反代或隧道进入；项目内置单管理员密码保护和公网使用说明，见 [公网测试](docs/public-testing.md)。
 
 ## 它在做什么
 
@@ -138,8 +138,8 @@ magichand-new/
 - 密码使用带随机盐的 scrypt 哈希保存到 `.magichand/auth.json`（权限 `0600`），不保存明文。
 - 为了防止共享给公网测试者后被改密：**修改密码只允许从 localhost 发起**；公网登录者只能退出自己的会话。
 - 同一 IP 连续 5 次输错会被限速 5 分钟。
-- 忘记密码：先停掉 API 和隧道，删除 `MAGICHAND_AUTH_FILE`（默认 `.magichand/auth.json`），重启后在 localhost 重新设置。删除前确保服务未暴露到公网。
-- 没有密码时只允许 localhost 访问；任何非 loopback Host 都会 403。服务永远只 bind `127.0.0.1`，公网入口由隧道提供。
+- 忘记密码：先停掉 API 和公网入口（隧道或 nginx 路由），删除 `MAGICHAND_AUTH_FILE`（默认 `.magichand/auth.json`），重启后在 localhost 重新设置。删除前确保服务未暴露到公网。
+- 没有密码时只允许 localhost 访问；任何非 loopback Host 都会 403。服务永远只 bind `127.0.0.1`，公网入口由本机 nginx 或隧道提供。
 
 ## 公网测试（简要）
 
@@ -154,6 +154,26 @@ magichand-new/
 5. 如果隧道改写了 `Host` / `X-Forwarded-Host` 导致 POST 被 403，把公开 URL 的 origin 填进 `MAGICHAND_PUBLIC_ORIGINS`。
 
 只测 UI 时使用 `MAGICHAND_MODE=demo`；测试真实 DSH 时至少使用独立工作区和独立 DSH home，并且只分享给受信任的测试者。完整命令、风险、验证和清理步骤见 [public-testing.md](docs/public-testing.md)。
+
+## 当前主机部署（your-host.example）
+
+本机通过 nginx 把 `https://your-host.example/` 反代到 `127.0.0.1:4318`：
+
+- PM2 app：`magichand`，配置见 [`ecosystem.config.cjs`](ecosystem.config.cjs)；
+- 运行模式：`live`，工作区 `/workspace`，使用本机主 DSH home（共享本机 DSH 会话存储）；
+- 生产密码：`.magichand/auth.json`（git 忽略，scrypt 哈希）；修改密码仍只允许从 localhost；
+- nginx：`/etc/nginx/sites-available/example-site` 中 `your-host.example` 原上游是 `127.0.0.1:4000`（the host app），现改为 `127.0.0.1:4318`；`/api/events` 单独关闭 proxy buffering；
+- 旧应用进程仍在 `127.0.0.1:4000` 运行，nginx 配置备份在 `/workspace/nginx-backups/` 和主机上的 `/etc/nginx/sites-available/site.before-magichand`。
+
+更新代码后重启：
+
+```sh
+npm run build
+pm2 startOrReload ecosystem.config.cjs --only magichand --update-env
+pm2 logs magichand
+```
+
+回滚域名（需要本机 root 权限）：恢复 `/etc/nginx/sites-available/example-site` 的备份并 reload nginx；`magichand` 进程可以继续运行。
 
 ## API
 
@@ -170,6 +190,7 @@ magichand-new/
 - UI：首屏、悬停、bloom 进/退场、缩放到父节点、hover 避让、focus FLIP、森林索引、相机飞行、wheel + drag 平移、手机列表。
 - 输入：Continue 继承、New tree、submit 后收拢、busy 状态禁用、错误 toast、审批条。
 - 公网保护：单管理员密码（scrypt + 随机盐）、首次设置、修改密码、退出登录、HttpOnly session cookie、登录限速、Origin 白名单；无密码时拒绝非 loopback Host。
+- 生产部署：`https://your-host.example/` 经 nginx 反代到 `127.0.0.1:4318`，PM2 进程 `magichand` 使用 Live DSH；已通过公网验证密码登录、真实任务执行与 SSE 推送。
 - 真实 DSH（隔离 home、`live`）：
   - prompt 执行，节点 running → done；
   - 同 session 继续，返回值带有上一轮上下文（`MAGICHAND_LIVE_OK_2`）；

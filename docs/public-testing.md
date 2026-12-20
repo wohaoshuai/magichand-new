@@ -3,7 +3,7 @@
 Magic Hand 默认是一个本地工具：
 
 - HTTP 服务**永远只 bind `127.0.0.1`**，不会绑定 `0.0.0.0`；
-- 公网访问必须通过 Cloudflare Tunnel、ngrok、Tailscale 等隧道转发到这个 localhost 端口；
+- 公网访问必须通过本机 nginx 反向代理，或 Cloudflare Tunnel、ngrok、Tailscale 等隧道转发到这个 localhost 端口；
 - 没有设置访问密码时，非 loopback Host 的请求全部返回 403，避免把本机 DSH 误暴露到公网；
 - 真实 DSH 可以运行 bash、读写工作区、调用模型，**不要把未加密码保护的实例公开**。
 
@@ -32,7 +32,7 @@ http://127.0.0.1:4318/__gate
 - 从此以后，本地和公网浏览器都需要在 `/__gate` 登录；
 - 本地运行期间仍可以再用 `Runtime → Password & access` 进入管理页。
 
-> 没设置密码时，localhost 可以直接打开 app，但公网 Host 会被拒绝。所以顺序是：先在 localhost 设置密码，再启动隧道。
+> 没设置密码时，localhost 可以直接打开 app，但公网 Host 会被拒绝。所以顺序是：先在 localhost 设置密码，再开放公网入口。
 
 ## 2. 测试模式
 
@@ -58,11 +58,35 @@ npm start
 - 真实 DSH 的 tool policy / sandbox / approval 仍然生效，本仓库不绕过它们；
 - 测试结束清理测试工作区、隔离 DSH home 与 `.magichand/state.live.json`。
 
-## 3. 启动隧道
+## 3. 开放公网入口
+
+### 本机 nginx（域名已指向本机）
+
+如果 DNS 已经指向本机，且 nginx 终止 TLS，可以不用隧道。在对应的 HTTPS vhost 中把上游改到 `127.0.0.1:4318`；再为 SSE 单独加一个 location，避免 nginx 缓冲事件流：
+
+```nginx
+location = /api/events {
+  proxy_pass http://127.0.0.1:4318;
+  proxy_http_version 1.1;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  proxy_set_header X-Forwarded-Host $host;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_buffering off;
+  proxy_cache off;
+  proxy_read_timeout 1h;
+  proxy_send_timeout 1h;
+}
+```
+
+主 `location /` 同理指向 `127.0.0.1:4318`。改完以 root 运行 `nginx -t` 和 `nginx -s reload`。不要因此把应用绑定到 `0.0.0.0`；应用仍只监听 loopback，由 nginx 负责公网侧。
+
+### 隧道（临时入口）
 
 项目不会自动启动任何公网隧道。需要先安装 `cloudflared`、`ngrok` 或 `tailscale`。网络工具未安装时，`npm start` + 密码设置依然可以在本地正常工作。
 
-### Cloudflare Tunnel（临时随机地址）
+#### Cloudflare Tunnel（临时随机地址）
 
 ```sh
 cloudflared tunnel --url http://127.0.0.1:4318
@@ -76,7 +100,7 @@ cloudflared tunnel --url http://127.0.0.1:4318
 
 Cloudflare quick tunnel 本身通常没有额外的身份访问策略；应用密码是这一层的边界。长期使用建议叠加 Cloudflare Access（需要自己的域名）。
 
-### ngrok
+#### ngrok
 
 ```sh
 ngrok http 4318
@@ -84,7 +108,7 @@ ngrok http 4318
 
 打开 https 地址，走同样的登录页。可以叠加 ngrok 的访问策略作为额外一层。
 
-### Tailscale
+#### Tailscale
 
 - `tailscale serve --bg 4318`：通常只在 tailnet 内可见；
 - `tailscale funnel 4318`：暴露到公网，仍会要求应用密码。
@@ -123,18 +147,18 @@ MAGICHAND_PUBLIC_ORIGINS=https://xxxx.trycloudflare.com
 
 ### 忘记密码 / 重置密码
 
-1. 先停掉 API 和隧道；
+1. 先停掉 API 和公网入口（隧道或 nginx 路由）；
 2. 删除密码文件：
    ```sh
    rm .magichand/auth.json
    # 如果设置过 MAGICHAND_AUTH_FILE，删除对应文件
    ```
 3. 重启 API，在 **localhost** 打开 `http://127.0.0.1:4318/__gate` 重新设置；
-4. 再次启动隧道。
+4. 再次开启公网入口。
 
 不要用 API 进程以外的方式在服务运行时直接替换密码文件；当前进程的 session 只保存在内存中，重启后全部失效。
 
-> 本地访问者可以在文件系统上删除密码文件，因此这个方案的保护对象是“公网 / 共享隧道入口”，不是本机恶意用户。
+> 本地访问者可以在文件系统上删除密码文件，因此这个方案的保护对象是“公网 / 共享入口”，不是本机恶意用户。
 
 ## 5. 建议的验证
 
@@ -165,7 +189,7 @@ curl -i https://<host>/                 # 403：No access password configured
 
 - 不要把 API 进程改成 bind `0.0.0.0`；当前代码没有提供这个选项，服务固定绑定 loopback；
 - 不要把 Vite 的 `5173` 开发服务器直接挂到公网；
-- 不要在未设置密码时使用隧道；
+- 不要在未设置密码时开放任何公网入口（隧道或 nginx）；
 - 不要把真实 DSH 指向个人主目录；
 - 不要把密码、cookie、`.env`、`.magichand/auth.json` 提交到 git 或发到公开聊天；
 - 不要让多个正在运行的实例同时管理同一个 `MAGICHAND_AUTH_FILE`：密码变更不会跨进程同步 session，改完密码请重启其他实例。

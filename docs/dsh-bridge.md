@@ -184,7 +184,7 @@ SDK 的 `session.event` 携带完整 `SessionEvent`：
 - HTTP server 只绑定 `127.0.0.1:4318`（端口可用环境变量覆盖）。
 - 默认没有密码：任何非 loopback Host 都会被拒绝；没有密码时 localhost 直接可用，`/api` 的 Origin 只接受 loopback。公网测试前需要先在 localhost 的 `/__gate` 设置管理员密码。
 - 密码写入 `.magichand/auth.json`（可配置 `MAGICHAND_AUTH_FILE`），使用随机盐 + scrypt 哈希；设置后所有浏览器都要通过 `/__gate` 登录并拿到 12 小时 HttpOnly / SameSite=Lax session cookie。修改密码只允许从 localhost 发起，并会撤销其他全部 session；公网登录者只能退出登录。
-- 登录失败按客户端 IP 限速（10 分钟 5 次，锁 5 分钟）；可选用 `MAGICHAND_PUBLIC_ORIGINS` 补充被隧道改写 Host 时的 origin。公开入口仍是单管理员密码，不是多用户账号系统。详见 [`public-testing.md`](public-testing.md)。
+- 登录失败按客户端 IP 限速（10 分钟 5 次，锁 5 分钟）；可选用 `MAGICHAND_PUBLIC_ORIGINS` 补充被反向代理或隧道改写 Host 时的 origin。公开入口仍是单管理员密码，不是多用户账号系统。详见 [`public-testing.md`](public-testing.md)。
 - prompt 限制 24k 字符；API 请求体限制 256kb。
 - DSH 子进程环境：
   - `cwd` 默认是 `MAGICHAND_WORKDIR` 或 API 进程 cwd；
