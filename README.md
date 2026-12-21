@@ -206,7 +206,7 @@ magichand-new/
   - `todo_write` → todo rail / focus panel 中的 AGENT TODO；
   - bash tool → tool activity 与结果回填；
   - API 重启后 `session/resume` 恢复上下文，继续追问得到 `MAGICHAND_BASH_OK_RESUMED`。
-- `npm test`：77 个单测（含密码 gate 的 HTTP 测试、map protocol 解析、tree context 构造、dispatch plan 并行 session 选择、70%–200% 缩放边界与 Focus/布局缩放、thought/分支/note 与结果节点 store 行为）。
+- `npm test`：全部单测通过（覆盖密码 gate 的 HTTP 测试、map protocol 解析、tree context 构造、dispatch plan 并行 session 选择、70%–200% 缩放边界与 Focus/布局缩放、thought/分支/note 与结果节点 store 行为等）。
 - `npm run build`：生产构建通过。
 
 ## 截图
