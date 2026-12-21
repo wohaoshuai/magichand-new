@@ -15,22 +15,31 @@ import {
   buildGanttChart,
   formatGanttClock,
   formatGanttRange,
+  isGanttNode,
+  selectGanttNodes,
   type GanttRow,
+  type GanttScope,
 } from '../lib/gantt'
+import {
+  isNodeFilterActive,
+  isNodeTimeFilterActive,
+  type NodeFilterState,
+} from '../lib/node-filter'
 import { cardTitle, countTasks, statusDotClass, statusLabel } from '../lib/format'
 import { formatWorkingTime } from '../lib/timing'
-import { CloseIcon, CollapseIcon, ExpandIcon } from './Icons'
+import { CloseIcon, CollapseIcon, ExpandIcon, FilterIcon } from './Icons'
 import '../gantt.css'
 
 interface GanttPanelProps {
   state: ForestState
   selectedSessionId: string | null
+  /** The same filter state shown on the map; applied by default. */
+  filter: NodeFilterState
+  filterTimeZone: string
   onClose: () => void
   /** Move the camera to a task and close the schedule, like Activity focus. */
   onFocusNode: (node: TaskNode) => void
 }
-
-type GanttScope = 'tree' | 'all'
 
 const LEGEND_STATUSES: TaskStatus[] = ['running', 'queued', 'done', 'error', 'cancelled']
 
@@ -63,6 +72,8 @@ function rowTooltip(row: GanttRow, sessionTitle: string): string {
 export function GanttPanel({
   state,
   selectedSessionId,
+  filter,
+  filterTimeZone,
   onClose,
   onFocusNode,
 }: GanttPanelProps) {
@@ -76,22 +87,51 @@ export function GanttPanel({
   const [scope, setScope] = useState<GanttScope>(selectedSessionId ? 'tree' : 'all')
   const effectiveScope: GanttScope =
     selectedSession && scope === 'tree' ? 'tree' : 'all'
-
-  const scopedNodes = useMemo(() => {
-    if (effectiveScope === 'tree' && selectedSession) {
-      return state.nodes.filter((node) => node.sessionId === selectedSession.id)
-    }
-    return state.nodes
-  }, [effectiveScope, selectedSession, state.nodes])
+  // The map filter is on by default; the toolbar toggle lets the schedule show
+  // every task without having to clear the map filter itself.
+  const [filterEnabled, setFilterEnabled] = useState(true)
+  const mapFilterActive = isNodeFilterActive(filter)
+  const filtering = mapFilterActive && filterEnabled
 
   const anyActive = useMemo(
     () =>
-      scopedNodes.some(
-        (node) => node.status === 'running' || node.status === 'queued',
+      state.nodes.some(
+        (node) =>
+          (effectiveScope === 'all' || node.sessionId === selectedSession?.id) &&
+          (node.status === 'running' || node.status === 'queued'),
       ),
-    [scopedNodes],
+    [effectiveScope, selectedSession?.id, state.nodes],
   )
-  const now = useLiveClock(anyActive, 1_000)
+  const clockRunning =
+    anyActive || (filtering && isNodeTimeFilterActive(filter))
+  const now = useLiveClock(clockRunning, anyActive ? 1_000 : 30_000)
+  const scopedNodes = useMemo(
+    () =>
+      selectGanttNodes(state.nodes, {
+        selectedSessionId,
+        scope: effectiveScope,
+        filter,
+        filterOptions: { now, timeZone: filterTimeZone },
+        applyFilter: filterEnabled,
+      }),
+    [
+      effectiveScope,
+      filter,
+      filterEnabled,
+      filterTimeZone,
+      now,
+      selectedSessionId,
+      state.nodes,
+    ],
+  )
+  const scopedTotal = useMemo(
+    () =>
+      selectGanttNodes(state.nodes, {
+        selectedSessionId,
+        scope: effectiveScope,
+      }).filter(isGanttNode).length,
+    [effectiveScope, selectedSessionId, state.nodes],
+  )
   const chart = useMemo(() => buildGanttChart(scopedNodes, now), [scopedNodes, now])
 
   const groups = useMemo(() => {
@@ -260,6 +300,9 @@ export function GanttPanel({
             </h2>
             <div className="gantt-panel__meta">
               {chart.rows.length} {chart.rows.length === 1 ? 'task' : 'tasks'}
+              {filtering && scopedTotal > chart.rows.length
+                ? ` of ${scopedTotal} (filtered)`
+                : ''}
               {effectiveScope === 'all' && groups.length > 0
                 ? ` · ${groups.length} ${groups.length === 1 ? 'tree' : 'trees'}`
                 : ''}
@@ -291,26 +334,46 @@ export function GanttPanel({
         </header>
 
         <div className="gantt-toolbar">
-          {selectedSession && (
-            <div className="gantt-scope" role="group" aria-label="Gantt scope">
+          <div className="gantt-toolbar__controls">
+            {selectedSession && (
+              <div className="gantt-scope" role="group" aria-label="Gantt scope">
+                <button
+                  type="button"
+                  className="gantt-scope__btn"
+                  aria-pressed={effectiveScope === 'tree'}
+                  onClick={() => setScope('tree')}
+                >
+                  This tree
+                </button>
+                <button
+                  type="button"
+                  className="gantt-scope__btn"
+                  aria-pressed={effectiveScope === 'all'}
+                  onClick={() => setScope('all')}
+                >
+                  All trees
+                </button>
+              </div>
+            )}
+            {mapFilterActive && (
               <button
                 type="button"
-                className="gantt-scope__btn"
-                aria-pressed={effectiveScope === 'tree'}
-                onClick={() => setScope('tree')}
+                className="gantt-filter-toggle"
+                aria-pressed={filterEnabled}
+                onClick={() => setFilterEnabled((enabled) => !enabled)}
+                title="Use the same filter as the map"
+                aria-label={`Map filter, ${
+                  filterEnabled ? 'on' : 'off'
+                }, showing ${chart.rows.length} of ${scopedTotal} tasks`}
               >
-                This tree
+                <FilterIcon size={12} />
+                <span>Map filter</span>
+                <span className="gantt-filter-toggle__count">
+                  {chart.rows.length}/{scopedTotal}
+                </span>
               </button>
-              <button
-                type="button"
-                className="gantt-scope__btn"
-                aria-pressed={effectiveScope === 'all'}
-                onClick={() => setScope('all')}
-              >
-                All trees
-              </button>
-            </div>
-          )}
+            )}
+          </div>
           {chart.rows.length > 0 && (
             <div className="gantt-legend" aria-label="Task status totals">
               {LEGEND_STATUSES.filter(
@@ -336,11 +399,30 @@ export function GanttPanel({
         <div className="gantt-body">
           {chart.rows.length === 0 ? (
             <div className="gantt-empty" role="status">
-              <strong>No timed tasks yet</strong>
-              <span>
-                Tasks and notes appear here with their run time once they are created or
-                started.
-              </span>
+              {filtering && scopedTotal > 0 ? (
+                <>
+                  <strong>No tasks match the map filter</strong>
+                  <span>
+                    Show every task in this schedule, or change the filter on the
+                    map.
+                  </span>
+                  <button
+                    type="button"
+                    className="gantt-empty__btn"
+                    onClick={() => setFilterEnabled(false)}
+                  >
+                    Show all tasks
+                  </button>
+                </>
+              ) : (
+                <>
+                  <strong>No timed tasks yet</strong>
+                  <span>
+                    Tasks and notes appear here with their run time once they are
+                    created or started.
+                  </span>
+                </>
+              )}
             </div>
           ) : (
             <div
@@ -353,8 +435,7 @@ export function GanttPanel({
                 className="gantt-grid"
                 style={{ '--gantt-intervals': chart.intervals } as CSSProperties}
               >
-                <div className="gantt-cell gantt-head gantt-head--label">Task</div>
-                <div className="gantt-cell gantt-head gantt-head--axis">
+                <div className="gantt-head gantt-head--axis">
                   {chart.ticks.map((tick, index) => (
                     <span
                       key={tick.atMs}
@@ -382,22 +463,51 @@ export function GanttPanel({
 
                 {groups.map((group) => (
                   <Fragment key={group.id}>
-                    <div className="gantt-cell gantt-group gantt-group--label">
-                      <span className="gantt-group__dot" aria-hidden="true" />
-                      <span className="gantt-group__title" title={group.title}>
-                        {group.title}
+                    <div className="gantt-group">
+                      <span className="gantt-group__inner">
+                        <span className="gantt-group__dot" aria-hidden="true" />
+                        <span className="gantt-group__title" title={group.title}>
+                          {group.title}
+                        </span>
+                        <span className="gantt-group__count">{group.rows.length}</span>
                       </span>
-                      <span className="gantt-group__count">{group.rows.length}</span>
                     </div>
-                    <div className="gantt-cell gantt-group gantt-group--track" />
                     {group.rows.map((row) => {
                       const title = cardTitle(row.node)
                       const ariaLabel = `Focus ${statusLabel(row.node.status).toLowerCase()} task ${title} in ${group.title}. ${rowTiming(row)}.`
                       return (
-                        <Fragment key={row.node.id}>
+                        <div
+                          key={row.node.id}
+                          className="gantt-track"
+                          style={
+                            {
+                              '--gantt-bar-left': `${row.leftPct}%`,
+                            } as CSSProperties
+                          }
+                        >
+                          {row.waitLeftPct !== null && row.waitWidthPct !== null && (
+                            <span
+                              className="gantt-wait"
+                              style={{
+                                left: `${row.waitLeftPct}%`,
+                                width: `${row.waitWidthPct}%`,
+                              }}
+                              title={`Waited ${formatWorkingTime(
+                                (row.waitEndMs ?? row.startMs) -
+                                  (row.waitStartMs ?? row.startMs),
+                              )} before starting`}
+                            />
+                          )}
+                          {chart.nowPct !== null && (
+                            <span
+                              className="gantt-now-line"
+                              style={{ left: `${chart.nowPct}%` }}
+                              aria-hidden="true"
+                            />
+                          )}
                           <button
                             type="button"
-                            className="gantt-cell gantt-label"
+                            className="gantt-label"
                             onClick={() => focusNode(row.node)}
                             title={`Focus on the map\n${rowTooltip(row, group.title)}`}
                             aria-label={ariaLabel}
@@ -406,47 +516,26 @@ export function GanttPanel({
                               className={`status-dot ${statusDotClass(row.node.status)}`}
                               aria-hidden="true"
                             />
-                            <span className="gantt-label__body">
-                              <span className="gantt-label__title">{title}</span>
-                              <span className="gantt-label__meta">{rowTiming(row)}</span>
+                            <span className="gantt-label__title">{title}</span>
+                            <span className="gantt-label__duration">
+                              {formatWorkingTime(row.durationMs)}
                             </span>
                           </button>
-                          <div className="gantt-cell gantt-track">
-                            {row.waitLeftPct !== null && row.waitWidthPct !== null && (
-                              <span
-                                className="gantt-wait"
-                                style={{
-                                  left: `${row.waitLeftPct}%`,
-                                  width: `${row.waitWidthPct}%`,
-                                }}
-                                title={`Waited ${formatWorkingTime(
-                                  (row.waitEndMs ?? row.startMs) -
-                                    (row.waitStartMs ?? row.startMs),
-                                )} before starting`}
-                              />
-                            )}
-                            {chart.nowPct !== null && (
-                              <span
-                                className="gantt-now-line"
-                                style={{ left: `${chart.nowPct}%` }}
-                                aria-hidden="true"
-                              />
-                            )}
-                            <button
-                              type="button"
-                              className={`gantt-bar gantt-bar--${row.node.status}${
-                                row.openEnded ? ' is-open' : ''
-                              }`}
-                              style={{
-                                left: `${row.leftPct}%`,
-                                width: `${row.widthPct}%`,
-                              }}
-                              onClick={() => focusNode(row.node)}
-                              title={rowTooltip(row, group.title)}
-                              aria-label={ariaLabel}
-                            />
-                          </div>
-                        </Fragment>
+                          <button
+                            type="button"
+                            className={`gantt-bar gantt-bar--${row.node.status}${
+                              row.openEnded ? ' is-open' : ''
+                            }`}
+                            style={{
+                              left: `${row.leftPct}%`,
+                              width: `${row.widthPct}%`,
+                            }}
+                            onClick={() => focusNode(row.node)}
+                            title={rowTooltip(row, group.title)}
+                            aria-label={ariaLabel}
+                            tabIndex={-1}
+                          />
+                        </div>
                       )
                     })}
                   </Fragment>
@@ -458,8 +547,9 @@ export function GanttPanel({
 
         {chart.rows.length > 0 && (
           <div className="gantt-foot">
-            Bars show active run time; pale leads show waiting before a run started. Click a
-            task or bar to focus it on the map.
+            Each bar shows active run time, with the task name and duration above it; pale
+            leads show waiting before a run started. Click a label or bar to focus it on the
+            map.
           </div>
         )}
       </aside>

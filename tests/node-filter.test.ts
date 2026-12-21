@@ -76,27 +76,27 @@ describe('node filter system', () => {
   })
 
   it('filters by any selected status', () => {
-    const active = filterNodes(nodes, { statuses: ['active'], kinds: [] })
+    const active = filterNodes(nodes, { statuses: ['active'], kinds: [], timeRange: 'all' })
     expect(active.map((item) => item.id)).toEqual(['running', 'queued'])
 
-    const newOnly = filterNodes(nodes, { statuses: ['new'], kinds: [] })
+    const newOnly = filterNodes(nodes, { statuses: ['new'], kinds: [], timeRange: 'all' })
     expect(newOnly.map((item) => item.id)).toEqual(['unread', 'result'])
 
-    const attention = filterNodes(nodes, { statuses: ['failed', 'stopped'], kinds: [] })
+    const attention = filterNodes(nodes, { statuses: ['failed', 'stopped'], kinds: [], timeRange: 'all' })
     expect(attention.map((item) => item.id)).toEqual(['failed', 'stopped'])
 
-    const done = filterNodes(nodes, { statuses: ['done'], kinds: [] })
+    const done = filterNodes(nodes, { statuses: ['done'], kinds: [], timeRange: 'all' })
     expect(done.map((item) => item.id)).toEqual(['read-done', 'unread', 'note', 'thought', 'result'])
   })
 
   it('filters by node type and combines type with status using AND', () => {
-    const notes = filterNodes(nodes, { statuses: [], kinds: ['note', 'thought'] })
+    const notes = filterNodes(nodes, { statuses: [], kinds: ['note', 'thought'], timeRange: 'all' })
     expect(notes.map((item) => item.id)).toEqual(['note', 'thought'])
 
-    const unreadResults = filterNodes(nodes, { statuses: ['new'], kinds: ['result'] })
+    const unreadResults = filterNodes(nodes, { statuses: ['new'], kinds: ['result'], timeRange: 'all' })
     expect(unreadResults.map((item) => item.id)).toEqual(['result'])
 
-    const activeTasks = filterNodes(nodes, { statuses: ['active'], kinds: ['task'] })
+    const activeTasks = filterNodes(nodes, { statuses: ['active'], kinds: ['task'], timeRange: 'all' })
     expect(activeTasks.map((item) => item.id)).toEqual(['running', 'queued'])
   })
 
@@ -111,8 +111,8 @@ describe('node filter system', () => {
     const artifact = nodes.find((item) => item.id === 'result')!
     const running = nodes.find((item) => item.id === 'running')!
     const readDone = nodes.find((item) => item.id === 'read-done')!
-    const newOnly: NodeFilterState = { statuses: ['new'], kinds: [] }
-    const activeOrNew: NodeFilterState = { statuses: ['active', 'new'], kinds: [] }
+    const newOnly: NodeFilterState = { statuses: ['new'], kinds: [], timeRange: 'all' }
+    const activeOrNew: NodeFilterState = { statuses: ['active', 'new'], kinds: [], timeRange: 'all' }
 
     expect(leavesFilterAfterRead(unread, newOnly)).toBe(true)
     expect(leavesFilterAfterRead(unread, activeOrNew)).toBe(true)
@@ -127,10 +127,10 @@ describe('node filter system', () => {
     ])
 
     // Still matching another selected status or kind means the node stays.
-    const doneOrNew: NodeFilterState = { statuses: ['done', 'new'], kinds: [] }
+    const doneOrNew: NodeFilterState = { statuses: ['done', 'new'], kinds: [], timeRange: 'all' }
     expect(leavesFilterAfterRead(unread, doneOrNew)).toBe(false)
-    expect(leavesFilterAfterRead(artifact, { statuses: ['new'], kinds: ['result'] })).toBe(true)
-    expect(leavesFilterAfterRead(unread, { statuses: ['new'], kinds: ['result'] })).toBe(false)
+    expect(leavesFilterAfterRead(artifact, { statuses: ['new'], kinds: ['result'], timeRange: 'all' })).toBe(true)
+    expect(leavesFilterAfterRead(unread, { statuses: ['new'], kinds: ['result'], timeRange: 'all' })).toBe(false)
     expect(leavesFilterAfterRead(running, activeOrNew)).toBe(false)
     expect(leavesFilterAfterRead(readDone, activeOrNew)).toBe(false)
     expect(leavesFilterAfterRead(unread, EMPTY_NODE_FILTER)).toBe(false)
@@ -153,7 +153,7 @@ describe('node filter system', () => {
     filter = toggleNodeFilterStatus(filter, 'new')
     filter = toggleNodeFilterStatus(filter, 'active')
     filter = toggleNodeFilterKind(filter, 'result')
-    expect(filter).toEqual({ statuses: ['active', 'new'], kinds: ['result'] })
+    expect(filter).toEqual({ statuses: ['active', 'new'], kinds: ['result'], timeRange: 'all' })
     expect(activeNodeFilterRuleCount(filter)).toBe(3)
 
     filter = toggleNodeFilterStatus(filter, 'active')
@@ -165,10 +165,10 @@ describe('node filter system', () => {
   it('parses and serializes filters, including the legacy active-new toggle', () => {
     expect(parseNodeFilter('off')).toEqual(EMPTY_NODE_FILTER)
     expect(parseNodeFilter(null)).toEqual(EMPTY_NODE_FILTER)
-    expect(parseNodeFilter('active-new')).toEqual({ statuses: ['active', 'new'], kinds: [] })
+    expect(parseNodeFilter('active-new')).toEqual({ statuses: ['active', 'new'], kinds: [], timeRange: 'all' })
 
-    const stored = serializeNodeFilter({ statuses: ['active', 'new'], kinds: ['result'] })
-    expect(parseNodeFilter(stored)).toEqual({ statuses: ['active', 'new'], kinds: ['result'] })
+    const stored = serializeNodeFilter({ statuses: ['active', 'new'], kinds: ['result'], timeRange: 'all' })
+    expect(parseNodeFilter(stored)).toEqual({ statuses: ['active', 'new'], kinds: ['result'], timeRange: 'all' })
     expect(serializeNodeFilter(EMPTY_NODE_FILTER)).toBe('off')
 
     expect(
@@ -176,9 +176,10 @@ describe('node filter system', () => {
         JSON.stringify({
           statuses: ['stopped', 'bogus', 'active', 'active'],
           kinds: ['thought', 4, 'note'],
+          timeRange: 'all',
         }),
       ),
-    ).toEqual({ statuses: ['active', 'stopped'], kinds: ['note', 'thought'] })
+    ).toEqual({ statuses: ['active', 'stopped'], kinds: ['note', 'thought'], timeRange: 'all' })
     expect(parseNodeFilter('not-json')).toEqual(EMPTY_NODE_FILTER)
   })
 
@@ -186,24 +187,24 @@ describe('node filter system', () => {
     expect(
       readStoredNodeFilter((key) =>
         key === NODE_FILTER_STORAGE_KEY
-          ? serializeNodeFilter({ statuses: ['failed'], kinds: [] })
+          ? serializeNodeFilter({ statuses: ['failed'], kinds: [], timeRange: 'all' })
           : 'active-new',
       ),
-    ).toEqual({ statuses: ['failed'], kinds: [] })
+    ).toEqual({ statuses: ['failed'], kinds: [], timeRange: 'all' })
 
     expect(
       readStoredNodeFilter((key) =>
         key === LEGACY_FLOW_FILTER_STORAGE_KEY ? 'active-new' : null,
       ),
-    ).toEqual({ statuses: ['active', 'new'], kinds: [] })
+    ).toEqual({ statuses: ['active', 'new'], kinds: [], timeRange: 'all' })
 
     expect(readStoredNodeFilter(() => null)).toEqual(EMPTY_NODE_FILTER)
   })
 
   it('keeps filter settings separate per project and for the forest index', () => {
     let byProject: NodeFilterByProject = {}
-    const active: NodeFilterState = { statuses: ['active', 'new'], kinds: [] }
-    const failedNotes: NodeFilterState = { statuses: ['failed'], kinds: ['note'] }
+    const active: NodeFilterState = { statuses: ['active', 'new'], kinds: [], timeRange: 'all' }
+    const failedNotes: NodeFilterState = { statuses: ['failed'], kinds: ['note'], timeRange: 'all' }
 
     byProject = setNodeFilterForProject(byProject, 'session_a', active)
     byProject = setNodeFilterForProject(byProject, 'session_b', failedNotes)
@@ -228,8 +229,8 @@ describe('node filter system', () => {
 
   it('reads per-project filters and migrates an old global filter to one project', () => {
     const storedMap = serializeNodeFiltersByProject({
-      session_a: { statuses: ['failed'], kinds: [] },
-      session_b: { statuses: [], kinds: ['thought'] },
+      session_a: { statuses: ['failed'], kinds: [], timeRange: 'all' },
+      session_b: { statuses: [], kinds: ['thought'], timeRange: 'all' },
     })
     expect(
       readStoredNodeFiltersByProject(
@@ -237,26 +238,26 @@ describe('node filter system', () => {
         'session_b',
       ),
     ).toEqual({
-      session_a: { statuses: ['failed'], kinds: [] },
-      session_b: { statuses: [], kinds: ['thought'] },
+      session_a: { statuses: ['failed'], kinds: [], timeRange: 'all' },
+      session_b: { statuses: [], kinds: ['thought'], timeRange: 'all' },
     })
 
     expect(
       readStoredNodeFiltersByProject(
         (key) =>
           key === NODE_FILTER_STORAGE_KEY
-            ? serializeNodeFilter({ statuses: ['active'], kinds: [] })
+            ? serializeNodeFilter({ statuses: ['active'], kinds: [], timeRange: 'all' })
             : null,
         'session_a',
       ),
-    ).toEqual({ session_a: { statuses: ['active'], kinds: [] } })
+    ).toEqual({ session_a: { statuses: ['active'], kinds: [], timeRange: 'all' } })
 
     expect(
       readStoredNodeFiltersByProject(
         (key) => (key === LEGACY_FLOW_FILTER_STORAGE_KEY ? 'active-new' : null),
         null,
       ),
-    ).toEqual({ [ROOT_FILTER_SCOPE]: { statuses: ['active', 'new'], kinds: [] } })
+    ).toEqual({ [ROOT_FILTER_SCOPE]: { statuses: ['active', 'new'], kinds: [], timeRange: 'all' } })
 
     expect(readStoredNodeFiltersByProject(() => null, 'session_a')).toEqual({})
   })

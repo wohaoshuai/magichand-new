@@ -129,6 +129,42 @@ export function descendantCount(nodes: TaskNode[], id: string): number {
   return Math.max(0, descendantsOf(nodes, id).size - 1)
 }
 
+/**
+ * Descendant totals for every node in one linear pass. The canvas asks for the
+ * fold badge count while rendering each card, so computing it per card on every
+ * hover/filter render became quadratic on deep, many-node trees.
+ */
+export function descendantCounts(
+  nodes: readonly { id: string; parentId: string | null }[],
+): Map<string, number> {
+  const ids = new Set<string>()
+  for (const node of nodes) ids.add(node.id)
+  const children = new Map<string, string[]>()
+  for (const node of nodes) {
+    if (!node.parentId || node.parentId === node.id || !ids.has(node.parentId)) continue
+    const list = children.get(node.parentId)
+    if (list) list.push(node.id)
+    else children.set(node.parentId, [node.id])
+  }
+  const counts = new Map<string, number>()
+  const visiting = new Set<string>()
+  const visit = (id: string): number => {
+    const cached = counts.get(id)
+    if (cached !== undefined) return cached
+    if (visiting.has(id)) return 0
+    visiting.add(id)
+    let total = 0
+    for (const child of children.get(id) ?? []) total += 1 + visit(child)
+    visiting.delete(id)
+    counts.set(id, total)
+    return total
+  }
+  for (const node of nodes) {
+    if (!counts.has(node.id)) visit(node.id)
+  }
+  return counts
+}
+
 /** Nodes that own at least one child in this tree. */
 export function parentNodeIds(nodes: TaskNode[]): string[] {
   const ids = new Set(nodes.map((node) => node.id))

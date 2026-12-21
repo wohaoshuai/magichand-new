@@ -10,10 +10,7 @@ import {
 } from '../lib/node-filter'
 import { FilterMenu } from './FilterMenu'
 import { FlowFilterToggle } from './FlowFilterToggle'
-import { TextSizeControl } from './TextSizeControl'
-import { ThemeToggle } from './ThemeToggle'
 import { TreeSwitcher } from './TreeSwitcher'
-import type { Theme } from '../lib/theme'
 
 interface TopBarProps {
   runtime: RuntimeInfo
@@ -36,12 +33,6 @@ interface TopBarProps {
   filterTotalCount: number
   onFilterChange: (next: NodeFilterState) => void
   onClearFilter: () => void
-  textScale: number
-  canDecreaseTextSize: boolean
-  canIncreaseTextSize: boolean
-  onTextScaleStep: (direction: -1 | 1) => void
-  theme: Theme
-  onToggleTheme: () => void
   showTreeSwitcher: boolean
 }
 
@@ -73,12 +64,6 @@ export function TopBar({
   filterTotalCount,
   onFilterChange,
   onClearFilter,
-  textScale,
-  canDecreaseTextSize,
-  canIncreaseTextSize,
-  onTextScaleStep,
-  theme,
-  onToggleTheme,
   showTreeSwitcher,
 }: TopBarProps) {
   // Keep the quick toggle scoped the same way as the Filter dropdown: the
@@ -124,15 +109,6 @@ export function TopBar({
           Activity
           {activeCount > 0 && <span className="topbar-count">{activeCount}</span>}
         </button>
-        <TextSizeControl
-          className="text-size--topbar"
-          scale={textScale}
-          canDecrease={canDecreaseTextSize}
-          canIncrease={canIncreaseTextSize}
-          onStep={onTextScaleStep}
-          showValue
-        />
-        <ThemeToggle theme={theme} onToggle={onToggleTheme} />
       </div>
 
       <nav className="topbar__right" aria-label="Filters">

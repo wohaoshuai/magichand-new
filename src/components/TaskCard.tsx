@@ -1,14 +1,10 @@
-import { useCallback, type CSSProperties, type PointerEvent, type FocusEvent } from 'react'
+import { useCallback, useRef, type CSSProperties, type PointerEvent } from 'react'
 import type { TaskNode } from '../../shared/types'
 import { useSpringValue } from '../hooks/useSpringValue'
+import { useBloomEntrance } from '../hooks/useBloomEntrance'
 import {
-  SPRING_BLOOM,
   SPRING_GROW,
   SPRING_GROW_DOWN,
-  SPRING_PUSH,
-  SPRING_RETURN,
-  bloomDelay,
-  cardMass,
   type Vec2,
 } from '../lib/motion'
 import { cardTitle, statusLabel } from '../lib/format'
@@ -17,6 +13,7 @@ import { hasUnreadResult } from '../lib/read-state'
 import { PlusIcon } from './Icons'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
+import '../task-card-bloom.css'
 
 export interface RelaxTarget {
   dx: number
@@ -43,6 +40,10 @@ interface TaskCardProps {
   adding: boolean
   /** Marks the tree's current (latest) node with ◆ inside the card group. */
   current?: boolean
+  /** True for nodes added after the initial tree: paint settled so they never flash blank. */
+  quickEnter?: boolean
+  /** True when a direct locate opens the tree: show the card at rest, never blank. */
+  skipEntrance?: boolean
   /** Fold control (if any) rendered inside the card anchor so it zooms with the card. */
   fold?: {
     folded: boolean
@@ -74,43 +75,60 @@ export function TaskCard({
   onAdd,
   adding,
   current = false,
+  quickEnter = false,
+  skipEntrance = false,
   fold,
 }: TaskCardProps) {
-  const p = useSpringValue(1, SPRING_BLOOM, { from: 0, delay: bloomDelay(rank) })
+  const bloomRef = useRef<HTMLDivElement>(null)
+  // Bloom progress is written straight to the inner wrapper by the hook; React
+  // only re-renders this card for hover growth, not on every entrance frame.
+  useBloomEntrance(bloomRef, source, target, rank, { quickEnter, skipEntrance })
   const grow = useSpringValue(relax.grow, hovered ? SPRING_GROW : SPRING_GROW_DOWN, { from: 1 })
-  const mass = cardMass(width, height)
-  const displacement = anyHover ? SPRING_PUSH : SPRING_RETURN
-  const dx = useSpringValue(relax.dx, { ...displacement, mass }, { from: 0 })
-  const dy = useSpringValue(relax.dy, { ...displacement, mass }, { from: 0 })
-
-  const x = source.x + (target.x - source.x) * p
-  const y = source.y + (target.y - source.y) * p
-  const opacity = Math.min(1, 1.6 * p)
-  // Bloom and hover zoom share one proportional transform so hovering never
-  // changes the card's layout box or reflows its contents. Keeping the anchor
-  // off the compositor at rest lets the browser rasterise text at the settled
-  // scale instead of stretching a cached texture.
-  const scale = (0.38 + 0.62 * p) * grow
   const artIndex = index
   const kind = node.kind ?? 'task'
   const headline = cardTitle(node)
   const unread = hasUnreadResult(node)
 
   const handleLeave = useCallback(
-    (event: PointerEvent<HTMLButtonElement> | FocusEvent<HTMLButtonElement>) => {
-      onLeave(node.id, event.relatedTarget)
+    (event: PointerEvent<HTMLButtonElement>) => {
+      // Keep the hover only while the pointer stays on this control. Moving to
+      // another card (including when a camera pan slides a new card under a
+      // stationary cursor) must clear the old hover so no stale magnify/push
+      // state survives after a keyboard focus transition.
+      const related = event.relatedTarget
+      const stillInControl =
+        related instanceof Node && event.currentTarget.contains(related)
+      onLeave(node.id, stillInControl ? related : null)
     },
     [node.id, onLeave],
   )
 
+  const handleHoverMove = useCallback(
+    (event: PointerEvent<HTMLButtonElement>) => {
+      // Drive hover from pointer movement rather than pointerenter: keyboard
+      // navigation pans the canvas under a stationary cursor, which fires
+      // synthetic over/out events on every card that slides past. Those must
+      // not start hover zoom / neighbor springs during the selection
+      // transition. Real mouse/pen hover always emits pointermove first.
+      if (isHoverPointer(event)) onHover(node.id)
+    },
+    [node.id, onHover],
+  )
+
+  // Neighbor displacement uses the independent CSS `translate` property so
+  // dozens of cards can glide away/together on the compositor without each
+  // running a React spring state update on every frame.
   const style = {
-    left: x,
-    top: y,
+    left: target.x,
+    top: target.y,
     width,
     height,
-    opacity,
     zIndex: hovered ? 6 : 1,
-    transform: `translate(-50%, -50%) translate(${dx}px, ${dy}px) scale(${scale})`,
+    translate: `${relax.dx}px ${relax.dy}px`,
+    // Hover zoom changes only the anchor scale around the center so it never
+    // changes the card's layout box or reflows its contents.
+    transform: `translate(-50%, -50%) scale(${grow})`,
+    transition: `translate ${anyHover ? 460 : 560}ms cubic-bezier(0.22, 1, 0.36, 1)`,
   } as CSSProperties
 
   return (
@@ -120,6 +138,7 @@ export function TaskCard({
       data-task-anchor={node.id}
       data-current-node={current ? 'true' : undefined}
     >
+      <div ref={bloomRef} className="task-bloom">
       <button
         type="button"
         className={`task-card node-kind-${kind} ${hovered ? 'is-hot' : ''} status-${node.status} ${
@@ -138,13 +157,11 @@ export function TaskCard({
         data-task-id={node.id}
         data-node-kind={kind}
         data-unread-result={unread ? 'true' : undefined}
-        onPointerEnter={(event) => {
-          // Fingers and touching pens pan; hovering mouse/pen input grows.
-          if (isHoverPointer(event)) onHover(node.id)
-        }}
+        onPointerMove={handleHoverMove}
         onPointerLeave={handleLeave}
-        onFocus={() => onHover(node.id)}
-        onBlur={handleLeave}
+        // Keyboard selection focus must not drive the pointer-hover springs:
+        // moving focus between cards would otherwise re-render working cards
+        // and start zoom/push animations. Focus chrome is handled in CSS.
         onClick={(event) => {
           const plate = event.currentTarget.querySelector('.task-card__plate')
           if (plate) onOpen(node, plate.getBoundingClientRect())
@@ -183,12 +200,8 @@ export function TaskCard({
               ? `Show ${fold.count === 1 ? '1 descendant' : `${fold.count} descendants`}`
               : `Fold ${fold.count === 1 ? '1 descendant' : `${fold.count} descendants`}`
           }
-          onPointerEnter={(event) => {
-            if (isHoverPointer(event)) onHover(node.id)
-          }}
+          onPointerMove={handleHoverMove}
           onPointerLeave={handleLeave}
-          onFocus={() => onHover(node.id)}
-          onBlur={handleLeave}
           onClick={(event) => {
             event.stopPropagation()
             fold.onToggle()
@@ -205,12 +218,8 @@ export function TaskCard({
         className="task-add"
         aria-label={`Add child node under ${headline}`}
         title="Add child node"
-        onPointerEnter={(event) => {
-          if (isHoverPointer(event)) onHover(node.id)
-        }}
+        onPointerMove={handleHoverMove}
         onPointerLeave={handleLeave}
-        onFocus={() => onHover(node.id)}
-        onBlur={handleLeave}
         onClick={(event) => {
           event.stopPropagation()
           onAdd(node)
@@ -218,6 +227,7 @@ export function TaskCard({
       >
         <PlusIcon size={13} />
       </button>
+      </div>
     </div>
   )
 }

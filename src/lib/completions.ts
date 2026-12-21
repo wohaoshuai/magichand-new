@@ -3,6 +3,12 @@ import { stripMarkdown } from '../../shared/title'
 import { statusLabel, taskPreview } from './format'
 
 export const COMPLETIONS_STORAGE_KEY = 'magichand:seen-completions'
+/**
+ * Completions whose transient banner has already been shown. Kept separate
+ * from the acknowledged “seen” list so reloading the page does not replay a
+ * banner while the result remains unread in the Done inbox.
+ */
+export const COMPLETIONS_ALERTED_STORAGE_KEY = 'magichand:alerted-completions'
 export const MAX_SEEN_COMPLETIONS = 500
 
 export type CompletionStatus = Extract<TaskStatus, 'done' | 'error' | 'cancelled'>
@@ -48,8 +54,15 @@ export function completionKey(node: TaskNode): string {
   return `${node.id}::${node.completedAt ?? node.updatedAt}`
 }
 
+const completionTitleCache = new WeakMap<TaskNode, string>()
+
 export function completionTitle(node: TaskNode): string {
-  return stripMarkdown(node.artifact?.title || node.title || node.prompt || '') || 'Untitled node'
+  const cached = completionTitleCache.get(node)
+  if (cached !== undefined) return cached
+  const title =
+    stripMarkdown(node.artifact?.title || node.title || node.prompt || '') || 'Untitled node'
+  completionTitleCache.set(node, title)
+  return title
 }
 
 export function completionStatusLabel(node: TaskNode): string {
@@ -100,6 +113,22 @@ export function unseenCompletionItems(
 ): CompletionItem[] {
   const seen = seenKeys instanceof Set ? seenKeys : new Set(seenKeys)
   return items.filter((item) => !seen.has(item.key))
+}
+
+/**
+ * Items that deserve a fresh banner: still unacknowledged, and never alerted
+ * before. This lets a reload stay quiet for results the person already saw as
+ * a banner, while a result that finished while the page was closed can still
+ * announce itself once.
+ */
+export function completionAlertCandidates(
+  items: readonly CompletionItem[],
+  seenKeys: ReadonlySet<string> | readonly string[],
+  alertedKeys: ReadonlySet<string> | readonly string[],
+): CompletionItem[] {
+  const seen = seenKeys instanceof Set ? seenKeys : new Set(seenKeys)
+  const alerted = alertedKeys instanceof Set ? alertedKeys : new Set(alertedKeys)
+  return items.filter((item) => !seen.has(item.key) && !alerted.has(item.key))
 }
 
 export function countUnseenCompletions(

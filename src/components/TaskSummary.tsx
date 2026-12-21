@@ -67,7 +67,6 @@ export function TaskSummary({
     )
   }
 
-  const preview = taskPreview(node)
   const badge =
     kind === 'thought'
       ? 'Thought'
@@ -166,6 +165,7 @@ export function TaskSummary({
   }
 
   if (running) {
+    const preview = taskPreview(node)
     const elapsed = workingElapsedMs(node, liveNow)
     const responseAge = latestResponseAgeMs(node, liveNow)
     return (
@@ -189,6 +189,7 @@ export function TaskSummary({
     )
   }
 
+  const preview = taskPreview(node)
   return (
     <span className={composed}>
       {head}

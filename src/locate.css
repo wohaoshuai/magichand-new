@@ -15,9 +15,9 @@
 .mobile-task[data-located='true']::after {
   content: '';
   position: absolute;
-  inset: -7px;
-  border: 2px solid rgba(37, 99, 235, 0.92);
-  border-radius: calc(var(--node-radius) + 7px);
+  inset: -5px;
+  border: 1.5px solid var(--highlight);
+  border-radius: calc(var(--node-radius) + 5px);
   pointer-events: none;
   animation: locate-node-pulse 0.95s ease-out 2;
 }
@@ -27,8 +27,8 @@
 }
 
 .mobile-task[data-located='true']::after {
-  inset: -5px;
-  border-radius: calc(var(--node-radius) + 5px);
+  inset: -3px;
+  border-radius: calc(var(--node-radius) + 3px);
 }
 
 .world-pan.is-locating {

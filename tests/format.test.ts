@@ -179,6 +179,14 @@ describe('forest counts and ordering', () => {
       taskPreview(task({ status: 'done', result: 'long raw result', outcome: 'Short outcome' })),
     ).toMatchObject({ text: 'Short outcome', label: 'OUTCOME' })
   })
+
+  it('reuses preview and title work for the same immutable node snapshot', () => {
+    const node = task({ status: 'done', result: 'Final result.' })
+    expect(taskPreview(node)).toBe(taskPreview(node))
+    const updated = task({ ...node, result: 'New result.' })
+    expect(taskPreview(updated)).not.toBe(taskPreview(node))
+    expect(taskPreview(updated).text).toBe('New result.')
+  })
 })
 
 describe('card titles', () => {
@@ -217,5 +225,11 @@ describe('card titles', () => {
   it('falls back to the summary when a finished card has no prompt or title', () => {
     const node = task({ status: 'done', title: '', prompt: '', summary: '模型总结' })
     expect(cardTitle(node)).toBe('模型总结')
+  })
+
+  it('returns a stable title for the same node and updates for a new snapshot', () => {
+    const node = task({ status: 'done', prompt: 'Original prompt' })
+    expect(cardTitle(node)).toBe(cardTitle(node))
+    expect(cardTitle({ ...node, prompt: 'Revised prompt' })).toBe('Revised prompt')
   })
 })

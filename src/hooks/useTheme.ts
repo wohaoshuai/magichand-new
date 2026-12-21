@@ -1,17 +1,18 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import {
-  isTheme,
-  resolveTheme,
+  normalizeThemePreference,
+  resolveThemePreference,
   THEME_STORAGE_KEY,
   themeColor,
   type Theme,
+  type ThemePreference,
 } from '../lib/theme'
 
-function storedTheme(): string | null {
+function storedPreference(): ThemePreference {
   try {
-    return window.localStorage.getItem(THEME_STORAGE_KEY)
+    return normalizeThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY))
   } catch {
-    return null
+    return 'system'
   }
 }
 
@@ -23,9 +24,9 @@ function prefersDark(): boolean {
   }
 }
 
-function initialTheme(): Theme {
-  if (typeof window === 'undefined') return 'light'
-  return resolveTheme(storedTheme(), prefersDark())
+function initialPreference(): ThemePreference {
+  if (typeof window === 'undefined') return 'system'
+  return storedPreference()
 }
 
 function applyTheme(theme: Theme): void {
@@ -37,7 +38,10 @@ function applyTheme(theme: Theme): void {
 }
 
 export function useTheme() {
-  const [theme, setThemeState] = useState<Theme>(initialTheme)
+  const [themePreference, setThemePreferenceState] =
+    useState<ThemePreference>(initialPreference)
+  const [systemDark, setSystemDark] = useState<boolean>(prefersDark)
+  const theme = resolveThemePreference(themePreference, systemDark)
 
   // The inline script in index.html applies the same value before first paint;
   // this keeps React state, the DOM, and the browser chrome in sync afterwards.
@@ -46,29 +50,47 @@ export function useTheme() {
   }, [theme])
 
   useEffect(() => {
-    if (typeof window.matchMedia !== 'function') return
-    const query = window.matchMedia('(prefers-color-scheme: dark)')
-    const onChange = (event: MediaQueryListEvent) => {
-      // A stored choice is explicit; only follow the OS while no choice exists.
-      const stored = storedTheme()
-      if (!isTheme(stored)) setThemeState(resolveTheme(null, event.matches))
+    if (typeof window === 'undefined') return
+    const cleanups: Array<() => void> = []
+    if (typeof window.matchMedia === 'function') {
+      const query = window.matchMedia('(prefers-color-scheme: dark)')
+      const onChange = (event: MediaQueryListEvent) => setSystemDark(event.matches)
+      query.addEventListener('change', onChange)
+      cleanups.push(() => query.removeEventListener('change', onChange))
     }
-    query.addEventListener('change', onChange)
-    return () => query.removeEventListener('change', onChange)
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== THEME_STORAGE_KEY) return
+      setThemePreferenceState(normalizeThemePreference(event.newValue))
+    }
+    window.addEventListener('storage', onStorage)
+    cleanups.push(() => window.removeEventListener('storage', onStorage))
+    return () => cleanups.forEach((cleanup) => cleanup())
   }, [])
 
-  const setTheme = useCallback((next: Theme) => {
-    setThemeState(next)
+  const setThemePreference = useCallback((next: ThemePreference) => {
+    const normalized = normalizeThemePreference(next)
+    setThemePreferenceState(normalized)
     try {
-      window.localStorage.setItem(THEME_STORAGE_KEY, next)
+      window.localStorage.setItem(THEME_STORAGE_KEY, normalized)
     } catch {
       // Persistence is optional.
     }
   }, [])
 
+  const setTheme = useCallback(
+    (next: Theme) => setThemePreference(next),
+    [setThemePreference],
+  )
+
   const toggleTheme = useCallback(() => {
     setTheme(theme === 'dark' ? 'light' : 'dark')
   }, [setTheme, theme])
 
-  return { theme, setTheme, toggleTheme }
+  return {
+    theme,
+    themePreference,
+    setThemePreference,
+    setTheme,
+    toggleTheme,
+  }
 }

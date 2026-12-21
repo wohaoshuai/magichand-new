@@ -1,0 +1,9 @@
+/* Inner wrapper that carries only the bloom entrance transform/opacity.
+   Keeping it separate from the anchor lets the entrance animate on the
+   compositor while hover growth and neighbor displacement stay independent. */
+.task-bloom {
+  position: absolute;
+  inset: 0;
+  transform-origin: center center;
+  pointer-events: none;
+}

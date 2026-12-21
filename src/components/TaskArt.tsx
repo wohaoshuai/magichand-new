@@ -68,8 +68,6 @@ export function TaskArt({ node, index, variant = 'card' }: TaskArtProps) {
   const random = seeded(seed ^ (index + 11))
   const layout = index % 6
   const rotate = Math.round((random() - 0.5) * 18)
-  const label = shortLabel(node)
-  const number = ordinal(index)
   const style = {
     '--art-bg': palette.bg,
     '--art-ink': palette.ink,
@@ -77,6 +75,24 @@ export function TaskArt({ node, index, variant = 'card' }: TaskArtProps) {
     '--art-quiet': palette.quiet,
     '--art-rotate': `${rotate}deg`,
   } as CSSProperties
+
+  if (variant === 'card') {
+    // Card plates only paint the procedurally chosen paper colour; Chrome,
+    // mobile and map cards all hide the decorative SVG and labels via CSS.
+    // Skipping that hidden subtree keeps large trees thousands of DOM nodes
+    // lighter without changing the rendered cover.
+    return (
+      <div
+        className={`task-art task-art--card task-art--layout-${layout}`}
+        style={style}
+        role="img"
+        aria-label={`Task cover for ${node.title}`}
+      />
+    )
+  }
+
+  const label = shortLabel(node)
+  const number = ordinal(index)
 
   return (
     <div

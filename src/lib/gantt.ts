@@ -1,4 +1,9 @@
 import type { TaskNode } from '../../shared/types'
+import {
+  filterNodes,
+  type NodeFilterOptions,
+  type NodeFilterState,
+} from './node-filter'
 import { completedDurationMs, completionMs } from './timing'
 
 const SECOND = 1_000
@@ -88,6 +93,36 @@ export function formatGanttRange(startMs: number, endMs: number): string {
 export function isGanttNode(node: TaskNode): boolean {
   const kind = node.kind ?? 'task'
   return kind !== 'thought' && kind !== 'artifact'
+}
+
+/** Which trees the schedule covers: the open tree, or every tree in the forest. */
+export type GanttScope = 'tree' | 'all'
+
+export interface GanttNodeSelection {
+  selectedSessionId: string | null
+  scope: GanttScope
+  /** The map's node filter, applied by default so both views match. */
+  filter?: NodeFilterState
+  filterOptions?: NodeFilterOptions
+  /** Set false to temporarily show every task despite an active map filter. */
+  applyFilter?: boolean
+}
+
+/**
+ * Pick the nodes shown in the schedule. Unless filtering is explicitly turned
+ * off, the Gantt uses the exact same status / kind / time filter as the map so
+ * opening it never reveals tasks the map is currently hiding.
+ */
+export function selectGanttNodes(
+  nodes: readonly TaskNode[],
+  selection: GanttNodeSelection,
+): TaskNode[] {
+  const scoped =
+    selection.scope === 'tree' && selection.selectedSessionId
+      ? nodes.filter((node) => node.sessionId === selection.selectedSessionId)
+      : [...nodes]
+  if (!selection.filter || selection.applyFilter === false) return scoped
+  return filterNodes(scoped, selection.filter, selection.filterOptions)
 }
 
 export interface GanttSpan {

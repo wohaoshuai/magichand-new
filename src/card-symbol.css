@@ -38,6 +38,7 @@
 }
 
 .task-anchor:hover .task-card__fold,
+.task-anchor:focus-within .task-card__fold,
 .task-card__fold:focus-visible {
   opacity: 1;
   pointer-events: auto;
@@ -45,10 +46,12 @@
 }
 
 .task-anchor:hover .task-card__fold.is-folded,
+.task-anchor:focus-within .task-card__fold.is-folded,
 .task-card__fold.is-folded:focus-visible {
   opacity: 0.94;
 }
 
-.task-anchor:hover .task-card__fold:hover {
+.task-anchor:hover .task-card__fold:hover,
+.task-anchor:focus-within .task-card__fold:hover {
   transform: translateY(-2px) scale(1.06);
 }

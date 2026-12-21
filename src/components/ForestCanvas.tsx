@@ -11,6 +11,8 @@ import {
 } from 'react'
 import type { ForestState, NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
 import { stripMarkdown } from '../../shared/title'
+import type { CardSizeRange } from '../lib/card-size'
+import { useCardKeyboardNavigation } from '../hooks/useCardKeyboardNavigation'
 import { useElementSize } from '../hooks/useElementSize'
 import { useLiveClock } from '../hooks/useLiveClock'
 import { useViewportSize } from '../hooks/useViewportSize'
@@ -27,15 +29,18 @@ import {
   layoutBloomNodes,
   sessionPillY,
   treeCameraY,
+  worldSizeForBounds,
 } from '../lib/layout'
 import {
   filterNodes,
   isNodeFilterActive,
+  isNodeTimeFilterActive,
   serializeNodeFilter,
   type NodeFilterState,
 } from '../lib/node-filter'
 import { clamp, prefersReducedMotion, rootLinkPath } from '../lib/motion'
 import {
+  panBoundsToCenterTargets,
   panToFilteredContent,
   panToLocateTarget,
   type LocateRequest,
@@ -72,6 +77,8 @@ interface Layer {
   sessionId: string
   exiting: boolean
   exitAt: number
+  /** Direct focus navigation opens this layer already settled instead of blooming from blank. */
+  skipEntrance: boolean
 }
 
 interface PanMotion {
@@ -105,6 +112,33 @@ function pushSample(state: DragState, x: number, y: number, t: number): void {
   }
 }
 
+/**
+ * Regroup nodes by tree while reusing the previous arrays whenever a tree's
+ * node objects and order are unchanged. A change in one tree then leaves the
+ * selected tree's array identical, letting memoized BloomLayer skip it.
+ */
+function groupNodesBySession(
+  nodes: readonly TaskNode[],
+  previous: Map<string, TaskNode[]> | null,
+): Map<string, TaskNode[]> {
+  const groups = new Map<string, TaskNode[]>()
+  for (const node of nodes) {
+    const list = groups.get(node.sessionId)
+    if (list) list.push(node)
+    else groups.set(node.sessionId, [node])
+  }
+  if (!previous || previous.size !== groups.size) return groups
+  for (const [sessionId, list] of groups) {
+    const old = previous.get(sessionId)
+    if (!old || old.length !== list.length) return groups
+    for (let index = 0; index < list.length; index += 1) {
+      if (old[index] !== list[index]) return groups
+    }
+    groups.set(sessionId, old)
+  }
+  return previous
+}
+
 interface ForestCanvasProps {
   state: ForestState
   selectedSessionId: string | null
@@ -114,8 +148,12 @@ interface ForestCanvasProps {
   foldedIds: Set<string>
   onToggleFold: (nodeId: string) => void
   scale: number
+  density: number
+  cardSize: CardSizeRange
   perspective: PerspectiveId
   filter: NodeFilterState
+  filterTimeZone: string
+  filterNow: number
   onClearFilter: () => void
   archivedCount: number
   onArchiveSession: (session: SessionRecord) => void
@@ -281,8 +319,12 @@ export function ForestCanvas({
   foldedIds,
   onToggleFold,
   scale,
+  density,
+  cardSize,
   perspective,
   filter,
+  filterTimeZone,
+  filterNow,
   onClearFilter,
   archivedCount,
   onArchiveSession,
@@ -308,21 +350,21 @@ export function ForestCanvas({
   const dragRef = useRef<DragState | null>(null)
   const panMotionRef = useRef<PanMotion | null>(null)
   const panRafRef = useRef<number | null>(null)
-  const limitsRef = useRef({ panLimitX: 0, panLimitY: 0, panMaxY: PAN_MAX_POSITIVE })
+  const limitsRef = useRef({
+    panLimitX: 0,
+    panLimitY: 0,
+    panMaxX: PAN_MAX_POSITIVE,
+    panMaxY: PAN_MAX_POSITIVE,
+  })
   const suppressClickRef = useRef(false)
   const clickResetTimerRef = useRef<number | null>(null)
 
   const rootWidth = rootSize.width || 92
   const sessionX = rootWidth + SESSION_X_GAP * Math.min(scale, 1.6)
-  const worldWidth = Math.round(2600 * Math.max(1, scale))
-  const worldHeight = Math.round(2000 * Math.max(1, scale))
+  const previousGroupsRef = useRef<Map<string, TaskNode[]> | null>(null)
   const nodesBySession = useMemo(() => {
-    const groups = new Map<string, TaskNode[]>()
-    for (const node of state.nodes) {
-      const list = groups.get(node.sessionId) ?? []
-      list.push(node)
-      groups.set(node.sessionId, list)
-    }
+    const groups = groupNodesBySession(state.nodes, previousGroupsRef.current)
+    previousGroupsRef.current = groups
     return groups
   }, [state.nodes])
   const countBySession = useMemo(() => {
@@ -344,9 +386,27 @@ export function ForestCanvas({
     [nodesBySession, selectedSessionId],
   )
   const filterActive = isNodeFilterActive(filter)
+  const filterTimeActive = isNodeTimeFilterActive(filter)
+  // When no time rule is active the clock/time zone are irrelevant to matching.
+  // Passing a fresh Date.now() into the memo used to rebuild Flow on every App
+  // render (modal open, theme toggle, unrelated SSE update) for big trees.
+  const effectiveFilterNow = filterTimeActive ? filterNow : 0
+  const effectiveFilterTimeZone = filterTimeActive ? filterTimeZone : ''
   const flowNodes = useMemo(
-    () => filterNodes(selectedNodes, filter),
-    [filter, selectedNodes],
+    () =>
+      filterActive
+        ? filterNodes(selectedNodes, filter, {
+            now: effectiveFilterNow,
+            timeZone: effectiveFilterTimeZone,
+          })
+        : selectedNodes,
+    [
+      effectiveFilterNow,
+      effectiveFilterTimeZone,
+      filter,
+      filterActive,
+      selectedNodes,
+    ],
   )
   const selectedSession = useMemo(
     () => (selectedSessionId ? state.sessions.find((session) => session.id === selectedSessionId) : undefined),
@@ -390,18 +450,46 @@ export function ForestCanvas({
         : null,
     [activePerspective.groups, scale, usingBoard, viewport.width],
   )
+  const flowLayout = useMemo(
+    () => layoutBloomNodes(flowNodes, density, cardSize),
+    [flowNodes, density, cardSize],
+  )
   // Parent-first placement can open additional rows as a tree grows, so the
   // camera pan range follows the actual flow layout instead of a fixed box.
   const bloomBounds = useMemo(() => {
     if (!selectedSessionId || flowNodes.length === 0) return null
-    const { bounds } = layoutBloomNodes(flowNodes)
+    const { bounds } = flowLayout
     return {
       minX: bounds.minX * scale,
       maxX: bounds.maxX * scale,
       minY: bounds.minY * scale,
       maxY: bounds.maxY * scale,
     }
-  }, [flowNodes, scale, selectedSessionId])
+  }, [flowLayout, flowNodes.length, scale, selectedSessionId])
+  // Grow the world box with the bloom cloud (and the board layout) instead of
+  // keeping a fixed canvas that made large trees look crowded.
+  const worldSize = useMemo(() => {
+    const base = worldSizeForBounds(
+      selectedSessionId && flowNodes.length > 0 ? flowLayout.bounds : null,
+      scale,
+      selectedSessionId ? selectedSessionY : 0,
+    )
+    if (!usingBoard || !perspectiveLayout) return base
+    return {
+      width: Math.max(base.width, Math.ceil(perspectiveLayout.width + 480)),
+      height: Math.max(base.height, Math.ceil(perspectiveLayout.height + 480)),
+    }
+  }, [
+    flowLayout.bounds,
+    flowNodes.length,
+    perspectiveLayout,
+    scale,
+    selectedSessionId,
+    selectedSessionY,
+    usingBoard,
+  ])
+  const worldWidth = worldSize.width
+  const worldHeight = worldSize.height
   // Inside a single tree the forest root and the tree list are hidden so they
   // can never sit on top of the bloom. The bloom shifts left to use that space,
   // and TreeSwitcher takes over tree navigation.
@@ -413,14 +501,14 @@ export function ForestCanvas({
   const cameraY = usingBoard
     ? 0
     : treeCameraY(viewport.height, topInset, inTree ? selectedSessionY : 0)
-  const panLimitX =
+  const basePanLimitX =
     usingBoard && perspectiveLayout
       ? Math.max(300, perspectiveLayout.width - viewport.width + 200)
       : Math.max(
           1500 * Math.max(1, scale),
           (bloomBounds?.maxX ?? 0) + TREE_VIEW_CAMERA_X - viewport.width * 0.5,
         )
-  const panLimitY =
+  const basePanLimitY =
     usingBoard && perspectiveLayout
       ? Math.max(300, perspectiveLayout.height - viewport.height + 160)
       : Math.max(
@@ -431,7 +519,7 @@ export function ForestCanvas({
         )
   // Positive Y pan (dragging content down) must be able to reveal the topmost
   // card below the fixed top bar, even when a tree is scaled up.
-  const panMaxY =
+  const basePanMaxY =
     usingBoard || !inTree
       ? PAN_MAX_POSITIVE
       : topRevealPanLimit({
@@ -442,7 +530,51 @@ export function ForestCanvas({
           topInset,
           margin: TREE_TOP_MARGIN,
         })
-  limitsRef.current = { panLimitX, panLimitY, panMaxY }
+  // Every card can be focused (Activity, new node, keyboard navigation). Make
+  // sure the pan bounds allow the camera to put that card at the exact center
+  // of the viewport instead of stopping at an edge or reveal-only bound.
+  const focusTargets = useMemo(() => {
+    if (usingBoard) {
+      return perspectiveLayout
+        ? perspectiveLayout.cards.map((card) => ({ x: card.x, y: card.y }))
+        : []
+    }
+    if (!inTree) return []
+    return flowLayout.placements.map((placement) => ({
+      x: placement.x * scale,
+      y: selectedSessionY + placement.y * scale,
+    }))
+  }, [flowLayout, inTree, perspectiveLayout, scale, selectedSessionY, usingBoard])
+  const {
+    panLimitX,
+    panLimitY,
+    maxPositivePanX: panMaxX,
+    maxPositivePanY: panMaxY,
+  } = useMemo(
+    () =>
+      panBoundsToCenterTargets({
+        targets: focusTargets,
+        cameraX,
+        cameraY,
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+        panLimitX: basePanLimitX,
+        panLimitY: basePanLimitY,
+        maxPositivePanX: PAN_MAX_POSITIVE,
+        maxPositivePanY: basePanMaxY,
+      }),
+    [
+      basePanLimitX,
+      basePanLimitY,
+      basePanMaxY,
+      cameraX,
+      cameraY,
+      focusTargets,
+      viewport.height,
+      viewport.width,
+    ],
+  )
+  limitsRef.current = { panLimitX, panLimitY, panMaxX, panMaxY }
 
   const applyPan = useCallback((next: { x: number; y: number }) => {
     panRef.current = next
@@ -478,7 +610,7 @@ export function ForestCanvas({
       const dt = clamp((now - motion.last) / 1000, 0.001, 0.032)
       motion.last = now
       const limits = limitsRef.current
-      const x = advancePanAxis(motion.x, -limits.panLimitX, PAN_MAX_POSITIVE, dt, now)
+      const x = advancePanAxis(motion.x, -limits.panLimitX, limits.panMaxX, dt, now)
       const y = advancePanAxis(motion.y, -limits.panLimitY, limits.panMaxY, dt, now)
       motion.x = x
       motion.y = y
@@ -493,12 +625,95 @@ export function ForestCanvas({
     [applyPan, finishPanMotion],
   )
 
+  // Keyboard card focus: bring the focused card as close to the center of the
+  // view as the layout and pan bounds allow, matching Activity focus.
+  const revealCardInView = useCallback(
+    (nodeId: string) => {
+      if (usingBoard) return
+      const placement = flowLayout.byId.get(nodeId)
+      if (!placement) return
+      const nextPan = panToLocateTarget({
+        targetX: placement.x * scale,
+        targetY: selectedSessionY + placement.y * scale,
+        cameraX: TREE_VIEW_CAMERA_X,
+        cameraY: treeCameraY(viewport.height, topInset, selectedSessionY),
+        viewportWidth: viewport.width,
+        viewportHeight: viewport.height,
+        panLimitX,
+        panLimitY,
+        maxPositivePan: panMaxX,
+        maxPositivePanY: panMaxY,
+      })
+      if (
+        Math.abs(nextPan.x - panRef.current.x) < 0.5 &&
+        Math.abs(nextPan.y - panRef.current.y) < 0.5
+      ) {
+        return
+      }
+      if (locateTimerRef.current) {
+        window.clearTimeout(locateTimerRef.current)
+        locateTimerRef.current = null
+      }
+      dragRef.current = null
+      cancelPanMotion()
+      setCameraAnimating(true)
+      applyPan(nextPan)
+      locateTimerRef.current = window.setTimeout(() => {
+        setCameraAnimating(false)
+        locateTimerRef.current = null
+      }, 650)
+    },
+    [
+      applyPan,
+      cancelPanMotion,
+      flowLayout,
+      panLimitX,
+      panLimitY,
+      panMaxX,
+      panMaxY,
+      scale,
+      selectedSessionY,
+      topInset,
+      usingBoard,
+      viewport.height,
+      viewport.width,
+    ],
+  )
+
+  const getCardNavigationPoint = useCallback(
+    (id: string) => {
+      const placement = flowLayout.byId.get(id)
+      if (!placement) return null
+      return {
+        x: placement.x * scale,
+        y: selectedSessionY + placement.y * scale,
+      }
+    },
+    [flowLayout, scale, selectedSessionY],
+  )
+  useCardKeyboardNavigation({
+    enabled: inTree && !usingBoard && flowNodes.length > 0,
+    containerRef: canvasRef,
+    preferredId: flowNodes.length ? latestTask(flowNodes)?.id ?? null : null,
+    getPoint: getCardNavigationPoint,
+    onReveal: revealCardInView,
+    preventScroll: true,
+  })
+
   const initialHasNodes =
     selectedSessionId !== null &&
     (nodesBySession.get(selectedSessionId)?.length ?? 0) > 0
   const [layers, setLayers] = useState<Layer[]>(() =>
     initialHasNodes
-      ? [{ key: 0, sessionId: selectedSessionId as string, exiting: false, exitAt: 0 }]
+      ? [
+          {
+            key: 0,
+            sessionId: selectedSessionId as string,
+            exiting: false,
+            exitAt: 0,
+            skipEntrance: false,
+          },
+        ]
       : [],
   )
   const activeSessionRef = useRef<string | null>(selectedSessionId)
@@ -512,10 +727,21 @@ export function ForestCanvas({
     setCameraAnimating(false)
     applyPan({ x: 0, y: 0 })
     const now = Date.now()
+    // Locating a card from Activity/Gantt/notifications switches straight to
+    // the target card. Skip the bloom replay for that layer so the focused
+    // card is visible immediately instead of flashing blank and reloading.
+    const skipEntrance =
+      locateRequest !== null &&
+      locateRequest.sessionId === selectedSessionId &&
+      handledLocateRef.current !== locateRequest.token
     setLayers((previous) => {
-      const exited = previous.map((layer) =>
-        layer.exiting ? layer : { ...layer, exiting: true, exitAt: now },
-      )
+      // An instant locate replaces the old tree outright; letting it fade
+      // behind the fully rendered target would briefly ghost both trees.
+      const exited = skipEntrance
+        ? []
+        : previous.map((layer) =>
+            layer.exiting ? layer : { ...layer, exiting: true, exitAt: now },
+          )
       if (!selectedSessionId) return exited
       if ((nodesBySession.get(selectedSessionId)?.length ?? 0) === 0) return exited
       return [
@@ -525,12 +751,13 @@ export function ForestCanvas({
           sessionId: selectedSessionId,
           exiting: false,
           exitAt: 0,
+          skipEntrance,
         },
       ]
     })
     // A selection change owns the camera reset; node updates are handled by the live layer.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedSessionId])
+  }, [selectedSessionId, locateRequest])
 
   useEffect(() => {
     dragRef.current = null
@@ -567,6 +794,7 @@ export function ForestCanvas({
           viewportHeight: viewport.height,
           panLimitX,
           panLimitY,
+          maxPositivePanX: panMaxX,
           maxPositivePanY: panMaxY,
         })
     setCameraAnimating(true)
@@ -585,6 +813,7 @@ export function ForestCanvas({
     inTree,
     panLimitX,
     panLimitY,
+    panMaxX,
     panMaxY,
     selectedSessionY,
     topInset,
@@ -629,7 +858,7 @@ export function ForestCanvas({
       const limits = limitsRef.current
       const current = panRef.current
       applyPan({
-        x: clamp(current.x - dx, -limits.panLimitX, PAN_MAX_POSITIVE),
+        x: clamp(current.x - dx, -limits.panLimitX, limits.panMaxX),
         y: clamp(current.y - dy, -limits.panLimitY, limits.panMaxY),
       })
     }
@@ -654,7 +883,7 @@ export function ForestCanvas({
       targetX = card.x
       targetY = card.y
     } else {
-      const placement = layoutBloomNodes(flowNodes).byId.get(locateRequest.nodeId)
+      const placement = flowLayout.byId.get(locateRequest.nodeId)
       if (!placement) return
       targetX = placement.x * scale
       targetY = targetSessionY + placement.y * scale
@@ -670,7 +899,8 @@ export function ForestCanvas({
       viewportHeight: viewport.height,
       panLimitX,
       panLimitY,
-      maxPositivePanY: usingBoard ? PAN_MAX_POSITIVE : panMaxY,
+      maxPositivePan: panMaxX,
+      maxPositivePanY: panMaxY,
     })
     if (locateTimerRef.current) window.clearTimeout(locateTimerRef.current)
     dragRef.current = null
@@ -724,14 +954,14 @@ export function ForestCanvas({
     }
   }, [
     cancelPanMotion,
-    flowNodes,
+    flowLayout,
     locateRequest,
     panLimitX,
     panLimitY,
+    panMaxX,
     panMaxY,
     perspectiveLayout,
     scale,
-    selectedNodes,
     selectedSessionId,
     state.sessions,
     topInset,
@@ -861,7 +1091,7 @@ export function ForestCanvas({
     const rawY = current.panY + (event.clientY - current.anchorY)
     const limits = limitsRef.current
     applyPan({
-      x: bandPanAxis(rawX, -limits.panLimitX, PAN_MAX_POSITIVE),
+      x: bandPanAxis(rawX, -limits.panLimitX, limits.panMaxX),
       y: bandPanAxis(rawY, -limits.panLimitY, limits.panMaxY),
     })
   }
@@ -893,7 +1123,7 @@ export function ForestCanvas({
     const now = performance.now()
     const limits = limitsRef.current
     const minX = -limits.panLimitX
-    const maxX = PAN_MAX_POSITIVE
+    const maxX = limits.panMaxX
     const minY = -limits.panLimitY
     const maxY = limits.panMaxY
     const rawX = current.panX + (event.clientX - current.anchorX)
@@ -960,6 +1190,8 @@ export function ForestCanvas({
             ref={worldPanRef}
             className={`world-pan ${cameraAnimating ? 'is-locating' : ''}`}
             style={{
+              width: worldWidth,
+              height: worldHeight,
               transform: `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0)`,
             }}
           >
@@ -1059,8 +1291,13 @@ export function ForestCanvas({
                         estimateSessionPillWidth(session.title, nodes.length, scale)
                       }
                       scale={scale}
+                      density={density}
+                      cardSize={cardSize}
                       exiting={layer.exiting}
+                      skipEntrance={layer.skipEntrance}
                       filter={filter}
+                      filterTimeZone={effectiveFilterTimeZone}
+                      filterNow={effectiveFilterNow}
                       onOpen={onOpenTask}
                       onCreateChild={onCreateChild}
                       foldedIds={filterActive ? EMPTY_FOLDED_IDS : foldedIds}

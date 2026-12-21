@@ -1,0 +1,75 @@
+/* Keyboard card navigation: make the focused card unmistakable while moving
+ * with the arrow keys. The ring rides the card button, so it lifts and scales
+ * together with the card without touching the plate's size container. */
+.task-card:focus-visible {
+  outline: none;
+  z-index: 5;
+}
+
+/* Draw card chrome on pseudo-elements instead of repainting the plate's size
+   container. Only opacity/transform animate, so moving focus with the arrow
+   keys never blanks a card's text while the browser restores its layer. */
+.task-card::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  border-radius: var(--node-radius);
+  box-shadow: 0 10px 24px -14px #0000008c;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.42s var(--archive-ease);
+}
+
+.task-card.is-hot::after,
+.task-card:focus-visible::after {
+  opacity: 1;
+}
+
+.task-card::before {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  z-index: 3;
+  border: 1.5px solid var(--highlight);
+  border-radius: calc(var(--node-radius) + 4px);
+  opacity: 0;
+  transform: scale(0.985);
+  pointer-events: none;
+  transition:
+    opacity 0.16s cubic-bezier(0.24, 0.74, 0.24, 1),
+    transform 0.16s cubic-bezier(0.24, 0.74, 0.24, 1);
+}
+
+.task-card:focus-visible::before {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.task-card:focus-visible .task-summary,
+.mobile-task:focus-visible .task-summary {
+  /* Text stays selectable under keyboard focus. */
+  cursor: inherit;
+}
+
+.mobile-task {
+  outline: 0 solid transparent;
+  outline-offset: 3px;
+  transition:
+    outline-color 0.16s cubic-bezier(0.24, 0.74, 0.24, 1),
+    outline-width 0.16s cubic-bezier(0.24, 0.74, 0.24, 1);
+}
+
+.mobile-task:focus-visible {
+  outline: 1.5px solid var(--highlight);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .task-card,
+  .task-card::before,
+  .task-card::after,
+  .mobile-task {
+    transition: none;
+  }
+}

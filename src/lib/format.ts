@@ -107,7 +107,23 @@ function summarizeResult(result: string): string {
   return match ? clean.slice(0, match.index + 1).trim() : clean.slice(0, 220).trim()
 }
 
+const taskPreviewCache = new WeakMap<TaskNode, TaskPreview>()
+
+/**
+ * Result summaries and card titles are derived from the same immutable node
+ * snapshot in cards, tree pills, completion inbox and activity. Caching per
+ * node object avoids repeatedly stripping large Markdown results on every
+ * render/SSE update; reconciled unchanged nodes hit the cache.
+ */
 export function taskPreview(node: TaskNode): TaskPreview {
+  const cached = taskPreviewCache.get(node)
+  if (cached) return cached
+  const preview = computeTaskPreview(node)
+  taskPreviewCache.set(node, preview)
+  return preview
+}
+
+function computeTaskPreview(node: TaskNode): TaskPreview {
   const kind = node.kind ?? 'task'
   if (kind === 'artifact') {
     return {
@@ -182,7 +198,17 @@ export function taskPreview(node: TaskNode): TaskPreview {
  * scan at a glance. Derive the title from the prompt so legacy nodes whose
  * stored title was clipped immediately show the complete wording too.
  */
+const cardTitleCache = new WeakMap<TaskNode, string>()
+
 export function cardTitle(node: TaskNode): string {
+  const cached = cardTitleCache.get(node)
+  if (cached !== undefined) return cached
+  const title = computeCardTitle(node)
+  cardTitleCache.set(node, title)
+  return title
+}
+
+function computeCardTitle(node: TaskNode): string {
   const kind = node.kind ?? 'task'
   if (kind === 'artifact') return stripMarkdown(node.artifact?.title || node.title)
   const promptTitle = node.prompt.trim() ? deriveTaskTitle(node.prompt) : ''

@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { panToFilteredContent, panToLocateTarget } from '../src/lib/locate'
+import { layoutBloomNodes, treeCameraY } from '../src/lib/layout'
+import {
+  panBoundsToCenterTargets,
+  panToFilteredContent,
+  panToLocateTarget,
+} from '../src/lib/locate'
+import { topRevealPanLimit } from '../src/lib/pan'
 
 const base = {
   targetX: 0,
@@ -69,6 +75,155 @@ describe('focus node top bound', () => {
   })
 })
 
+
+describe('focus pan bounds', () => {
+  it('expands bounds so focus can center cards at the edges of a wide view', () => {
+    const viewportWidth = 1920
+    const viewportHeight = 1080
+    const cameraX = -304
+    const cameraY = 500
+    const targets = [
+      { x: 528, y: -470 },
+      { x: 1580, y: 220 },
+    ]
+    const bounds = panBoundsToCenterTargets({
+      targets,
+      cameraX,
+      cameraY,
+      viewportWidth,
+      viewportHeight,
+      panLimitX: 1500,
+      panLimitY: 950,
+      maxPositivePanX: 600,
+      maxPositivePanY: 600,
+    })
+    expect(bounds.maxPositivePanX).toBeGreaterThan(600)
+    for (const target of targets) {
+      const pan = panToLocateTarget({
+        targetX: target.x,
+        targetY: target.y,
+        cameraX,
+        cameraY,
+        viewportWidth,
+        viewportHeight,
+        panLimitX: bounds.panLimitX,
+        panLimitY: bounds.panLimitY,
+        maxPositivePan: bounds.maxPositivePanX,
+        maxPositivePanY: bounds.maxPositivePanY,
+      })
+      expect(pan.x + cameraX + target.x).toBeCloseTo(viewportWidth / 2, 5)
+      expect(pan.y + cameraY + target.y).toBeCloseTo(viewportHeight / 2, 5)
+    }
+  })
+
+  it('expands negative bounds for far-right and far-bottom cards', () => {
+    const viewportWidth = 1440
+    const viewportHeight = 900
+    const targets = [
+      { x: 1900, y: 1100 },
+      { x: 350, y: 300 },
+    ]
+    const bounds = panBoundsToCenterTargets({
+      targets,
+      cameraX: 0,
+      cameraY: 0,
+      viewportWidth,
+      viewportHeight,
+      panLimitX: 760,
+      panLimitY: 400,
+      maxPositivePanX: 600,
+      maxPositivePanY: 600,
+    })
+    expect(bounds.panLimitX).toBe(1180)
+    expect(bounds.panLimitY).toBe(650)
+    for (const target of targets) {
+      const pan = panToLocateTarget({
+        targetX: target.x,
+        targetY: target.y,
+        cameraX: 0,
+        cameraY: 0,
+        viewportWidth,
+        viewportHeight,
+        panLimitX: bounds.panLimitX,
+        panLimitY: bounds.panLimitY,
+        maxPositivePan: bounds.maxPositivePanX,
+        maxPositivePanY: bounds.maxPositivePanY,
+      })
+      expect(pan.x + target.x).toBeCloseTo(viewportWidth / 2, 5)
+      expect(pan.y + target.y).toBeCloseTo(viewportHeight / 2, 5)
+    }
+  })
+
+  it('keeps existing bounds when they already allow centering', () => {
+    expect(
+      panBoundsToCenterTargets({
+        targets: [{ x: 500, y: 400 }],
+        cameraX: 0,
+        cameraY: 0,
+        viewportWidth: 1000,
+        viewportHeight: 800,
+        panLimitX: 5000,
+        panLimitY: 5000,
+        maxPositivePanX: 5000,
+        maxPositivePanY: 5000,
+      }),
+    ).toEqual({
+      panLimitX: 5000,
+      panLimitY: 5000,
+      maxPositivePanX: 5000,
+      maxPositivePanY: 5000,
+    })
+  })
+
+  it('centers every flow card even at large text scale and a top reveal-only bound', () => {
+    const nodes = Array.from({ length: 20 }, (_, index) => ({
+      id: `node-${index}`,
+      parentId: null,
+    }))
+    const layout = layoutBloomNodes(nodes)
+    const scale = 2
+    const viewportWidth = 1440
+    const viewportHeight = 900
+    const topInset = 70
+    const cameraX = -304
+    const cameraY = treeCameraY(viewportHeight, topInset, 0)
+    const targets = layout.placements.map((placement) => ({
+      x: placement.x * scale,
+      y: placement.y * scale,
+    }))
+    const bounds = panBoundsToCenterTargets({
+      targets,
+      cameraX,
+      cameraY,
+      viewportWidth,
+      viewportHeight,
+      panLimitX: 3000,
+      panLimitY: 1900,
+      maxPositivePanX: 600,
+      maxPositivePanY: topRevealPanLimit({
+        cameraY,
+        minY: layout.bounds.minY * scale,
+        topInset,
+      }),
+    })
+    for (const target of targets) {
+      const pan = panToLocateTarget({
+        targetX: target.x,
+        targetY: target.y,
+        cameraX,
+        cameraY,
+        viewportWidth,
+        viewportHeight,
+        panLimitX: bounds.panLimitX,
+        panLimitY: bounds.panLimitY,
+        maxPositivePan: bounds.maxPositivePanX,
+        maxPositivePanY: bounds.maxPositivePanY,
+      })
+      expect(pan.x + cameraX + target.x).toBeCloseTo(viewportWidth / 2, 5)
+      expect(pan.y + cameraY + target.y).toBeCloseTo(viewportHeight / 2, 5)
+    }
+  })
+})
 
 describe('pan back to filtered content', () => {
   it('centers the filtered cloud even when the camera was parked far away', () => {

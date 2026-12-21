@@ -22,13 +22,45 @@ export interface SpringConfig {
 }
 
 export const SPRING_BLOOM: SpringConfig = { stiffness: 64, damping: 15, mass: 1 }
+/**
+ * Snappier entrance for nodes added to a tree that is already on screen.
+ * The initial tree keeps the slow bloom cadence; a newly added node should
+ * become readable almost immediately instead of waiting behind the stagger.
+ */
+export const SPRING_BLOOM_FAST: SpringConfig = { stiffness: 260, damping: 26, mass: 1 }
 export const SPRING_GROW: SpringConfig = { stiffness: 170, damping: 21, mass: 1 }
 export const SPRING_GROW_DOWN: SpringConfig = { stiffness: 300, damping: 26, mass: 1 }
 export const SPRING_PUSH: SpringConfig = { stiffness: 230, damping: 22, mass: 1 }
 export const SPRING_RETURN: SpringConfig = { stiffness: 110, damping: 17, mass: 1 }
 
-export const bloomDelay = (rank: number): number =>
-  0.26 + 0.024 * Math.min(Math.max(rank, 0), 40)
+export const bloomDelay = (rank: number, quick = false): number =>
+  quick
+    ? 0.04 + 0.012 * Math.min(Math.max(rank, 0), 4)
+    : 0.26 + 0.024 * Math.min(Math.max(rank, 0), 40)
+
+export interface CardEntrance {
+  from: number
+  delay: number
+  immediate: boolean
+}
+
+/**
+ * Cards added after the initial bloom, and cards opened by a direct locate,
+ * must be readable in their very first painted frame. Animating them in from
+ * opacity 0 / a tiny scale while the camera glides to them leaves the canvas
+ * blank until the main thread gets around to the entrance frames.
+ */
+export function cardEntrance(
+  rank: number,
+  { quickEnter = false, skipEntrance = false } = {},
+): CardEntrance {
+  const settled = quickEnter || skipEntrance
+  return {
+    from: settled ? 1 : 0,
+    delay: settled ? 0 : bloomDelay(rank),
+    immediate: settled,
+  }
+}
 
 export const growForWidth = (width: number): number => Math.max(1.12, 196 / width)
 

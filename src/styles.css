@@ -56,6 +56,8 @@
   --unread: #2f5fc4;
   --unread-rgb: 47 95 196;
   --unread-ink: #21468f;
+  --highlight: #e8b400;
+  --highlight-rgb: 232 180 0;
   --thought-rgb: 74 111 165;
   --thought-ink: #3f5f87;
   --thought-ink-2: #4c6f9a;
@@ -391,6 +393,13 @@ code {
 .top-index.is-active {
   border-color: rgb(var(--ink-rgb) / 0.42);
   color: var(--ink);
+}
+
+/* Runtime and Activity popovers sit below the bar; keep the bar and its
+   controls interactive above their backdrop. */
+.is-runtime-open .topbar,
+.is-activity-open .topbar {
+  z-index: 86;
 }
 
 .is-modal-open .topbar {
@@ -733,6 +742,15 @@ code {
   cursor: zoom-in;
   pointer-events: auto;
   -webkit-tap-highlight-color: transparent;
+  transition: transform 0.42s var(--archive-ease);
+}
+
+/* Lift the whole card anchor group on hover/focus. The plate stays untouched:
+   it is a size container with clipped children, and animating paint properties
+   such as box-shadow/outline on it can drop the card text for a frame while
+   focus moves quickly between cards. */
+.task-card.is-hot {
+  transform: translateY(-2px);
 }
 
 .task-card__plate {
@@ -745,23 +763,10 @@ code {
   border-radius: var(--node-radius);
   background: rgb(var(--node-ink) / 0.07);
   pointer-events: none;
-  transition:
-    transform 0.42s var(--archive-ease),
-    box-shadow 0.42s var(--archive-ease);
-}
-
-.task-card.is-hot .task-card__plate {
-  transform: translateY(-2px);
-  box-shadow: 0 10px 24px -14px #0000008c;
 }
 
 .task-card:focus-visible {
   outline: none;
-}
-
-.task-card:focus-visible .task-card__plate {
-  outline: 1px solid rgb(var(--node-ink) / 0.8);
-  outline-offset: 4px;
 }
 
 .task-card .task-art__topline,
@@ -1645,10 +1650,14 @@ code {
 
 .runtime-card {
   position: absolute;
-  top: 62px;
+  top: calc(70px * min(var(--ui-scale, 1), 1.5) + 6px);
   left: 28px;
   z-index: 1;
   width: min(360px, calc(100vw - 32px));
+  max-height: min(calc(100vh - 84px), 70vh);
+  max-height: min(calc(100dvh - 84px), 70dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 16px 14px;
   border: 1px solid rgb(var(--ink-rgb) / 0.14);
   border-radius: 15px;
@@ -1738,6 +1747,65 @@ code {
   line-height: calc((16px) * var(--ui-font-scale, 1));
 }
 
+.runtime-timezone {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 7px;
+  padding: 2px 0 12px;
+}
+
+.runtime-timezone__hint {
+  margin: 3px 0 0;
+  color: rgb(var(--ink-rgb) / 0.46);
+  font-size: calc((10.5px) * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
+.runtime-timezone__select {
+  width: 100%;
+  min-width: 0;
+  padding: calc(5px * min(var(--ui-scale, 1), 1.35))
+    calc(8px * min(var(--ui-scale, 1), 1.35));
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
+  border-radius: calc(8px * min(var(--ui-scale, 1), 1.35));
+  background: var(--surface);
+  color: var(--ink);
+  font-size: calc((11px) * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  transition:
+    border-color 0.16s ease,
+    background 0.16s ease;
+}
+
+.runtime-timezone__select:hover {
+  border-color: rgb(var(--ink-rgb) / 0.34);
+  background: var(--surface-3);
+}
+
+.runtime-timezone__select:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 2px;
+}
+
+.runtime-theme {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 0;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.09);
+}
+
+.runtime-theme__hint {
+  margin: 3px 0 0;
+  color: rgb(var(--ink-rgb) / 0.46);
+  font-size: calc((10.5px) * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
 .runtime-text-size {
   display: flex;
   align-items: center;
@@ -1753,6 +1821,124 @@ code {
   line-height: 1.4;
 }
 
+.runtime-density {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  margin-top: 2px;
+  padding: 12px 0;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.09);
+}
+
+.runtime-density__hint {
+  margin: 3px 0 0;
+  color: rgb(var(--ink-rgb) / 0.46);
+  font-size: calc((10.5px) * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
+.density-control {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  width: 100%;
+  color: rgb(var(--ink-rgb) / 0.5);
+}
+
+.density-control__button {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: calc(22px * min(var(--ui-scale, 1), 1.4));
+  height: calc(22px * min(var(--ui-scale, 1), 1.4));
+  border-radius: 50%;
+  color: rgb(var(--ink-rgb) / 0.55);
+  font-size: calc((15px) * var(--ui-font-scale, 1));
+  line-height: 1;
+  transition:
+    color 0.2s ease,
+    background 0.2s ease;
+}
+
+.density-control__button:hover:not(:disabled) {
+  background: rgb(var(--ink-rgb) / 0.05);
+  color: var(--ink);
+}
+
+.density-control__button:disabled {
+  opacity: 0.22;
+}
+
+.density-control__button:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 2px;
+}
+
+.density-control__value {
+  min-width: 40px;
+  color: rgb(var(--ink-rgb) / 0.55);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-align: center;
+}
+
+.density-control__slider {
+  flex: 1 1 120px;
+  width: auto;
+  min-width: 96px;
+  height: 18px;
+  margin-left: 6px;
+  accent-color: var(--primary);
+  cursor: pointer;
+}
+
+.density-control__slider:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 2px;
+}
+
+.card-size-control {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.card-size-control__group {
+  margin-top: 3px;
+  color: rgb(var(--ink-rgb) / 0.42);
+  font-size: calc((8.5px) * var(--ui-font-scale, 1));
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.card-size-control__group:first-child {
+  margin-top: 0;
+}
+
+.card-size-control__label {
+  flex: none;
+  min-width: calc(24px * min(var(--ui-scale, 1), 1.5));
+  color: rgb(var(--ink-rgb) / 0.5);
+  font-size: calc((9.5px) * var(--ui-font-scale, 1));
+  line-height: 1;
+  font-weight: 500;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.card-size-control .density-control__value {
+  min-width: calc(46px * min(var(--ui-scale, 1), 1.5));
+}
+
+.card-size-control .density-control__slider {
+  min-width: 88px;
+}
+
 .runtime-card__note {
   margin: 9px 0 0;
   color: rgb(var(--ink-rgb) / 0.48);
@@ -1762,50 +1948,6 @@ code {
 
 .runtime-card__note.is-error {
   color: var(--warn);
-}
-
-.runtime-gantt {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  margin-top: 13px;
-  padding: 9px 11px;
-  border: 1px solid rgb(var(--ink-rgb) / 0.12);
-  border-radius: 10px;
-  background: rgb(var(--ink-rgb) / 0.03);
-  color: rgb(var(--ink-rgb) / 0.72);
-  font-size: calc((11px) * var(--ui-font-scale, 1));
-  line-height: calc((16px) * var(--ui-font-scale, 1));
-  text-align: left;
-  cursor: pointer;
-  transition:
-    background 0.2s ease,
-    color 0.2s ease,
-    border-color 0.2s ease;
-}
-
-.runtime-gantt:hover {
-  border-color: rgb(var(--ink-rgb) / 0.22);
-  background: rgb(var(--ink-rgb) / 0.055);
-  color: var(--ink);
-}
-
-.runtime-gantt:focus-visible {
-  outline: 2px solid rgb(var(--ink-rgb) / 0.35);
-  outline-offset: 1px;
-}
-
-.runtime-gantt__label {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: 500;
-}
-
-.runtime-gantt > span:last-child {
-  color: rgb(var(--ink-rgb) / 0.35);
 }
 
 .runtime-card__manage {
@@ -1850,7 +1992,7 @@ code {
 
 .activity-card {
   position: absolute;
-  top: 62px;
+  top: var(--activity-top, 82px);
   left: 28px;
   z-index: 1;
   display: flex;
@@ -1861,9 +2003,8 @@ code {
   overflow-y: auto;
   border: 1px solid rgb(var(--ink-rgb) / 0.14);
   border-radius: 15px;
-  background: rgb(var(--surface-rgb) / 0.96);
+  background: var(--surface);
   box-shadow: 0 24px 60px -36px rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(18px);
   animation: card-pop 0.28s var(--archive-ease) both;
   transform-origin: 40px 0;
   scrollbar-width: thin;
@@ -3459,10 +3600,6 @@ code {
     display: none;
   }
 
-  .text-size--topbar {
-    display: none;
-  }
-
   .topbar__left {
     gap: 18px;
     padding-top: 4px;
@@ -3532,9 +3669,11 @@ code {
   }
 
   .runtime-card {
-    top: 56px;
+    top: calc(56px * min(var(--ui-scale, 1), 1.35) + 10px);
     left: 16px;
     width: calc(100vw - 32px);
+    max-height: min(calc(100vh - 72px), 70vh);
+    max-height: min(calc(100dvh - 72px), 70dvh);
   }
 
   .notice-stack {
@@ -4039,9 +4178,8 @@ code {
 }
 
 /* Keep the centered perspective control clear of the action groups when the
-   interface is scaled up. Text size stays reachable from the Runtime popover.
-   Activity stays visible so in-flight work is always reachable. */
-.is-text-large .topbar .text-size--topbar,
+   interface is scaled up. Activity stays visible so in-flight work is always
+   reachable; text size and theme stay available in the top bar. */
 .is-text-large .topbar .link-button--archive {
   display: none;
 }
@@ -4447,12 +4585,12 @@ code {
 }
 
 @media (max-width: 680px) {
-  .topbar__left .link-button--runtime {
-    max-width: calc(76px * min(var(--ui-scale, 1), 1.5));
+  .topbar__left {
+    gap: calc(10px * min(var(--ui-scale, 1), 1.35));
   }
 
-  .is-text-large .topbar__left .link-button:not(.link-button--runtime) {
-    display: none;
+  .topbar__left .link-button--runtime {
+    max-width: calc(76px * min(var(--ui-scale, 1), 1.5));
   }
 }
 

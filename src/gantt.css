@@ -121,6 +121,57 @@
   border-bottom: 1px solid rgb(var(--ink-rgb) / 0.09);
 }
 
+.gantt-toolbar__controls {
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.gantt-filter-toggle {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  padding: calc(6px * min(var(--ui-scale, 1), 1.4))
+    calc(10px * min(var(--ui-scale, 1), 1.4));
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
+  border-radius: 10px;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.52);
+  font-size: calc(10px * var(--ui-font-scale, 1));
+  line-height: 1.2;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease,
+    color 0.18s ease;
+}
+
+.gantt-filter-toggle:hover {
+  border-color: rgb(var(--ink-rgb) / 0.22);
+  color: rgb(var(--ink-rgb) / 0.78);
+}
+
+.gantt-filter-toggle[aria-pressed='true'] {
+  border-color: rgb(var(--ink-rgb) / 0.2);
+  background: rgb(var(--ink-rgb) / 0.07);
+  color: rgb(var(--ink-rgb) / 0.86);
+}
+
+.gantt-filter-toggle:focus-visible {
+  outline: 2px solid rgb(var(--ink-rgb) / 0.35);
+  outline-offset: 1px;
+}
+
+.gantt-filter-toggle__count {
+  font-variant-numeric: tabular-nums;
+  opacity: 0.62;
+}
+
 .gantt-scope {
   display: inline-flex;
   flex: none;
@@ -209,19 +260,11 @@
 }
 
 .gantt-grid {
-  --gantt-label-w: calc(242px * min(var(--ui-scale, 1), 1.35));
+  --gantt-timeline-min-w: calc(560px * min(var(--ui-scale, 1), 1.25));
   display: grid;
-  grid-template-columns:
-    var(--gantt-label-w)
-    minmax(calc(560px * min(var(--ui-scale, 1), 1.25)), 1fr);
+  grid-template-columns: minmax(var(--gantt-timeline-min-w), 1fr);
   align-content: start;
-  min-width: calc(
-    var(--gantt-label-w) + calc(560px * min(var(--ui-scale, 1), 1.25))
-  );
-}
-
-.gantt-cell {
-  min-width: 0;
+  min-width: var(--gantt-timeline-min-w);
 }
 
 .gantt-head {
@@ -231,20 +274,6 @@
   height: calc(42px * min(var(--ui-scale, 1), 1.35));
   border-bottom: 1px solid rgb(var(--ink-rgb) / 0.1);
   background: var(--surface);
-}
-
-.gantt-head--label {
-  left: 0;
-  z-index: 6;
-  display: flex;
-  align-items: center;
-  padding: 0 calc(14px * min(var(--ui-scale, 1), 1.4));
-  border-right: 1px solid rgb(var(--ink-rgb) / 0.08);
-  color: rgb(var(--ink-rgb) / 0.44);
-  font-size: calc(9px * var(--ui-font-scale, 1));
-  font-weight: 600;
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
 }
 
 .gantt-head--axis {
@@ -295,20 +324,21 @@
 }
 
 .gantt-group {
+  display: flex;
+  align-items: center;
   height: calc(30px * min(var(--ui-scale, 1), 1.35));
   border-bottom: 1px solid rgb(var(--ink-rgb) / 0.06);
   background-color: var(--surface-2);
 }
 
-.gantt-group--label {
+.gantt-group__inner {
   position: sticky;
   left: 0;
-  z-index: 3;
   display: flex;
   align-items: center;
   gap: 7px;
+  max-width: 100%;
   padding: 0 calc(14px * min(var(--ui-scale, 1), 1.4));
-  border-right: 1px solid rgb(var(--ink-rgb) / 0.08);
   color: rgb(var(--ink-rgb) / 0.64);
   font-size: calc(10px * var(--ui-font-scale, 1));
   line-height: 1.2;
@@ -333,14 +363,26 @@
 
 .gantt-group__count {
   flex: none;
-  margin-left: auto;
   color: rgb(var(--ink-rgb) / 0.38);
   font-size: calc(9px * var(--ui-font-scale, 1));
   font-variant-numeric: tabular-nums;
 }
 
-.gantt-group--track,
+/* Each task row is a full-width timeline lane. The task name + duration sit
+   above the duration bar, anchored to the bar's start; near the right edge the
+   label clamps left so the duration stays visible. */
 .gantt-track {
+  --gantt-row-scale: min(var(--ui-scale, 1), 1.3);
+  --gantt-label-min-w: calc(190px * var(--ui-font-scale, 1));
+  --gantt-label-left: clamp(
+    0px,
+    var(--gantt-bar-left, 0%),
+    calc(100% - var(--gantt-label-min-w))
+  );
+  --gantt-bar-y: calc(38px * var(--gantt-row-scale));
+  position: relative;
+  min-height: calc(58px * var(--gantt-row-scale));
+  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.055);
   background-color: var(--surface);
   background-image: linear-gradient(
     to right,
@@ -348,23 +390,28 @@
     transparent 1px
   );
   background-size: calc(100% / var(--gantt-intervals)) 100%;
+  transition: background-color 0.16s ease;
+}
+
+.gantt-track:hover {
+  background-color: var(--surface-2);
 }
 
 .gantt-label {
-  position: sticky;
-  left: 0;
+  position: absolute;
+  top: calc(8px * var(--gantt-row-scale));
+  left: var(--gantt-label-left);
   z-index: 2;
   display: flex;
   align-items: center;
-  gap: 8px;
-  width: 100%;
-  min-height: calc(50px * min(var(--ui-scale, 1), 1.3));
-  padding: calc(7px * min(var(--ui-scale, 1), 1.3))
-    calc(14px * min(var(--ui-scale, 1), 1.4));
+  gap: calc(5px * var(--ui-font-scale, 1));
+  width: max-content;
+  max-width: calc(
+    100% - var(--gantt-label-left) - calc(8px * var(--gantt-row-scale))
+  );
+  padding: calc(1px * var(--gantt-row-scale)) calc(4px * var(--gantt-row-scale));
   border: 0;
-  border-right: 1px solid rgb(var(--ink-rgb) / 0.08);
-  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.055);
-  border-radius: 0;
+  border-radius: 5px;
   background: var(--surface);
   color: inherit;
   text-align: left;
@@ -379,21 +426,16 @@
 .gantt-label:focus-visible {
   z-index: 4;
   outline: 1px solid rgb(var(--node-ink) / 0.72);
-  outline-offset: -2px;
+  outline-offset: 1px;
 }
 
 .gantt-label .status-dot {
   flex: none;
 }
 
-.gantt-label__body {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
 .gantt-label__title {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   color: var(--ink);
   font-size: calc(11px * var(--ui-font-scale, 1));
@@ -403,30 +445,24 @@
   white-space: nowrap;
 }
 
-.gantt-label__meta {
-  overflow: hidden;
-  color: rgb(var(--ink-rgb) / 0.44);
-  font-size: calc(9px * var(--ui-font-scale, 1));
+.gantt-label__duration {
+  flex: none;
+  color: rgb(var(--ink-rgb) / 0.48);
+  font-size: calc(9.5px * var(--ui-font-scale, 1));
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.gantt-track {
-  position: relative;
-  min-height: calc(50px * min(var(--ui-scale, 1), 1.3));
-  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.055);
-  transition: background-color 0.16s ease;
-}
-
-.gantt-track:hover {
-  background-color: var(--surface-2);
+.gantt-label__duration::before {
+  content: '·';
+  margin-right: 4px;
+  opacity: 0.65;
 }
 
 .gantt-wait {
   position: absolute;
-  top: 50%;
+  top: var(--gantt-bar-y);
   z-index: 0;
   min-width: 2px;
   height: 4px;
@@ -438,10 +474,10 @@
 
 .gantt-bar {
   position: absolute;
-  top: 50%;
+  top: var(--gantt-bar-y);
   z-index: 1;
   min-width: 9px;
-  height: calc(16px * min(var(--ui-scale, 1), 1.3));
+  height: calc(16px * var(--gantt-row-scale));
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -543,6 +579,33 @@
   line-height: 1.5;
 }
 
+.gantt-empty__btn {
+  margin-top: 4px;
+  padding: calc(5px * min(var(--ui-scale, 1), 1.4))
+    calc(11px * min(var(--ui-scale, 1), 1.4));
+  border: 1px solid rgb(var(--ink-rgb) / 0.16);
+  border-radius: 8px;
+  background: var(--surface);
+  color: rgb(var(--ink-rgb) / 0.78);
+  font-size: calc(10.5px * var(--ui-font-scale, 1));
+  line-height: 1.3;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 0.18s ease,
+    border-color 0.18s ease;
+}
+
+.gantt-empty__btn:hover {
+  border-color: rgb(var(--ink-rgb) / 0.28);
+  background: var(--surface-2);
+}
+
+.gantt-empty__btn:focus-visible {
+  outline: 2px solid rgb(var(--ink-rgb) / 0.35);
+  outline-offset: 1px;
+}
+
 .gantt-foot {
   flex: none;
   padding: calc(8px * min(var(--ui-scale, 1), 1.35))
@@ -582,9 +645,7 @@
   }
 
   .gantt-grid {
-    --gantt-label-w: calc(196px * min(var(--ui-scale, 1), 1.3));
-    grid-template-columns: var(--gantt-label-w) minmax(460px, 1fr);
-    min-width: calc(var(--gantt-label-w) + 460px);
+    --gantt-timeline-min-w: 460px;
   }
 }
 
@@ -604,18 +665,11 @@
   }
 
   .gantt-grid {
-    --gantt-label-w: 166px;
-    grid-template-columns: var(--gantt-label-w) minmax(420px, 1fr);
-    min-width: calc(var(--gantt-label-w) + 420px);
+    --gantt-timeline-min-w: 420px;
   }
 
-  .gantt-head--label,
-  .gantt-group--label {
+  .gantt-group__inner {
     padding: 0 10px;
-  }
-
-  .gantt-label {
-    padding: 7px 10px;
   }
 
   .gantt-foot {

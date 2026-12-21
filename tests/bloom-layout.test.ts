@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BASE_WORLD_HEIGHT,
+  BASE_WORLD_WIDTH,
   layoutBloomNodes,
   slotFor,
+  worldSizeForBounds,
   type BloomPlacement,
 } from '../src/lib/layout'
 
@@ -100,6 +103,47 @@ describe('bloom-cloud flow layout', () => {
       expect(placement).toMatchObject(slotFor(index))
     })
     expect(layout.placements[25].x).toBeGreaterThan(layout.placements[0].x)
+  })
+
+  it('keeps expanding collision-free beyond the first hundred outer slots', () => {
+    const layout = layoutBloomNodes(chain(200))
+    expectNoOverlap(layout.placements)
+    // The cloud grows outward instead of piling new cards onto old slots.
+    expect(layout.placements[150].x).toBeGreaterThan(0)
+    expect(layout.bounds.maxX).toBeGreaterThan(3200)
+  })
+
+  it('scatters outer slots organically instead of snapping to a grid', () => {
+    const layout = layoutBloomNodes(chain(131))
+    expectNoOverlap(layout.placements)
+    const outer = layout.placements.slice(20)
+    const distinctX = new Set(outer.map((placement) => placement.x))
+    const distinctY = new Set(outer.map((placement) => placement.y))
+    expect(distinctX.size).toBeGreaterThan(outer.length * 0.9)
+    expect(distinctY.size).toBeGreaterThan(outer.length * 0.9)
+    // Coordinates should not sit on repeated lattice lines.
+    const modes = (values: number[]) => {
+      const counts = new Map<number, number>()
+      for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+      return Math.max(...counts.values())
+    }
+    expect(modes(outer.map((placement) => placement.x))).toBeLessThan(5)
+    expect(modes(outer.map((placement) => placement.y))).toBeLessThan(5)
+  })
+
+  it('grows the canvas with the bloom cloud and keeps the base size otherwise', () => {
+    const small = layoutBloomNodes(chain(20)).bounds
+    const large = layoutBloomNodes(chain(200)).bounds
+    expect(worldSizeForBounds(null)).toEqual({
+      width: BASE_WORLD_WIDTH,
+      height: BASE_WORLD_HEIGHT,
+    })
+    const smallCanvas = worldSizeForBounds(small)
+    const largeCanvas = worldSizeForBounds(large)
+    expect(smallCanvas.width).toBe(BASE_WORLD_WIDTH)
+    expect(largeCanvas.width).toBeGreaterThan(smallCanvas.width)
+    expect(largeCanvas.width).toBeGreaterThan(large.maxX)
+    expect(largeCanvas.height).toBeGreaterThan(large.maxY)
   })
 
   it('places roots and nodes with missing parents without crashing', () => {

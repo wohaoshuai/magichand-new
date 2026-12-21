@@ -13,12 +13,16 @@ import {
   ancestorsOf,
   layoutBloomNodes,
   rankNodesByDistance,
+  worldSizeForBounds,
   type BloomSlot,
 } from '../lib/layout'
+import type { CardSizeRange } from '../lib/card-size'
 import { latestTask } from '../lib/format'
 import { filterNodes, isNodeFilterActive, type NodeFilterState } from '../lib/node-filter'
-import { descendantCount, foldedDescendants } from '../lib/mindmap'
+import { descendantCounts, foldedDescendants } from '../lib/mindmap'
 import { growForWidth, prefersReducedMotion, type Vec2 } from '../lib/motion'
+import { useNewNodeIds } from '../hooks/useNewNodeIds'
+import { createBloomLayoutCache, type BloomLayoutCache } from '../lib/layout-cache'
 import { BloomLink, type LinkTone } from './BloomLink'
 import { NodeComposer } from './NodeComposer'
 import { TaskCard, type RelaxTarget } from './TaskCard'
@@ -30,8 +34,14 @@ interface BloomLayerProps {
   sessionY: number
   sessionPillWidth: number
   scale: number
+  density: number
+  cardSize: CardSizeRange
   exiting: boolean
+  /** Direct locate navigation opens this tree already settled instead of replaying the bloom. */
+  skipEntrance?: boolean
   filter: NodeFilterState
+  filterTimeZone: string
+  filterNow: number
   onOpen: (node: TaskNode, rect: DOMRect) => void
   onCreateChild: (parent: TaskNode, content: string, mode: NodeCreateMode) => Promise<boolean>
   foldedIds: Set<string>
@@ -60,6 +70,10 @@ interface BloomGeometry {
 type Point = { x: number; y: number }
 
 const EMPTY_IDS = new Set<string>()
+const EMPTY_COUNTS = new Map<string, number>()
+const STILL_RELAX: RelaxTarget = { dx: 0, dy: 0, grow: 1 }
+/** Keep hover avoidance local on very large trees instead of moving every card. */
+const MAX_HOVER_NEIGHBORS = 24
 const NODE_STAGGER_MS = 14
 const NODE_STAGGER_MAX_STEPS = 10
 /** Links reappear once gliding cards have essentially settled. */
@@ -98,6 +112,8 @@ const MemoTaskCard = memo(
     previous.relax.grow === next.relax.grow &&
     previous.adding === next.adding &&
     previous.current === next.current &&
+    previous.quickEnter === next.quickEnter &&
+    previous.skipEntrance === next.skipEntrance &&
     previous.fold?.folded === next.fold?.folded &&
     previous.fold?.count === next.fold?.count,
 )
@@ -114,15 +130,20 @@ function linkToneFor(
   return 'cool'
 }
 
-export function BloomLayer({
+function BloomLayerComponent({
   session,
   nodes,
   sessionX,
   sessionY,
   sessionPillWidth,
   scale,
+  density,
+  cardSize,
   exiting,
+  skipEntrance = false,
   filter,
+  filterTimeZone,
+  filterNow,
   onOpen,
   onCreateChild,
   foldedIds,
@@ -138,9 +159,15 @@ export function BloomLayer({
   const linkRevealTimerRef = useRef<number | null>(null)
   const linkRevealMountedRef = useRef(false)
   const previousLinkLayoutKeyRef = useRef<string | null>(null)
+  const layoutCacheRef = useRef<BloomLayoutCache | null>(null)
+  if (layoutCacheRef.current === null) layoutCacheRef.current = createBloomLayoutCache()
+  const newNodeIds = useNewNodeIds(nodes)
 
   const foldHiddenIds = useMemo(
-    () => (foldsEnabled ? foldedDescendants(nodes, foldedIds) : EMPTY_IDS),
+    () =>
+      foldsEnabled && foldedIds.size > 0
+        ? foldedDescendants(nodes, foldedIds)
+        : EMPTY_IDS,
     [foldedIds, foldsEnabled, nodes],
   )
 
@@ -152,10 +179,15 @@ export function BloomLayer({
    */
   const bloomGeometry = useMemo<BloomGeometry>(() => {
     const filterActive = isNodeFilterActive(filter)
-    const filteredNodes = filterActive ? filterNodes(nodes, filter) : nodes
+    const filteredNodes = filterActive
+      ? filterNodes(nodes, filter, { now: filterNow, timeZone: filterTimeZone })
+      : nodes
     const filterIds = filterActive ? new Set(filteredNodes.map((node) => node.id)) : null
-    const fullLayout = layoutBloomNodes(nodes)
-    const compactLayout = filterActive ? layoutBloomNodes(filteredNodes) : null
+    const cache = layoutCacheRef.current as BloomLayoutCache
+    const fullLayout = cache.get(nodes, density, cardSize)
+    const compactLayout = filterActive
+      ? cache.get(filteredNodes, density, cardSize)
+      : null
     const mountedNodes = filterActive
       ? nodes
       : nodes.filter((node) => !foldHiddenIds.has(node.id))
@@ -210,8 +242,12 @@ export function BloomLayer({
       fullRanks,
     }
   }, [
+    cardSize,
+    density,
     foldHiddenIds,
     filter,
+    filterNow,
+    filterTimeZone,
     nodes,
     scale,
     sessionPillWidth,
@@ -261,11 +297,10 @@ export function BloomLayer({
   }, [linkLayoutKey])
 
   const invisibleIds = useMemo(() => {
+    if (!bloomGeometry.filterIds) return foldHiddenIds
     const next = new Set(foldHiddenIds)
-    if (bloomGeometry.filterIds) {
-      for (const node of nodes) {
-        if (!bloomGeometry.filterIds.has(node.id)) next.add(node.id)
-      }
+    for (const node of nodes) {
+      if (!bloomGeometry.filterIds.has(node.id)) next.add(node.id)
     }
     return next
   }, [bloomGeometry.filterIds, foldHiddenIds, nodes])
@@ -375,6 +410,13 @@ export function BloomLayer({
       ),
     [nodes],
   )
+  const descendantCountById = useMemo(
+    () =>
+      foldsEnabled && foldableIds.size > 0
+        ? descendantCounts(nodes)
+        : EMPTY_COUNTS,
+    [foldableIds, foldsEnabled, nodes],
+  )
 
   const isFilterHidden = (node: TaskNode): boolean =>
     bloomGeometry.filterIds !== null && !bloomGeometry.filterIds.has(node.id)
@@ -388,16 +430,56 @@ export function BloomLayer({
   const addingNode = addingId ? bloomGeometry.nodeById.get(addingId) : undefined
   const addingSlot = addingId ? bloomGeometry.slots.get(addingId) : undefined
 
+  // Neighbor pushes are calculated once per hovered card and capped to the
+  // nearest handful on large trees. Previously every card in a dense cloud got
+  // a tiny transform update for one hover, invalidating paint for the whole map.
+  const hoverNeighbors = useMemo(() => {
+    if (!anyHover || !hoveredId || !hoveredSlot) return null
+    const candidates: Array<{ id: string; dx: number; dy: number; distance: number }> = []
+    for (const node of bloomGeometry.visibleNodes) {
+      if (node.id === hoveredId) continue
+      const slot = bloomGeometry.slots.get(node.id)
+      if (!slot) continue
+      const dx = slot.x - hoveredSlot.x
+      const dy = slot.y - hoveredSlot.y
+      const distance = Math.hypot(dx, dy) || 1
+      const fade = Math.max(0, 1 - distance / (620 * scale))
+      const push = 30 * scale * fade * fade
+      if (push < 0.25) continue
+      candidates.push({
+        id: node.id,
+        dx: (dx / distance) * push,
+        dy: (dy / distance) * push,
+        distance,
+      })
+    }
+    candidates.sort((left, right) => left.distance - right.distance)
+    const limit =
+      bloomGeometry.visibleNodes.length > 40
+        ? Math.min(MAX_HOVER_NEIGHBORS, candidates.length)
+        : candidates.length
+    const pushes = new Map<string, { dx: number; dy: number }>()
+    for (const candidate of candidates.slice(0, limit)) {
+      pushes.set(candidate.id, { dx: candidate.dx, dy: candidate.dy })
+    }
+    return pushes
+  }, [
+    anyHover,
+    bloomGeometry.slots,
+    bloomGeometry.visibleNodes,
+    hoveredId,
+    hoveredSlot,
+    scale,
+  ])
+
   const relaxFor = (node: TaskNode, slot: ScaledSlot): RelaxTarget => {
-    if (!anyHover || !hoveredId) return { dx: 0, dy: 0, grow: 1 }
-    if (node.id === hoveredId) return { dx: 0, dy: 0, grow: growForWidth(slot.w / scale) }
-    if (!hoveredSlot) return { dx: 0, dy: 0, grow: 1 }
-    const dx = slot.x - hoveredSlot.x
-    const dy = slot.y - hoveredSlot.y
-    const distance = Math.hypot(dx, dy) || 1
-    const fade = Math.max(0, 1 - distance / (620 * scale))
-    const push = 30 * scale * fade * fade
-    return { dx: (dx / distance) * push, dy: (dy / distance) * push, grow: 1 }
+    if (!anyHover || !hoveredId) return STILL_RELAX
+    if (node.id === hoveredId) {
+      return { dx: 0, dy: 0, grow: growForWidth(slot.w / scale) }
+    }
+    const push = hoverNeighbors?.get(node.id)
+    if (!push) return STILL_RELAX
+    return { dx: push.dx, dy: push.dy, grow: 1 }
   }
 
   const handleLeave = useCallback((id: string, related: EventTarget | null) => {
@@ -405,6 +487,33 @@ export function BloomLayer({
       related instanceof Element && related.closest('.task-card') !== null
     if (!stillInCard) setHoveredId((current) => (current === id ? null : current))
   }, [])
+
+  const handleAdd = useCallback((targetNode: TaskNode) => {
+    setAddingId((current) =>
+      current === targetNode.id ? null : targetNode.id,
+    )
+  }, [])
+
+  const nodeRefSetters = useRef(
+    new Map<string, (element: HTMLDivElement | null) => void>(),
+  )
+  const nodeRefSetterFor = (id: string) => {
+    const setters = nodeRefSetters.current
+    let setter = setters.get(id)
+    if (!setter) {
+      setter = (element) => {
+        if (element) nodeRefs.current.set(id, element)
+        else nodeRefs.current.delete(id)
+      }
+      setters.set(id, setter)
+    }
+    return setter
+  }
+
+  const linkCanvas = useMemo(
+    () => worldSizeForBounds(bloomGeometry.fullLayout.bounds, scale, sessionY),
+    [bloomGeometry.fullLayout.bounds, scale, sessionY],
+  )
 
   const layerStyle = {
     transformOrigin: `${bloomGeometry.origin.x}px ${bloomGeometry.origin.y}px`,
@@ -420,8 +529,8 @@ export function BloomLayer({
       <svg
         ref={linksSvgRef}
         className="node-links node-links--bloom"
-        width={Math.round(2600 * Math.max(1, scale))}
-        height={Math.round(2000 * Math.max(1, scale))}
+        width={linkCanvas.width}
+        height={linkCanvas.height}
         aria-hidden="true"
       >
         {bloomGeometry.mountedNodes.map((node) => {
@@ -462,8 +571,10 @@ export function BloomLayer({
               <BloomLink
                 source={source}
                 target={target}
-                rank={bloomGeometry.ranks[node.id] ?? 0}
+                rank={bloomGeometry.fullRanks[node.id] ?? 0}
                 tone={linkToneFor(node, hoveredVisible ? hoveredId : null, ancestors)}
+                quickEnter={newNodeIds.has(node.id)}
+                skipEntrance={skipEntrance}
               />
             </g>
           )
@@ -499,15 +610,20 @@ export function BloomLayer({
         // parent-to-slot bloom entrance unchanged.
         const source: Vec2 = { x: sourceAbs.x - slot.x, y: sourceAbs.y - slot.y }
         const descendants =
-          foldsEnabled && foldableIds.has(node.id) ? descendantCount(nodes, node.id) : 0
+          foldsEnabled && foldableIds.has(node.id)
+            ? descendantCountById.get(node.id) ?? 0
+            : 0
         const hovered = hoveredVisible && hoveredId === node.id
+        const relax = relaxFor(node, slot)
+        // Only cards that actually move need the push spring configuration.
+        // Passing `anyHover` to every card re-rendered all 100+ cards whenever
+        // one card was hovered, even when their displacement stayed zero.
+        const cardAnyHover =
+          anyHover && (hovered || relax.dx !== 0 || relax.dy !== 0)
         return (
           <div
             key={node.id}
-            ref={(element) => {
-              if (element) nodeRefs.current.set(node.id, element)
-              else nodeRefs.current.delete(node.id)
-            }}
+            ref={nodeRefSetterFor(node.id)}
             className={`bloom-node${hidden ? ' is-filter-hidden' : ''}${
               hovered ? ' is-hovered' : ''
             }`}
@@ -535,16 +651,16 @@ export function BloomLayer({
               target={{ x: 0, y: 0 }}
               rank={bloomGeometry.fullRanks[node.id] ?? 0}
               hovered={hovered}
-              anyHover={anyHover}
-              relax={relaxFor(node, slot)}
+              anyHover={cardAnyHover}
+              relax={relax}
               onHover={setHoveredId}
               onLeave={handleLeave}
               onOpen={onOpen}
-              onAdd={(targetNode) => {
-                setAddingId((current) => (current === targetNode.id ? null : targetNode.id))
-              }}
+              onAdd={handleAdd}
               adding={addingId === node.id}
               current={node.id === currentId}
+              quickEnter={newNodeIds.has(node.id)}
+              skipEntrance={skipEntrance}
               fold={
                 descendants > 0
                   ? {
@@ -577,3 +693,10 @@ export function BloomLayer({
     </div>
   )
 }
+
+/**
+ * Shallow prop comparison lets the whole layer skip rendering when another
+ * tree changes in the same SSE snapshot. Within the layer, MemoTaskCard keeps
+ * individual cards out of the commit unless their own data or geometry moved.
+ */
+export const BloomLayer = memo(BloomLayerComponent)

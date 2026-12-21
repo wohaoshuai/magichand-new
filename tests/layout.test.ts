@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BLOOM_MIN_CARD_HEIGHT,
+  BLOOM_MIN_CARD_WIDTH,
   BLOOM_SLOTS,
   SESSION_Y_GAP,
   ancestorsOf,
@@ -36,6 +38,18 @@ describe('bloom slots', () => {
         const overlapY = Math.abs(a.y - b.y) < (a.h + b.h) / 2
         expect(overlapX && overlapY, `${index} overlaps ${other}`).toBe(false)
       }
+    }
+  })
+
+  it('keeps every card wide enough for the working progress badge', () => {
+    for (let index = 0; index < 120; index += 1) {
+      expect(slotFor(index).w).toBeGreaterThanOrEqual(BLOOM_MIN_CARD_WIDTH)
+    }
+  })
+
+  it('keeps every card tall enough for at least one line of the todo', () => {
+    for (let index = 0; index < 120; index += 1) {
+      expect(slotFor(index).h).toBeGreaterThanOrEqual(BLOOM_MIN_CARD_HEIGHT)
     }
   })
 

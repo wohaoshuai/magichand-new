@@ -3,17 +3,28 @@ import { hasUnreadResult } from './read-state'
 
 export const NODE_FILTER_STORAGE_KEY = 'magichand:node-filter'
 export const NODE_FILTERS_BY_PROJECT_STORAGE_KEY = 'magichand:node-filters-by-project'
+export const FILTER_TIME_ZONE_STORAGE_KEY = 'magichand:filter-time-zone'
 export const ROOT_FILTER_SCOPE = 'root'
 export const LEGACY_FLOW_FILTER_STORAGE_KEY = 'magichand:flow-filter'
 export const NODE_FILTER_OFF_VALUE = 'off'
 export const NODE_FILTER_LEGACY_ACTIVE_NEW_VALUE = 'active-new'
+export const BROWSER_TIME_ZONE = 'auto'
 
 export type NodeFilterStatus = 'active' | 'new' | 'done' | 'failed' | 'stopped'
 export type NodeFilterKind = 'task' | 'note' | 'thought' | 'result'
+export type NodeTimeRange = 'all' | 'today' | '1h' | '3h' | '12h' | '24h' | '7d' | '30d'
 
 export interface NodeFilterState {
   statuses: NodeFilterStatus[]
   kinds: NodeFilterKind[]
+  timeRange: NodeTimeRange
+}
+
+export interface NodeFilterOptions {
+  /** Injectable clock for deterministic filtering and tests. */
+  now?: number
+  /** Resolved IANA time zone used for calendar-day boundaries such as Today. */
+  timeZone?: string
 }
 
 /** Saved filters keyed by project (tree session id), plus the root forest. */
@@ -39,26 +50,55 @@ export const NODE_FILTER_KIND_OPTIONS: Array<NodeFilterOption<NodeFilterKind>> =
   { id: 'result', label: 'Results' },
 ]
 
-export const EMPTY_NODE_FILTER: NodeFilterState = { statuses: [], kinds: [] }
+export const NODE_FILTER_TIME_OPTIONS: Array<NodeFilterOption<NodeTimeRange>> = [
+  { id: 'all', label: 'Any time' },
+  { id: 'today', label: 'Today' },
+  { id: '1h', label: 'Past 1h' },
+  { id: '3h', label: 'Past 3h' },
+  { id: '12h', label: 'Past 12h' },
+  { id: '24h', label: 'Past 24h' },
+  { id: '7d', label: 'Past 7d' },
+  { id: '30d', label: 'Past 30d' },
+]
+
+export const EMPTY_NODE_FILTER: NodeFilterState = {
+  statuses: [],
+  kinds: [],
+  timeRange: 'all',
+}
 
 /** Preset behind the one-click Active & new quick toggle. */
 export const ACTIVE_NEW_QUICK_FILTER: NodeFilterState = {
   statuses: ['active', 'new'],
   kinds: [],
+  timeRange: 'all',
 }
 
 export interface NodeFilterCounts {
   statuses: Record<NodeFilterStatus, number>
   kinds: Record<NodeFilterKind, number>
+  time: Record<NodeTimeRange, number>
+}
+
+export function isNodeTimeFilterActive(filter: NodeFilterState): boolean {
+  return filter.timeRange !== 'all'
 }
 
 export function isNodeFilterActive(filter: NodeFilterState): boolean {
-  return filter.statuses.length > 0 || filter.kinds.length > 0
+  return (
+    filter.statuses.length > 0 ||
+    filter.kinds.length > 0 ||
+    isNodeTimeFilterActive(filter)
+  )
 }
 
 /** Number of selected rules, shown in the trigger badge. */
 export function activeNodeFilterRuleCount(filter: NodeFilterState): number {
-  return filter.statuses.length + filter.kinds.length
+  return (
+    filter.statuses.length +
+    filter.kinds.length +
+    (isNodeTimeFilterActive(filter) ? 1 : 0)
+  )
 }
 
 /**
@@ -68,6 +108,7 @@ export function activeNodeFilterRuleCount(filter: NodeFilterState): number {
 export function isActiveNewQuickFilter(filter: NodeFilterState): boolean {
   return (
     filter.kinds.length === 0 &&
+    filter.timeRange === 'all' &&
     filter.statuses.length === ACTIVE_NEW_QUICK_FILTER.statuses.length &&
     ACTIVE_NEW_QUICK_FILTER.statuses.every((status) => filter.statuses.includes(status))
   )
@@ -100,11 +141,240 @@ export function nodeMatchesStatus(node: TaskNode, status: NodeFilterStatus): boo
   }
 }
 
+const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
+const NODE_TIME_RANGE_MS: Record<Exclude<NodeTimeRange, 'all' | 'today'>, number> = {
+  '1h': HOUR_MS,
+  '3h': 3 * HOUR_MS,
+  '12h': 12 * HOUR_MS,
+  '24h': DAY_MS,
+  '7d': 7 * DAY_MS,
+  '30d': 30 * DAY_MS,
+}
+
+const FALLBACK_TIME_ZONES = [
+  'UTC',
+  'Asia/Shanghai',
+  'Asia/Tokyo',
+  'Europe/London',
+  'Europe/Paris',
+  'America/New_York',
+  'America/Los_Angeles',
+  'Australia/Sydney',
+]
+
+interface ZonedDateTimeParts {
+  year: number
+  month: number
+  day: number
+  hour: number
+  minute: number
+  second: number
+}
+
+let browserTimeZoneCache: string | null = null
+let supportedTimeZonesCache: string[] | null = null
+const zonedFormatterCache = new Map<string, Intl.DateTimeFormat>()
+
+export function isValidTimeZone(timeZone: string): boolean {
+  if (!timeZone) return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format(0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** The browser's IANA time zone, used whenever the time zone is left on auto. */
+export function browserTimeZone(): string {
+  if (browserTimeZoneCache) return browserTimeZoneCache
+  try {
+    const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
+    if (zone && isValidTimeZone(zone)) {
+      browserTimeZoneCache = zone
+      return zone
+    }
+  } catch {
+    // Fall through to UTC in constrained environments.
+  }
+  browserTimeZoneCache = 'UTC'
+  return browserTimeZoneCache
+}
+
+export function resolveFilterTimeZone(preference: string | null | undefined): string {
+  if (!preference || preference === BROWSER_TIME_ZONE) return browserTimeZone()
+  return isValidTimeZone(preference) ? preference : browserTimeZone()
+}
+
+export function parseFilterTimeZonePreference(
+  value: string | null | undefined,
+): string {
+  if (!value || value === BROWSER_TIME_ZONE) return BROWSER_TIME_ZONE
+  return isValidTimeZone(value) ? value : BROWSER_TIME_ZONE
+}
+
+export function readStoredFilterTimeZone(
+  read: (key: string) => string | null,
+): string {
+  return parseFilterTimeZonePreference(read(FILTER_TIME_ZONE_STORAGE_KEY))
+}
+
+/** IANA zones offered by the picker, with UTC and the browser zone included. */
+export function listFilterTimeZones(): string[] {
+  if (supportedTimeZonesCache) return supportedTimeZonesCache
+  let zones: string[] = []
+  try {
+    const intl = Intl as typeof Intl & {
+      supportedValuesOf?: (key: string) => string[]
+    }
+    zones = intl.supportedValuesOf?.('timeZone') ?? []
+  } catch {
+    zones = []
+  }
+  if (zones.length === 0) zones = [...FALLBACK_TIME_ZONES]
+  const unique = new Set<string>(['UTC', ...zones, browserTimeZone()])
+  supportedTimeZonesCache = [...unique].sort((left, right) =>
+    left.localeCompare(right),
+  )
+  return supportedTimeZonesCache
+}
+
+function zonedDateTimeParts(
+  milliseconds: number,
+  timeZone: string,
+): ZonedDateTimeParts {
+  let formatter = zonedFormatterCache.get(timeZone)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+    })
+    zonedFormatterCache.set(timeZone, formatter)
+  }
+  const parts = formatter.formatToParts(new Date(milliseconds))
+  const valueOf = (type: string): number =>
+    Number(parts.find((part) => part.type === type)?.value ?? 0)
+  const hour = valueOf('hour')
+  return {
+    year: valueOf('year'),
+    month: valueOf('month'),
+    day: valueOf('day'),
+    hour: hour === 24 ? 0 : hour,
+    minute: valueOf('minute'),
+    second: valueOf('second'),
+  }
+}
+
+function zonedDateKey(parts: ZonedDateTimeParts): string {
+  return `${String(parts.year).padStart(4, '0')}-${String(parts.month).padStart(
+    2,
+    '0',
+  )}-${String(parts.day).padStart(2, '0')}`
+}
+
+function timeZoneOffsetMs(milliseconds: number, timeZone: string): number {
+  const parts = zonedDateTimeParts(milliseconds, timeZone)
+  const asUtc = Date.UTC(
+    parts.year,
+    parts.month - 1,
+    parts.day,
+    parts.hour,
+    parts.minute,
+    parts.second,
+  )
+  return asUtc - Math.floor(milliseconds / 1000) * 1000
+}
+
 /**
- * Status rules are OR-ed together, type rules are OR-ed together, and the two
- * groups combine with AND. An empty group means "no restriction".
+ * UTC millisecond timestamp of local midnight for the given time zone. Handles
+ * DST offsets by testing the offsets around the local midnight boundary and
+ * picking the earliest instant that actually falls on the target local date.
  */
-export function matchesNodeFilter(node: TaskNode, filter: NodeFilterState): boolean {
+export function startOfZonedDay(milliseconds: number, timeZone: string): number {
+  const zone = resolveFilterTimeZone(timeZone)
+  const parts = zonedDateTimeParts(milliseconds, zone)
+  const targetKey = zonedDateKey(parts)
+  const utcMidnight = Date.UTC(parts.year, parts.month - 1, parts.day)
+  const baseGuess =
+    utcMidnight - timeZoneOffsetMs(utcMidnight, zone)
+  const offsets = new Set<number>()
+  for (const deltaHours of [-12, -6, -3, -1, 0, 1, 3, 6, 12]) {
+    offsets.add(
+      timeZoneOffsetMs(baseGuess + deltaHours * HOUR_MS, zone),
+    )
+  }
+  const candidates = [...offsets]
+    .map((offset) => utcMidnight - offset)
+    .filter(
+      (candidate) =>
+        zonedDateKey(zonedDateTimeParts(candidate, zone)) === targetKey,
+    )
+    .sort((left, right) => left - right)
+  return candidates[0] ?? baseGuess
+}
+
+/** Timestamp used by time filters: the node's latest update, then creation. */
+export function nodeTimeFilterTimestamp(node: TaskNode): number | null {
+  for (const raw of [node.updatedAt, node.createdAt]) {
+    if (!raw) continue
+    const parsed = Date.parse(raw)
+    if (!Number.isNaN(parsed)) return parsed
+  }
+  return null
+}
+
+export function nodeTimeRangeStart(
+  range: NodeTimeRange,
+  options: NodeFilterOptions = {},
+): number | null {
+  if (range === 'all') return null
+  const now = options.now ?? Date.now()
+  if (range === 'today') {
+    return startOfZonedDay(now, resolveFilterTimeZone(options.timeZone))
+  }
+  return now - NODE_TIME_RANGE_MS[range]
+}
+
+interface NodeTimeWindow {
+  start: number
+}
+
+function effectiveFilterOptions(options: NodeFilterOptions): Required<NodeFilterOptions> {
+  return {
+    now: options.now ?? Date.now(),
+    timeZone: resolveFilterTimeZone(options.timeZone),
+  }
+}
+
+function nodeTimeWindow(
+  range: NodeTimeRange,
+  options: Required<NodeFilterOptions>,
+): NodeTimeWindow | null {
+  if (range === 'all') return null
+  const start = nodeTimeRangeStart(range, options)
+  if (start === null) return null
+  return { start }
+}
+
+function nodeWithinTimeWindow(node: TaskNode, window: NodeTimeWindow | null): boolean {
+  if (!window) return true
+  const timestamp = nodeTimeFilterTimestamp(node)
+  if (timestamp === null) return false
+  // Only the lower boundary matters. `now` is refreshed on a 30-second tick
+  // (and client/server clocks can drift), so a node updated after the last tick
+  // can legitimately be newer than `now`. Treating that as "future" made fresh
+  // running and just-finished nodes vanish as soon as they updated.
+  return timestamp >= window.start
+}
+
+function nodeMatchesStatusAndKind(node: TaskNode, filter: NodeFilterState): boolean {
   if (
     filter.statuses.length > 0 &&
     !filter.statuses.some((status) => nodeMatchesStatus(node, status))
@@ -117,27 +387,66 @@ export function matchesNodeFilter(node: TaskNode, filter: NodeFilterState): bool
   return true
 }
 
-export function filterNodes<T extends TaskNode>(
-  nodes: readonly T[],
-  filter: NodeFilterState,
-): T[] {
-  if (!isNodeFilterActive(filter)) return [...nodes]
-  return nodes.filter((node) => matchesNodeFilter(node, filter))
+export function nodeMatchesTimeRange(
+  node: TaskNode,
+  range: NodeTimeRange,
+  options: NodeFilterOptions = {},
+): boolean {
+  if (range === 'all') return true
+  const effective = effectiveFilterOptions(options)
+  return nodeWithinTimeWindow(node, nodeTimeWindow(range, effective))
 }
 
 /**
- * Whether reading this node (clearing its NEW marker) removes it from the
- * current filtered Flow. A node that matches the filter before it is read but
- * not afterwards — for example a task under the New status — should drop out
- * on its own as soon as the read response lands.
+ * Status rules are OR-ed together, type rules are OR-ed together, and time
+ * range is a single rule. Every active group must match (AND between groups).
+ * An empty group / "all" time range means "no restriction".
  */
-export function leavesFilterAfterRead(node: TaskNode, filter: NodeFilterState): boolean {
-  if (!isNodeFilterActive(filter) || !matchesNodeFilter(node, filter)) return false
-  if (!hasUnreadResult(node)) return false
-  return !matchesNodeFilter({ ...node, resultReadAt: new Date().toISOString() }, filter)
+export function matchesNodeFilter(
+  node: TaskNode,
+  filter: NodeFilterState,
+  options: NodeFilterOptions = {},
+): boolean {
+  if (!nodeMatchesStatusAndKind(node, filter)) return false
+  const effective = effectiveFilterOptions(options)
+  return nodeWithinTimeWindow(node, nodeTimeWindow(filter.timeRange, effective))
 }
 
-export function countNodeFilters(nodes: readonly TaskNode[]): NodeFilterCounts {
+export function filterNodes<T extends TaskNode>(
+  nodes: readonly T[],
+  filter: NodeFilterState,
+  options: NodeFilterOptions = {},
+): T[] {
+  if (!isNodeFilterActive(filter)) return [...nodes]
+  const effective = effectiveFilterOptions(options)
+  const window = nodeTimeWindow(filter.timeRange, effective)
+  return nodes.filter(
+    (node) =>
+      nodeMatchesStatusAndKind(node, filter) &&
+      nodeWithinTimeWindow(node, window),
+  )
+}
+
+export function leavesFilterAfterRead(
+  node: TaskNode,
+  filter: NodeFilterState,
+  options: NodeFilterOptions = {},
+): boolean {
+  if (!isNodeFilterActive(filter) || !matchesNodeFilter(node, filter, options)) {
+    return false
+  }
+  if (!hasUnreadResult(node)) return false
+  return !matchesNodeFilter(
+    { ...node, resultReadAt: new Date().toISOString() },
+    filter,
+    options,
+  )
+}
+
+export function countNodeFilters(
+  nodes: readonly TaskNode[],
+  options: NodeFilterOptions = {},
+): NodeFilterCounts {
   const statuses: Record<NodeFilterStatus, number> = {
     active: 0,
     new: 0,
@@ -151,13 +460,29 @@ export function countNodeFilters(nodes: readonly TaskNode[]): NodeFilterCounts {
     thought: 0,
     result: 0,
   }
+  const effective = effectiveFilterOptions(options)
+  const windows = new Map<NodeTimeRange, NodeTimeWindow | null>()
+  for (const option of NODE_FILTER_TIME_OPTIONS) {
+    windows.set(option.id, nodeTimeWindow(option.id, effective))
+  }
+  const timeCounts = Object.fromEntries(
+    NODE_FILTER_TIME_OPTIONS.map((option) => [option.id, 0]),
+  ) as Record<NodeTimeRange, number>
   for (const node of nodes) {
     for (const option of NODE_FILTER_STATUS_OPTIONS) {
       if (nodeMatchesStatus(node, option.id)) statuses[option.id] += 1
     }
     kinds[nodeFilterKind(node)] += 1
+    for (const option of NODE_FILTER_TIME_OPTIONS) {
+      if (
+        option.id === 'all' ||
+        nodeWithinTimeWindow(node, windows.get(option.id) ?? null)
+      ) {
+        timeCounts[option.id] += 1
+      }
+    }
   }
-  return { statuses, kinds }
+  return { statuses, kinds, time: timeCounts }
 }
 
 function orderedSelection<T extends string>(
@@ -198,6 +523,15 @@ export function toggleNodeFilterKind(
   }
 }
 
+/** Time ranges are mutually exclusive; clicking the active one returns to all. */
+export function toggleNodeTimeRange(
+  filter: NodeFilterState,
+  range: NodeTimeRange,
+): NodeFilterState {
+  const next = range === filter.timeRange && range !== 'all' ? 'all' : range
+  return { ...filter, timeRange: next }
+}
+
 function parseSelection<T extends string>(
   value: unknown,
   options: Array<NodeFilterOption<T>>,
@@ -217,15 +551,21 @@ export function parseNodeFilter(value: string | null): NodeFilterState {
   if (!value) return EMPTY_NODE_FILTER
   if (value === NODE_FILTER_OFF_VALUE) return EMPTY_NODE_FILTER
   if (value === NODE_FILTER_LEGACY_ACTIVE_NEW_VALUE) {
-    return { statuses: ['active', 'new'], kinds: [] }
+    return { statuses: ['active', 'new'], kinds: [], timeRange: 'all' }
   }
   try {
     const parsed = JSON.parse(value) as unknown
     if (!parsed || typeof parsed !== 'object') return EMPTY_NODE_FILTER
     const record = parsed as Record<string, unknown>
+    const timeRange = NODE_FILTER_TIME_OPTIONS.some(
+      (option) => option.id === record.timeRange,
+    )
+      ? (record.timeRange as NodeTimeRange)
+      : 'all'
     return {
       statuses: parseSelection(record.statuses, NODE_FILTER_STATUS_OPTIONS),
       kinds: parseSelection(record.kinds, NODE_FILTER_KIND_OPTIONS),
+      timeRange,
     }
   } catch {
     return EMPTY_NODE_FILTER
@@ -234,7 +574,11 @@ export function parseNodeFilter(value: string | null): NodeFilterState {
 
 export function serializeNodeFilter(filter: NodeFilterState): string {
   if (!isNodeFilterActive(filter)) return NODE_FILTER_OFF_VALUE
-  return JSON.stringify({ statuses: filter.statuses, kinds: filter.kinds })
+  return JSON.stringify({
+    statuses: filter.statuses,
+    kinds: filter.kinds,
+    timeRange: filter.timeRange,
+  })
 }
 
 /** Prefer the new key, falling back to the legacy Flow filter value. */
@@ -267,7 +611,11 @@ export function setNodeFilterForProject(
   const scope = nodeFilterScope(sessionId)
   const next = { ...filters }
   if (isNodeFilterActive(filter)) {
-    next[scope] = { statuses: [...filter.statuses], kinds: [...filter.kinds] }
+    next[scope] = {
+      statuses: [...filter.statuses],
+      kinds: [...filter.kinds],
+      timeRange: filter.timeRange,
+    }
   } else {
     delete next[scope]
   }

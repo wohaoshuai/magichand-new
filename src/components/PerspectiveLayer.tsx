@@ -3,6 +3,7 @@ import type { NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types
 import { latestTask } from '../lib/format'
 import { isHoverPointer } from '../lib/pointer'
 import { growForWidth } from '../lib/motion'
+import { useNewNodeIds } from '../hooks/useNewNodeIds'
 import type { BuiltPerspective } from '../lib/perspective'
 import type { PerspectiveCardLayout, PerspectiveLayout } from '../lib/perspective-layout'
 import { BloomLink, type LinkTone } from './BloomLink'
@@ -38,6 +39,7 @@ export function PerspectiveLayer({
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null)
   const [addingId, setAddingId] = useState<string | null>(null)
+  const newNodeIds = useNewNodeIds(nodes)
 
   useEffect(() => {
     if (addingId && !nodes.some((node) => node.id === addingId)) setAddingId(null)
@@ -151,6 +153,7 @@ export function PerspectiveLayer({
                 target={{ x: card.x - card.width / 2, y: card.y }}
                 rank={indexById.get(card.nodeId) ?? 0}
                 tone={cardLinkTone(card)}
+                quickEnter={newNodeIds.has(card.nodeId)}
               />
             )
           })}
@@ -235,6 +238,7 @@ export function PerspectiveLayer({
             }}
             adding={addingId === node.id}
             current={node.id === currentId}
+            quickEnter={newNodeIds.has(node.id)}
           />
         )
       })}

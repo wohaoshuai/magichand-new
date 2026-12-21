@@ -16,7 +16,7 @@ import {
   statusLabel,
   taskPreview,
 } from '../lib/format'
-import { CloseIcon } from './Icons'
+import { CloseIcon, GanttIcon } from './Icons'
 import { useLiveClock } from '../hooks/useLiveClock'
 import {
   formatResponseAge,
@@ -39,6 +39,8 @@ interface ActivityPanelProps {
   /** Selected tree, used to align the New count with the Flow filter scope. */
   selectedSessionId: string | null
   onClose: () => void
+  /** Opens the Gantt schedule, replacing this panel. */
+  onOpenGantt: () => void
   onFocusNode: (node: TaskNode) => void
   /** Called only when a row is explicitly clicked; clears its NEW highlight. */
   onMarkRead: (node: TaskNode) => void
@@ -257,6 +259,7 @@ export function ActivityPanel({
   state,
   selectedSessionId,
   onClose,
+  onOpenGantt,
   onFocusNode,
   onMarkRead,
 }: ActivityPanelProps) {
@@ -335,43 +338,19 @@ export function ActivityPanel({
     if (doneFilter !== 'all' && finishedCounts[doneFilter] === 0) setDoneFilter('all')
   }, [doneFilter, finishedCounts])
 
-  // Proper modal keyboard handling: Escape closes, Tab cycles inside the card.
+  // Activity is a lightweight popover: Escape closes it, while Tab can still
+  // reach the top bar instead of being trapped inside the panel.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault()
-        requestClose()
-        return
-      }
-      if (event.key !== 'Tab') return
-      const card = cardRef.current
-      if (!card) return
-      const focusables = Array.from(
-        card.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])',
-        ),
-      ).filter((element) => element.getClientRects().length > 0)
-      if (focusables.length === 0) {
-        event.preventDefault()
-        card.focus()
-        return
-      }
-      const first = focusables[0]
-      const last = focusables[focusables.length - 1]
-      const current = document.activeElement
-      if (event.shiftKey && (current === first || current === card || !card.contains(current))) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && (current === last || !card.contains(current))) {
-        event.preventDefault()
-        first.focus()
-      }
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      requestClose()
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [requestClose])
 
-  // Move focus into the dialog, remember the trigger, and lock background scroll.
+  // Move focus into the panel, remember the trigger, and lock background scroll.
   useEffect(() => {
     previousFocus.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
@@ -386,14 +365,19 @@ export function ActivityPanel({
     }
   }, [])
 
-  // Keep the panel clear of the composer, whose height changes with the text
-  // scale and viewport width. Only the tab body scrolls; header and tabs stay put.
+  // Keep the panel below the top bar and clear of the composer. Both heights
+  // change with the text scale and viewport width. Only the tab body scrolls;
+  // header and tabs stay put.
   useLayoutEffect(() => {
     const card = cardRef.current
     if (!card) return
+    const topbar = document.querySelector<HTMLElement>('.topbar')
     const composer = document.querySelector<HTMLElement>('.composer-wrap')
     const updateBounds = () => {
-      const cardTop = card.getBoundingClientRect().top
+      const topbarRect = topbar?.getBoundingClientRect()
+      const topbarBottom = topbarRect && topbarRect.height > 0 ? topbarRect.bottom : 62
+      const cardTop = Math.ceil(topbarBottom + 8)
+      card.style.setProperty('--activity-top', `${cardTop}px`)
       const composerTop = composer?.getBoundingClientRect().top ?? window.innerHeight
       const bottomLimit = Math.min(composerTop, window.innerHeight) - 12
       card.style.setProperty(
@@ -405,10 +389,9 @@ export function ActivityPanel({
     window.addEventListener('resize', updateBounds)
     window.visualViewport?.addEventListener('resize', updateBounds)
     const observer =
-      composer && typeof ResizeObserver !== 'undefined'
-        ? new ResizeObserver(updateBounds)
-        : null
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateBounds) : null
     if (composer) observer?.observe(composer)
+    if (topbar) observer?.observe(topbar)
     return () => {
       window.removeEventListener('resize', updateBounds)
       window.visualViewport?.removeEventListener('resize', updateBounds)
@@ -460,7 +443,7 @@ export function ActivityPanel({
         ref={cardRef}
         className="activity-card"
         role="dialog"
-        aria-modal="true"
+        aria-modal="false"
         aria-labelledby="activity-dialog-title"
         tabIndex={-1}
       >
@@ -477,9 +460,22 @@ export function ActivityPanel({
               {activeCount > 0 ? `${activeCount} in flight` : 'Nothing in flight'}
             </div>
           </div>
-          <button type="button" className="icon-button" onClick={requestClose} aria-label="Close">
-            <CloseIcon size={16} />
-          </button>
+          <div className="activity-card__actions">
+            <button
+              type="button"
+              className="activity-gantt"
+              onClick={onOpenGantt}
+              aria-haspopup="dialog"
+              aria-label="Open Gantt schedule"
+              title="Gantt schedule"
+            >
+              <GanttIcon size={13} />
+              <span>Gantt</span>
+            </button>
+            <button type="button" className="icon-button" onClick={requestClose} aria-label="Close">
+              <CloseIcon size={16} />
+            </button>
+          </div>
         </header>
 
         <div className="activity-overview" aria-label="Overall forest progress">

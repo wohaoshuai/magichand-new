@@ -15,6 +15,7 @@ import './pan.css'
 import './selection.css'
 import './flow-filter.css'
 import './theme.css'
+import './card-navigation.css'
 
 installTextSelectionClickGuard()
 

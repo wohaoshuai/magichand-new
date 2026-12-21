@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ForestState } from '../../shared/types'
 import {
+  COMPLETIONS_ALERTED_STORAGE_KEY,
   COMPLETIONS_STORAGE_KEY,
   addSeenCompletionKeys,
   buildCompletionAlerts,
+  completionAlertCandidates,
   listCompletions,
   parseSeenCompletionKeys,
   serializeSeenCompletionKeys,
@@ -12,25 +14,38 @@ import {
   type CompletionItem,
 } from '../lib/completions'
 
-function readStoredSeenKeys(): string[] | null {
+function readStoredKeys(storageKey: string): string[] | null {
   if (typeof window === 'undefined') return null
   try {
-    return parseSeenCompletionKeys(window.localStorage.getItem(COMPLETIONS_STORAGE_KEY))
+    return parseSeenCompletionKeys(window.localStorage.getItem(storageKey))
   } catch {
     return null
   }
 }
 
-function writeStoredSeenKeys(keys: Iterable<string>): void {
+function writeStoredKeys(storageKey: string, keys: Iterable<string>): void {
   if (typeof window === 'undefined') return
   try {
-    window.localStorage.setItem(
-      COMPLETIONS_STORAGE_KEY,
-      serializeSeenCompletionKeys(keys),
-    )
+    window.localStorage.setItem(storageKey, serializeSeenCompletionKeys(keys))
   } catch {
     // Private browsing or a full quota must not break the map.
   }
+}
+
+function readStoredSeenKeys(): string[] | null {
+  return readStoredKeys(COMPLETIONS_STORAGE_KEY)
+}
+
+function writeStoredSeenKeys(keys: Iterable<string>): void {
+  writeStoredKeys(COMPLETIONS_STORAGE_KEY, keys)
+}
+
+function readStoredAlertedKeys(): string[] | null {
+  return readStoredKeys(COMPLETIONS_ALERTED_STORAGE_KEY)
+}
+
+function writeStoredAlertedKeys(keys: Iterable<string>): void {
+  writeStoredKeys(COMPLETIONS_ALERTED_STORAGE_KEY, keys)
 }
 
 /**
@@ -44,6 +59,7 @@ export function useCompletions(state: ForestState | null) {
   itemsRef.current = items
 
   const seenRef = useRef<Set<string> | null>(null)
+  const alertedRef = useRef<Set<string> | null>(null)
   const knownKeysRef = useRef<Set<string>>(new Set())
   const alertSequence = useRef(0)
   const [seenVersion, setSeenVersion] = useState(0)
@@ -56,13 +72,31 @@ export function useCompletions(state: ForestState | null) {
     // seenVersion is the signal that seenRef was mutated.
   }, [items, seenVersion])
 
-  const pushAlerts = useCallback((newItems: CompletionItem[]) => {
-    if (newItems.length === 0) return
-    alertSequence.current += 1
-    const next = buildCompletionAlerts(newItems, `completion-${alertSequence.current}`)
-    if (next.length === 0) return
-    setAlerts((previous) => [...previous, ...next].slice(-4))
+  const ensureAlertedKeys = useCallback((): Set<string> => {
+    if (alertedRef.current === null) {
+      alertedRef.current = new Set(readStoredAlertedKeys() ?? [])
+    }
+    return alertedRef.current
   }, [])
+
+  const pushAlerts = useCallback(
+    (newItems: CompletionItem[]) => {
+      if (newItems.length === 0) return
+      const alerted = ensureAlertedKeys()
+      const fresh = newItems.filter((item) => !alerted.has(item.key))
+      if (fresh.length === 0) return
+      // Persist before showing the banner so a reload (even an immediate one)
+      // never repeats the same notification. These keys remain unseen/read
+      // state, so the Done inbox still shows the unread result.
+      for (const item of fresh) alerted.add(item.key)
+      writeStoredAlertedKeys(alerted)
+      alertSequence.current += 1
+      const next = buildCompletionAlerts(fresh, `completion-${alertSequence.current}`)
+      if (next.length === 0) return
+      setAlerts((previous) => [...previous, ...next].slice(-4))
+    },
+    [ensureAlertedKeys],
+  )
 
   useEffect(() => {
     if (!state) return
@@ -78,24 +112,36 @@ export function useCompletions(state: ForestState | null) {
         seenRef.current = baseline
         knownKeysRef.current = allKeys
         writeStoredSeenKeys(baseline)
+        const alerted = ensureAlertedKeys()
+        for (const key of baseline) alerted.add(key)
+        writeStoredAlertedKeys(alerted)
         setSeenVersion((version) => version + 1)
         return
       }
       const storedSet = new Set(stored)
       seenRef.current = storedSet
       knownKeysRef.current = allKeys
+      const alerted = ensureAlertedKeys()
+      if (readStoredAlertedKeys() === null) {
+        // Upgrade path: these completions existed before banner history was
+        // tracked, so do not replay them on the first reload after the update.
+        for (const key of allKeys) alerted.add(key)
+        writeStoredAlertedKeys(alerted)
+      }
       setSeenVersion((version) => version + 1)
-      pushAlerts(items.filter((item) => !storedSet.has(item.key)))
+      pushAlerts(completionAlertCandidates(items, storedSet, alerted))
       return
     }
 
     const previousKeys = knownKeysRef.current
-    const newItems = items.filter(
-      (item) => !previousKeys.has(item.key) && !seen.has(item.key),
+    const newItems = completionAlertCandidates(
+      items.filter((item) => !previousKeys.has(item.key)),
+      seen,
+      ensureAlertedKeys(),
     )
     knownKeysRef.current = allKeys
     pushAlerts(newItems)
-  }, [items, pushAlerts, state])
+  }, [ensureAlertedKeys, items, pushAlerts, state])
 
   const markSeen = useCallback((keys: Iterable<string>) => {
     const added = Array.from(keys)

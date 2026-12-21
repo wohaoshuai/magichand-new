@@ -14,7 +14,10 @@ import { RenameDialog } from './components/RenameDialog'
 import { RuntimePopover } from './components/RuntimePopover'
 import { TopBar } from './components/TopBar'
 import { useCompletions } from './hooks/useCompletions'
+import { useBloomDensity } from './hooks/useBloomDensity'
+import { useCardSize } from './hooks/useCardSize'
 import { useForest } from './hooks/useForest'
+import { useLiveClock } from './hooks/useLiveClock'
 import { useMediaQuery } from './hooks/useMediaQuery'
 import { useTextScale } from './hooks/useTextScale'
 import { useTheme } from './hooks/useTheme'
@@ -22,12 +25,18 @@ import { partitionForest } from './lib/archive'
 import type { CompletionAlert, CompletionItem } from './lib/completions'
 import { countTasks } from './lib/format'
 import {
+  BROWSER_TIME_ZONE,
+  FILTER_TIME_ZONE_STORAGE_KEY,
   countNodeFilters,
   filterNodes,
+  isNodeTimeFilterActive,
   leavesFilterAfterRead,
   matchesNodeFilter,
   nodeFilterForProject,
+  parseFilterTimeZonePreference,
+  readStoredFilterTimeZone,
   readStoredNodeFiltersByProject,
+  resolveFilterTimeZone,
   serializeNodeFiltersByProject,
   setNodeFilterForProject,
   EMPTY_NODE_FILTER,
@@ -46,6 +55,8 @@ import { prefersReducedMotion, type Rect } from './lib/motion'
 interface FocusState {
   nodeId: string
   origin: Rect
+  /** Return keyboard focus to the originating card when the detail closes. */
+  restoreFocus: boolean
 }
 
 const FOLD_STORAGE_KEY = 'magichand:folded'
@@ -76,6 +87,15 @@ function readPerspective(): PerspectiveId {
     return isPerspectiveId(stored) ? stored : 'flow'
   } catch {
     return 'flow'
+  }
+}
+
+function readInitialFilterTimeZone(): string {
+  if (typeof window === 'undefined') return BROWSER_TIME_ZONE
+  try {
+    return readStoredFilterTimeZone((key) => window.localStorage.getItem(key))
+  } catch {
+    return BROWSER_TIME_ZONE
   }
 }
 
@@ -140,7 +160,21 @@ export default function App() {
     canDecrease: canDecreaseTextSize,
     canIncrease: canIncreaseTextSize,
   } = useTextScale()
-  const { theme, toggleTheme } = useTheme()
+  const {
+    density: bloomDensity,
+    setDensity: setBloomDensity,
+    stepDensity: stepBloomDensity,
+    canDecrease: canDecreaseBloomDensity,
+    canIncrease: canIncreaseBloomDensity,
+  } = useBloomDensity()
+  const {
+    range: cardSizeRange,
+    setMinWidth: setCardMinWidth,
+    setMaxWidth: setCardMaxWidth,
+    setMinHeight: setCardMinHeight,
+    setMaxHeight: setCardMaxHeight,
+  } = useCardSize()
+  const { theme, themePreference, setThemePreference } = useTheme()
   const [selectedSessionId, setSelectedSessionId] = useState<string | null | undefined>(undefined)
   const initialized = useRef(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
@@ -153,13 +187,25 @@ export default function App() {
   const [perspective, setPerspectiveState] = useState<PerspectiveId>(readPerspective)
   const [nodeFiltersByProject, setNodeFiltersByProject] =
     useState<NodeFilterByProject>(readInitialNodeFilters)
+  const [filterTimeZonePreference, setFilterTimeZonePreference] = useState<string>(
+    readInitialFilterTimeZone,
+  )
   const filterScope = selectedSessionId ?? ROOT_FILTER_SCOPE
   const nodeFilter = nodeFiltersByProject[filterScope] ?? EMPTY_NODE_FILTER
+  const filterTimeZone = useMemo(
+    () => resolveFilterTimeZone(filterTimeZonePreference),
+    [filterTimeZonePreference],
+  )
+  const timeFilterActive = isNodeTimeFilterActive(nodeFilter)
+  const liveFilterNow = useLiveClock(timeFilterActive, 30_000)
+  const filterNow = timeFilterActive ? liveFilterNow : Date.now()
   const [foldedBySession, setFoldedBySession] = useState<Record<string, string[]>>(
     readFoldedBySession,
   )
   const [focus, setFocus] = useState<FocusState | null>(null)
   const [focusClosing, setFocusClosing] = useState(false)
+  // Node whose card should regain keyboard focus once the detail overlay closes.
+  const pendingFocusRestoreRef = useRef<string | null>(null)
   const [locateRequest, setLocateRequest] = useState<LocateRequest | null>(null)
   const locateTokenRef = useRef(0)
   const mobileLocateTokenRef = useRef(0)
@@ -210,6 +256,16 @@ export default function App() {
   const clearNodeFilter = useCallback(() => {
     updateNodeFilterForProject(filterScope, EMPTY_NODE_FILTER)
   }, [filterScope, updateNodeFilterForProject])
+
+  const updateFilterTimeZone = useCallback((next: string) => {
+    const normalized = parseFilterTimeZonePreference(next)
+    setFilterTimeZonePreference(normalized)
+    try {
+      window.localStorage.setItem(FILTER_TIME_ZONE_STORAGE_KEY, normalized)
+    } catch {
+      // Persistence is optional.
+    }
+  }, [])
 
   // Perspective control was removed from the desktop top bar; keep desktop on
   // Flow so an older saved perspective can never strand the tree view.
@@ -310,11 +366,13 @@ export default function App() {
   // The filter dropdown summarizes the current tree, or the whole forest when
   // the forest index is selected.
   const filterScopeNodes = selectedSessionId ? activeNodes : visibleState?.nodes ?? []
-  const filterCounts = useMemo(() => countNodeFilters(filterScopeNodes), [filterScopeNodes])
-  const filterVisibleCount = useMemo(
-    () => filterNodes(filterScopeNodes, nodeFilter).length,
-    [filterScopeNodes, nodeFilter],
-  )
+  const filterOptions = { now: filterNow, timeZone: filterTimeZone }
+  const filterCounts = countNodeFilters(filterScopeNodes, filterOptions)
+  const filterVisibleCount = filterNodes(
+    filterScopeNodes,
+    nodeFilter,
+    filterOptions,
+  ).length
   const taskCounts = useMemo(() => countTasks(visibleState?.nodes ?? []), [visibleState?.nodes])
   const activeFoldedIds = useMemo(
     () => new Set(selectedSessionId ? foldedBySession[selectedSessionId] ?? [] : []),
@@ -341,6 +399,22 @@ export default function App() {
       setFocusClosing(false)
     }
   }, [focus, focusNode, state])
+
+  // Opening a card's detail moves focus into the overlay. Returning from it
+  // puts keyboard focus back on the same card so the yellow selection ring and
+  // arrow-key navigation continue from where the user left off.
+  useEffect(() => {
+    if (focus !== null) return
+    const nodeId = pendingFocusRestoreRef.current
+    if (!nodeId) return
+    pendingFocusRestoreRef.current = null
+    const card = Array.from(document.querySelectorAll<HTMLElement>('[data-task-id]')).find(
+      (element) =>
+        element.dataset.taskId === nodeId &&
+        !element.closest('.is-exiting, .is-filter-hidden, [aria-hidden="true"]'),
+    )
+    card?.focus({ preventScroll: true })
+  }, [focus])
 
   // Opening a node also acknowledges its row in the cross-tree Done inbox.
   const focusedNodeId = focusNode?.id
@@ -376,11 +450,22 @@ export default function App() {
 
   const openTask = useCallback(
     (node: TaskNode, rect: DOMRect) => {
+      pendingFocusRestoreRef.current = null
+      const active = document.activeElement
+      let restoreFocus = false
+      if (active instanceof HTMLElement && active.matches('[data-task-id]')) {
+        try {
+          restoreFocus = active.matches(':focus-visible')
+        } catch {
+          restoreFocus = true
+        }
+      }
       selectSession(node.sessionId)
       setFocusClosing(false)
       setFocus({
         nodeId: node.id,
         origin: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        restoreFocus,
       })
     },
     [selectSession],
@@ -399,10 +484,13 @@ export default function App() {
       // the card leave instead of revealing the full tree or moving the camera
       // to a card that is about to disappear. Notification focus does not mark
       // the result read, so it can always move the camera to the card.
-      const leavesFilter = options?.force ? false : leavesFilterAfterRead(node, targetFilter)
+      const targetFilterOptions = { timeZone: filterTimeZone }
+      const leavesFilter = options?.force
+        ? false
+        : leavesFilterAfterRead(node, targetFilter, targetFilterOptions)
       // Keep the filter when the target is already visible; if the filter hides
       // it, clear that project's filter so locating lands on a rendered card.
-      if (!matchesNodeFilter(node, targetFilter)) {
+      if (!matchesNodeFilter(node, targetFilter, targetFilterOptions)) {
         updateNodeFilterForProject(node.sessionId, EMPTY_NODE_FILTER)
       }
       setFoldedBySession((previous) => {
@@ -428,7 +516,13 @@ export default function App() {
         })
       }
     },
-    [nodeFiltersByProject, selectSession, updateNodeFilterForProject, visibleState?.nodes],
+    [
+      filterTimeZone,
+      nodeFiltersByProject,
+      selectSession,
+      updateNodeFilterForProject,
+      visibleState?.nodes,
+    ],
   )
 
   // Every newly created node (new task, note, thought or child node) should
@@ -437,7 +531,9 @@ export default function App() {
   const locateCreatedNode = useCallback(
     (node: TaskNode, nodes: readonly TaskNode[]) => {
       const targetFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
-      if (!matchesNodeFilter(node, targetFilter)) {
+      if (
+        !matchesNodeFilter(node, targetFilter, { timeZone: filterTimeZone })
+      ) {
         updateNodeFilterForProject(node.sessionId, EMPTY_NODE_FILTER)
       }
       setFoldedBySession((previous) => {
@@ -461,7 +557,12 @@ export default function App() {
         token: locateTokenRef.current,
       })
     },
-    [nodeFiltersByProject, selectSession, updateNodeFilterForProject],
+    [
+      filterTimeZone,
+      nodeFiltersByProject,
+      selectSession,
+      updateNodeFilterForProject,
+    ],
   )
 
   // On mobile there is no pannable canvas; scroll the matching card into view
@@ -543,7 +644,7 @@ export default function App() {
     setActivityOpen((open) => !open)
   }, [])
 
-  const openGanttFromRuntime = useCallback(() => {
+  const openGanttFromActivity = useCallback(() => {
     setRuntimeOpen(false)
     setActivityOpen(false)
     setCompletionsOpen(false)
@@ -855,10 +956,10 @@ export default function App() {
   }
 
   const focusOpen = focus !== null && focusNode !== undefined
+  // Runtime and Activity are lightweight popovers, not modal sheets. Keep the
+  // top bar visible so its controls stay reachable while either is open.
   const modalOpen =
     focusOpen ||
-    runtimeOpen ||
-    activityOpen ||
     ganttOpen ||
     completionsOpen ||
     mindmapOpen ||
@@ -880,7 +981,9 @@ export default function App() {
     <div
       className={`app-shell ${focusOpen ? 'is-focus-open' : ''} ${
         focusClosing ? 'is-focus-closing' : ''
-      } ${textScale >= 1.35 ? 'is-text-large' : ''} ${modalOpen ? 'is-modal-open' : ''}`}
+      } ${textScale >= 1.35 ? 'is-text-large' : ''} ${runtimeOpen ? 'is-runtime-open' : ''} ${
+        activityOpen ? 'is-activity-open' : ''
+      } ${modalOpen ? 'is-modal-open' : ''}`}
     >
       <TopBar
         runtime={readableState.runtime}
@@ -903,12 +1006,6 @@ export default function App() {
         filterTotalCount={filterScopeNodes.length}
         onFilterChange={setNodeFilter}
         onClearFilter={clearNodeFilter}
-        textScale={textScale}
-        canDecreaseTextSize={canDecreaseTextSize}
-        canIncreaseTextSize={canIncreaseTextSize}
-        onTextScaleStep={handleTextScaleStep}
-        theme={theme}
-        onToggleTheme={toggleTheme}
         showTreeSwitcher={!mobile}
       />
 
@@ -926,6 +1023,8 @@ export default function App() {
           perspective={perspective}
           onPerspectiveChange={setPerspective}
           filter={nodeFilter}
+          filterTimeZone={filterTimeZone}
+          filterNow={filterNow}
           onFilterChange={setNodeFilter}
           onClearFilter={clearNodeFilter}
           archivedCount={partition.archivedSessions.length}
@@ -943,8 +1042,12 @@ export default function App() {
           foldedIds={activeFoldedIds}
           onToggleFold={handleToggleActiveFold}
           scale={textScale}
+          density={bloomDensity}
+          cardSize={cardSizeRange}
           perspective={perspective}
           filter={nodeFilter}
+          filterTimeZone={filterTimeZone}
+          filterNow={filterNow}
           onClearFilter={clearNodeFilter}
           archivedCount={partition.archivedSessions.length}
           onArchiveSession={handleArchiveSession}
@@ -991,7 +1094,22 @@ export default function App() {
           canIncreaseTextSize={canIncreaseTextSize}
           onTextScaleStep={handleTextScaleStep}
           onTextScaleChange={setTextScale}
-          onOpenGantt={openGanttFromRuntime}
+          bloomDensity={bloomDensity}
+          canDecreaseBloomDensity={canDecreaseBloomDensity}
+          canIncreaseBloomDensity={canIncreaseBloomDensity}
+          onBloomDensityStep={stepBloomDensity}
+          onBloomDensityChange={setBloomDensity}
+          cardSizeRange={cardSizeRange}
+          onCardMinWidthChange={setCardMinWidth}
+          onCardMaxWidthChange={setCardMaxWidth}
+          onCardMinHeightChange={setCardMinHeight}
+          onCardMaxHeightChange={setCardMaxHeight}
+          theme={theme}
+          themePreference={themePreference}
+          onThemePreferenceChange={setThemePreference}
+          timeZone={filterTimeZone}
+          timeZonePreference={filterTimeZonePreference}
+          onTimeZoneChange={updateFilterTimeZone}
         />
       )}
 
@@ -1000,6 +1118,7 @@ export default function App() {
           state={readableState}
           selectedSessionId={selectedSessionId}
           onClose={() => setActivityOpen(false)}
+          onOpenGantt={openGanttFromActivity}
           onFocusNode={locateNode}
           onMarkRead={markNodeAsRead}
         />
@@ -1009,6 +1128,8 @@ export default function App() {
         <GanttPanel
           state={readableState}
           selectedSessionId={selectedSessionId}
+          filter={nodeFilter}
+          filterTimeZone={filterTimeZone}
           onClose={() => setGanttOpen(false)}
           onFocusNode={locateNode}
         />
@@ -1066,6 +1187,7 @@ export default function App() {
           originRect={focus.origin}
           onClosingStart={() => setFocusClosing(true)}
           onClosed={() => {
+            pendingFocusRestoreRef.current = focus.restoreFocus ? focus.nodeId : null
             setFocus(null)
             setFocusClosing(false)
           }}

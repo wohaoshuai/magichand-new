@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import {
   SPRING_BLOOM,
+  SPRING_BLOOM_FAST,
   SPRING_GROW,
   archiveEase,
   bloomDelay,
   bloomLinkPath,
+  cardEntrance,
   cardMass,
   clamp,
   cubicBezier,
@@ -87,6 +89,44 @@ describe('bloom timing and geometry', () => {
     expect(bloomDelay(5)).toBeCloseTo(0.38, 6)
     expect(bloomDelay(40)).toBeCloseTo(1.22, 6)
     expect(bloomDelay(100)).toBeCloseTo(1.22, 6)
+  })
+
+  it('lets newly added nodes enter faster than the initial bloom', () => {
+    expect(bloomDelay(0, true)).toBeCloseTo(0.04, 6)
+    expect(bloomDelay(5, true)).toBeCloseTo(0.088, 6)
+    expect(bloomDelay(100, true)).toBeCloseTo(0.088, 6)
+    expect(bloomDelay(40, true)).toBeLessThan(bloomDelay(0) / 2)
+
+    let settledAt = 0
+    for (let t = 0; t <= 2; t += 0.01) {
+      if (springSettled(SPRING_BLOOM_FAST, 0, 1, 0, t)) {
+        settledAt = t
+        break
+      }
+    }
+    expect(settledAt).toBeGreaterThan(0)
+    expect(settledAt).toBeLessThan(0.7)
+    expect(springAt(SPRING_BLOOM_FAST, 0, 1, 0, 0.25).value).toBeGreaterThan(0.95)
+  })
+
+  it('paints new and directly located cards settled on their first frame', () => {
+    // Initial tree keeps the slow staggered bloom.
+    expect(cardEntrance(0)).toEqual({ from: 0, delay: bloomDelay(0), immediate: false })
+    expect(cardEntrance(40)).toEqual({ from: 0, delay: bloomDelay(40), immediate: false })
+
+    // Nodes added after mount and direct-locate layers never start hidden.
+    for (const rank of [0, 12, 100]) {
+      expect(cardEntrance(rank, { quickEnter: true })).toEqual({
+        from: 1,
+        delay: 0,
+        immediate: true,
+      })
+    }
+    expect(cardEntrance(12, { skipEntrance: true })).toEqual({
+      from: 1,
+      delay: 0,
+      immediate: true,
+    })
   })
 
   it('re-bends a cubic from source to target with progress', () => {

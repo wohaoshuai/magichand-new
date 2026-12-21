@@ -1,8 +1,17 @@
 import { useEffect } from 'react'
 import { useModalDismiss } from '../hooks/useModalDismiss'
 import type { ForestState } from '../../shared/types'
-import { CloseIcon, GanttIcon } from './Icons'
+import {
+  BROWSER_TIME_ZONE,
+  listFilterTimeZones,
+} from '../lib/node-filter'
+import type { CardSizeRange } from '../lib/card-size'
+import type { Theme, ThemePreference } from '../lib/theme'
+import { BloomDensityControl } from './BloomDensityControl'
+import { CardSizeControl } from './CardSizeControl'
+import { CloseIcon } from './Icons'
 import { TextSizeControl } from './TextSizeControl'
+import { ThemeToggle } from './ThemeToggle'
 
 interface RuntimePopoverProps {
   state: ForestState
@@ -13,7 +22,22 @@ interface RuntimePopoverProps {
   canIncreaseTextSize: boolean
   onTextScaleStep: (direction: -1 | 1) => void
   onTextScaleChange: (scale: number) => void
-  onOpenGantt: () => void
+  bloomDensity: number
+  canDecreaseBloomDensity: boolean
+  canIncreaseBloomDensity: boolean
+  onBloomDensityStep: (direction: -1 | 1) => void
+  onBloomDensityChange: (density: number) => void
+  cardSizeRange: CardSizeRange
+  onCardMinWidthChange: (width: number) => void
+  onCardMaxWidthChange: (width: number) => void
+  onCardMinHeightChange: (height: number) => void
+  onCardMaxHeightChange: (height: number) => void
+  theme: Theme
+  themePreference: ThemePreference
+  onThemePreferenceChange: (preference: ThemePreference) => void
+  timeZone: string
+  timeZonePreference: string
+  onTimeZoneChange: (next: string) => void
 }
 
 function shortenHome(value: string): string {
@@ -29,9 +53,29 @@ export function RuntimePopover({
   canIncreaseTextSize,
   onTextScaleStep,
   onTextScaleChange,
-  onOpenGantt,
+  bloomDensity,
+  canDecreaseBloomDensity,
+  canIncreaseBloomDensity,
+  onBloomDensityStep,
+  onBloomDensityChange,
+  cardSizeRange,
+  onCardMinWidthChange,
+  onCardMaxWidthChange,
+  onCardMinHeightChange,
+  onCardMaxHeightChange,
+  theme,
+  themePreference,
+  onThemePreferenceChange,
+  timeZone,
+  timeZonePreference,
+  onTimeZoneChange,
 }: RuntimePopoverProps) {
   const { runtime } = state
+  const timeZones = listFilterTimeZones()
+  const zoneOptions =
+    timeZonePreference !== BROWSER_TIME_ZONE && !timeZones.includes(timeZonePreference)
+      ? [timeZonePreference, ...timeZones]
+      : timeZones
   const live = runtime.mode === 'live'
   const { closing, requestClose } = useModalDismiss(onClose)
 
@@ -108,6 +152,43 @@ export function RuntimePopover({
           )}
         </dl>
 
+        <div className="runtime-timezone">
+          <div>
+            <div className="eyebrow">TIME ZONE</div>
+            <p className="runtime-timezone__hint">
+              Used for time filters such as Today.
+            </p>
+          </div>
+          <select
+            className="runtime-timezone__select"
+            value={timeZonePreference}
+            onChange={(event) => onTimeZoneChange(event.target.value)}
+            aria-label="Time zone for time filters"
+          >
+            <option value={BROWSER_TIME_ZONE}>Browser default ({timeZone})</option>
+            {zoneOptions.map((zone) => (
+              <option key={zone} value={zone}>
+                {zone}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="runtime-theme">
+          <div>
+            <div className="eyebrow">APPEARANCE</div>
+            <p className="runtime-theme__hint">
+              Follow your system or pick a day or night palette.
+            </p>
+          </div>
+          <ThemeToggle
+            theme={theme}
+            preference={themePreference}
+            onPreferenceChange={onThemePreferenceChange}
+            className="theme-toggle--runtime"
+          />
+        </div>
+
         <div className="runtime-text-size">
           <div>
             <div className="eyebrow">TEXT SIZE</div>
@@ -126,13 +207,37 @@ export function RuntimePopover({
           />
         </div>
 
-        <button type="button" className="runtime-gantt" onClick={onOpenGantt}>
-          <span className="runtime-gantt__label">
-            <GanttIcon size={14} />
-            Gantt schedule
-          </span>
-          <span aria-hidden="true">→</span>
-        </button>
+        <div className="runtime-density">
+          <div>
+            <div className="eyebrow">FLOW DENSITY</div>
+            <p className="runtime-density__hint">
+              Lower spreads cards out · higher packs them tighter. 100% is the default.
+            </p>
+          </div>
+          <BloomDensityControl
+            density={bloomDensity}
+            canDecrease={canDecreaseBloomDensity}
+            canIncrease={canIncreaseBloomDensity}
+            onStep={onBloomDensityStep}
+            onChange={onBloomDensityChange}
+          />
+        </div>
+
+        <div className="runtime-density runtime-card-size">
+          <div>
+            <div className="eyebrow">CARD SIZE</div>
+            <p className="runtime-density__hint">
+              Random card widths and heights stay between these bounds.
+            </p>
+          </div>
+          <CardSizeControl
+            range={cardSizeRange}
+            onMinWidthChange={onCardMinWidthChange}
+            onMaxWidthChange={onCardMaxWidthChange}
+            onMinHeightChange={onCardMinHeightChange}
+            onMaxHeightChange={onCardMaxHeightChange}
+          />
+        </div>
 
         {runtime.error && <p className="runtime-card__note is-error">{runtime.error}</p>}
         <p className="runtime-card__note">

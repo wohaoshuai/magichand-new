@@ -52,19 +52,19 @@ describe('Active & new quick toggle', () => {
   it('recognises only the exact preset as active', () => {
     expect(isActiveNewQuickFilter(EMPTY_NODE_FILTER)).toBe(false)
     expect(isActiveNewQuickFilter(ACTIVE_NEW_QUICK_FILTER)).toBe(true)
-    expect(isActiveNewQuickFilter({ statuses: ['new', 'active'], kinds: [] })).toBe(true)
-    expect(isActiveNewQuickFilter({ statuses: ['active'], kinds: [] })).toBe(false)
-    expect(isActiveNewQuickFilter({ statuses: ['active', 'new', 'done'], kinds: [] })).toBe(false)
-    expect(isActiveNewQuickFilter({ statuses: ['active', 'new'], kinds: ['task'] })).toBe(false)
+    expect(isActiveNewQuickFilter({ statuses: ['new', 'active'], kinds: [], timeRange: 'all' })).toBe(true)
+    expect(isActiveNewQuickFilter({ statuses: ['active'], kinds: [], timeRange: 'all' })).toBe(false)
+    expect(isActiveNewQuickFilter({ statuses: ['active', 'new', 'done'], kinds: [], timeRange: 'all' })).toBe(false)
+    expect(isActiveNewQuickFilter({ statuses: ['active', 'new'], kinds: ['task'], timeRange: 'all' })).toBe(false)
   })
 
   it('toggles between the preset and no filter from any other filter state', () => {
     expect(toggleActiveNewQuickFilter(EMPTY_NODE_FILTER)).toEqual(ACTIVE_NEW_QUICK_FILTER)
     expect(toggleActiveNewQuickFilter(ACTIVE_NEW_QUICK_FILTER)).toEqual(EMPTY_NODE_FILTER)
 
-    const custom: NodeFilterState = { statuses: ['failed'], kinds: ['note'] }
+    const custom: NodeFilterState = { statuses: ['failed'], kinds: ['note'], timeRange: 'all' }
     expect(toggleActiveNewQuickFilter(custom)).toEqual(ACTIVE_NEW_QUICK_FILTER)
-    expect(toggleActiveNewQuickFilter({ statuses: ['active', 'new'], kinds: ['result'] })).toEqual(
+    expect(toggleActiveNewQuickFilter({ statuses: ['active', 'new'], kinds: ['result'], timeRange: 'all' })).toEqual(
       ACTIVE_NEW_QUICK_FILTER,
     )
   })

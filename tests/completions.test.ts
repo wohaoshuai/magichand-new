@@ -3,6 +3,7 @@ import type { ForestState, RuntimeInfo, SessionRecord, TaskNode } from '../share
 import {
   addSeenCompletionKeys,
   buildCompletionAlerts,
+  completionAlertCandidates,
   completionCounts,
   completionKey,
   completionTitle,
@@ -175,6 +176,29 @@ describe('seen completion tracking helpers', () => {
     expect(unseenCompletionItems(items, seen).map((item) => item.node.id)).toEqual(['b', 'a'])
     expect(countUnseenCompletions(items, seen)).toBe(2)
     expect(unseenCompletionItems(items, items.map((item) => item.key))).toEqual([])
+  })
+
+  it('skips items already alerted when deciding what deserves a banner', () => {
+    // Items are newest first: c, b, a.
+    const byId = new Map(items.map((item) => [item.node.id, item]))
+    const keyOf = (id: string) => byId.get(id)!.key
+    expect(
+      completionAlertCandidates(items, new Set(), new Set([keyOf('c')])).map(
+        (item) => item.node.id,
+      ),
+    ).toEqual(['b', 'a'])
+    expect(
+      completionAlertCandidates(items, new Set([keyOf('b')]), new Set([keyOf('c')])).map(
+        (item) => item.node.id,
+      ),
+    ).toEqual(['a'])
+    expect(
+      completionAlertCandidates(
+        items,
+        new Set([keyOf('a')]),
+        new Set([keyOf('b'), keyOf('c')]),
+      ),
+    ).toEqual([])
   })
 
   it('parses stored keys defensively and returns null for corrupt data', () => {

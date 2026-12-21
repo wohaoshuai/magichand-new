@@ -10,11 +10,15 @@ import type {
   SessionUpdateResponse,
   UpdateNodeResponse,
 } from '../../shared/types'
+import { reconcileForestState } from '../lib/state-sync'
 
 export type ConnectionStatus = 'connecting' | 'connected' | 'reconnecting'
 
 function newer(previous: ForestState | null, next: ForestState): ForestState {
-  return previous && previous.revision > next.revision ? previous : next
+  if (previous && previous.revision > next.revision) return previous
+  // Snapshots are parsed fresh on every SSE/POST update. Reconcile them so
+  // unchanged nodes/sessions keep object and array identity for memoized views.
+  return reconcileForestState(previous, next)
 }
 
 async function readError(response: Response): Promise<string> {

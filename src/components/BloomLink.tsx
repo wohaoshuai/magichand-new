@@ -1,11 +1,6 @@
 import { memo } from 'react'
 import { useSpringValue } from '../hooks/useSpringValue'
-import {
-  SPRING_BLOOM,
-  bloomDelay,
-  bloomLinkPath,
-  type Vec2,
-} from '../lib/motion'
+import { SPRING_BLOOM, bloomLinkPath, cardEntrance, type Vec2 } from '../lib/motion'
 
 export type LinkTone = 'cool' | 'warm' | 'hot'
 
@@ -14,6 +9,10 @@ interface BloomLinkProps {
   target: Vec2
   rank: number
   tone: LinkTone
+  /** True for links to nodes added after the initial tree. */
+  quickEnter?: boolean
+  /** Draw at full length immediately when a direct locate opens the tree. */
+  skipEntrance?: boolean
 }
 
 /**
@@ -22,8 +21,22 @@ interface BloomLinkProps {
  * parent hides the whole link SVG before repositioning these paths, so links
  * never need per-frame SVG repaints while the cards glide to their new slots.
  */
-function BloomLinkComponent({ source, target, rank, tone }: BloomLinkProps) {
-  const p = useSpringValue(1, SPRING_BLOOM, { from: 0, delay: bloomDelay(rank) })
+function BloomLinkComponent({
+  source,
+  target,
+  rank,
+  tone,
+  quickEnter = false,
+  skipEntrance = false,
+}: BloomLinkProps) {
+  // Share the card's entrance timing exactly: new and directly located nodes
+  // paint together with their links on the first frame, and the initial bloom
+  // springs and staggers in step with the cards.
+  const p = useSpringValue(
+    1,
+    SPRING_BLOOM,
+    cardEntrance(rank, { quickEnter, skipEntrance }),
+  )
   return (
     <path
       className={`node-link node-link--bloom node-link--${tone}`}
@@ -43,5 +56,7 @@ export const BloomLink = memo(
     previous.target.x === next.target.x &&
     previous.target.y === next.target.y &&
     previous.rank === next.rank &&
-    previous.tone === next.tone,
+    previous.tone === next.tone &&
+    previous.quickEnter === next.quickEnter &&
+    previous.skipEntrance === next.skipEntrance,
 )

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { useCardKeyboardNavigation } from '../hooks/useCardKeyboardNavigation'
 import type { ForestState, NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
 import {
   countTasks,
@@ -16,6 +17,7 @@ import {
   filterNodes,
   isActiveNewQuickFilter,
   isNodeFilterActive,
+  isNodeTimeFilterActive,
   toggleActiveNewQuickFilter,
   type NodeFilterState,
 } from '../lib/node-filter'
@@ -52,6 +54,8 @@ interface MobileForestProps {
   perspective: PerspectiveId
   onPerspectiveChange: (next: PerspectiveId) => void
   filter: NodeFilterState
+  filterTimeZone: string
+  filterNow: number
   onFilterChange: (next: NodeFilterState) => void
   onClearFilter: () => void
   archivedCount: number
@@ -73,6 +77,8 @@ export function MobileForest({
   perspective,
   onPerspectiveChange,
   filter,
+  filterTimeZone,
+  filterNow,
   onFilterChange,
   onClearFilter,
   archivedCount,
@@ -88,8 +94,29 @@ export function MobileForest({
     [active, state.nodes],
   )
   const filterActive = isNodeFilterActive(filter)
-  const visibleTasks = useMemo(() => filterNodes(tasks, filter), [filter, tasks])
-  const filterCounts = useMemo(() => countNodeFilters(tasks), [tasks])
+  const filterTimeActive = isNodeTimeFilterActive(filter)
+  const effectiveFilterNow = filterTimeActive ? filterNow : 0
+  const effectiveFilterTimeZone = filterTimeActive ? filterTimeZone : ''
+  const visibleTasks = useMemo(
+    () =>
+      filterActive
+        ? filterNodes(tasks, filter, {
+            now: effectiveFilterNow,
+            timeZone: effectiveFilterTimeZone,
+          })
+        : tasks,
+    [
+      effectiveFilterNow,
+      effectiveFilterTimeZone,
+      filter,
+      filterActive,
+      tasks,
+    ],
+  )
+  const filterCounts = useMemo(
+    () => countNodeFilters(tasks, { now: filterNow, timeZone: filterTimeZone }),
+    [filterNow, filterTimeZone, tasks],
+  )
   const quickActive = isActiveNewQuickFilter(filter)
   const quickCount = useMemo(
     () => filterNodes(tasks, ACTIVE_NEW_QUICK_FILTER).length,
@@ -112,7 +139,14 @@ export function MobileForest({
   const activeCount = counts.running + counts.queued
   const liveNow = useLiveClock(state.nodes.some((node) => node.status === 'running'))
   const [addingId, setAddingId] = useState<string | null>(null)
-  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}`
+  const forestRef = useRef<HTMLElement | null>(null)
+  useCardKeyboardNavigation({
+    enabled: Boolean(active) && visibleTasks.length > 0,
+    containerRef: forestRef,
+    preferredId: latestTask(visibleTasks)?.id ?? null,
+    preventScroll: false,
+  })
+  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}|${filter.timeRange}`
   const previousFilterRef = useRef(filterSignature)
   const [filterAnimation, setFilterAnimation] = useState<'on' | 'off' | null>(null)
   useEffect(() => {
@@ -236,7 +270,7 @@ export function MobileForest({
   }
 
   return (
-    <main className={`mobile-forest ${blurred ? 'is-blurred' : ''}`}>
+    <main ref={forestRef} className={`mobile-forest ${blurred ? 'is-blurred' : ''}`}>
       <nav className="mobile-tabs" aria-label="Views">
         <button
           type="button"

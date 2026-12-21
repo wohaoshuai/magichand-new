@@ -185,6 +185,15 @@ export function CollapseIcon(props: IconProps) {
   )
 }
 
+export function MonitorIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <rect x="2.8" y="4" width="14.4" height="9.6" rx="1.6" />
+      <path d="M7.4 16.4h5.2M10 13.6v2.8" />
+    </svg>
+  )
+}
+
 export function MoonIcon(props: IconProps) {
   return (
     <svg {...base(props)}>

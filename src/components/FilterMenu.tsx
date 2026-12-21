@@ -2,10 +2,12 @@ import { useEffect, useId, useRef, useState } from 'react'
 import {
   NODE_FILTER_KIND_OPTIONS,
   NODE_FILTER_STATUS_OPTIONS,
+  NODE_FILTER_TIME_OPTIONS,
   activeNodeFilterRuleCount,
   isNodeFilterActive,
   toggleNodeFilterKind,
   toggleNodeFilterStatus,
+  toggleNodeTimeRange,
   type NodeFilterCounts,
   type NodeFilterState,
 } from '../lib/node-filter'
@@ -23,9 +25,10 @@ interface FilterMenuProps {
 }
 
 /**
- * Consolidated node filter dropdown: status and node-type rules, combined
- * with OR inside each group and AND between groups. Lives in the top-right of
- * the desktop top bar and in the mobile tree header area.
+ * Consolidated node filter dropdown: status, node-type and time rules.
+ * Rules are OR-ed inside status/type and AND-ed across groups; time is a single
+ * preset whose Today boundary uses the configured (or browser) time zone.
+ * Lives in the top-right of the desktop top bar and in the mobile tree header.
  */
 export function FilterMenu({
   filter,
@@ -43,7 +46,6 @@ export function FilterMenu({
   const active = isNodeFilterActive(filter)
   const ruleCount = activeNodeFilterRuleCount(filter)
   const summary = `${visibleCount} of ${totalCount} ${totalCount === 1 ? 'node' : 'nodes'} shown`
-
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: PointerEvent) => {
@@ -183,11 +185,35 @@ export function FilterMenu({
             </div>
           </section>
 
-          <footer className="filter-menu__foot">
-            <span>
-              {active ? 'Status and type both apply' : 'No filters — every node is shown'}
-            </span>
-          </footer>
+          <section className="filter-menu__section" aria-label="Time">
+            <div className="filter-menu__section-head">
+              <span className="filter-menu__section-label">Time</span>
+              <span className="filter-menu__section-hint">By last update</span>
+            </div>
+            <div className="filter-menu__chips">
+              {NODE_FILTER_TIME_OPTIONS.map((option) => {
+                const selected = filter.timeRange === option.id
+                return (
+                  <button
+                    key={option.id}
+                    type="button"
+                    className={`filter-chip filter-chip--time-${option.id}${
+                      selected ? ' is-selected' : ''
+                    }`}
+                    aria-pressed={selected}
+                    onClick={() => onChange(toggleNodeTimeRange(filter, option.id))}
+                  >
+                    <span className="filter-chip__mark" aria-hidden="true">
+                      {selected && <CheckIcon size={10} />}
+                    </span>
+                    <span className="filter-chip__label">{option.label}</span>
+                    <span className="filter-chip__count">{counts.time[option.id]}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+
         </div>
       )}
     </div>

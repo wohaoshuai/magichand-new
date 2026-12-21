@@ -4,6 +4,7 @@ import {
   THINKING_PROMPTS,
   buildMindmapTree,
   descendantCount,
+  descendantCounts,
   foldedDescendants,
   formatMindmapMarkdown,
   insertThinkingPrompt,
@@ -89,6 +90,16 @@ describe('mindmap folding', () => {
       visibleNodesWithFolds(nodes, new Set(['root'])).map((item) => item.id),
     ).toEqual(['root'])
     expect(descendantCount(nodes, 'root')).toBe(4)
+  })
+
+  it('computes descendant counts for every node in one pass', () => {
+    const counts = descendantCounts(nodes)
+    for (const item of nodes) {
+      expect(counts.get(item.id)).toBe(descendantCount(nodes, item.id))
+    }
+    expect(counts.get('root')).toBe(4)
+    expect(counts.get('thought')).toBe(1)
+    expect(counts.get('child')).toBe(0)
   })
 })
 
