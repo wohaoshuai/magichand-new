@@ -173,26 +173,6 @@ magichand-new/
 
 只测 UI 时使用 `MAGICHAND_MODE=demo`；测试真实 DSH 时至少使用独立工作区和独立 DSH home，并且只分享给受信任的测试者。完整命令、风险、验证和清理步骤见 [public-testing.md](docs/public-testing.md)。
 
-## 当前主机部署（your-host.example）
-
-本机通过 nginx 把 `https://your-host.example/` 反代到 `127.0.0.1:4318`：
-
-- PM2 app：`magichand`，配置见 [`ecosystem.config.cjs`](ecosystem.config.cjs)；
-- 运行模式：`live`，工作区 `/workspace`，使用本机主 DSH home（共享本机 DSH 会话存储）；
-- 生产密码：`.magichand/auth.json`（git 忽略，scrypt 哈希）；修改密码仍只允许从 localhost；
-- nginx：`/etc/nginx/sites-available/example-site` 中 `your-host.example` 原上游是 `127.0.0.1:4000`（the host app），现改为 `127.0.0.1:4318`；`/api/events` 单独关闭 proxy buffering；
-- 旧应用进程仍在 `127.0.0.1:4000` 运行，nginx 配置备份在 `/workspace/nginx-backups/` 和主机上的 `/etc/nginx/sites-available/site.before-magichand`。
-
-更新代码后重启：
-
-```sh
-npm run build
-pm2 startOrReload ecosystem.config.cjs --only magichand --update-env
-pm2 logs magichand
-```
-
-回滚域名（需要本机 root 权限）：恢复 `/etc/nginx/sites-available/example-site` 的备份并 reload nginx；`magichand` 进程可以继续运行。
-
 ## API
 
 | 方法 | 路径 | 说明 |
@@ -219,7 +199,7 @@ pm2 logs magichand
 - 任务可观测性：节点卡片直接透出摘要 / 状态 / 运行活动；树胶囊显示每个 session 的实时状态与最新摘要；全局 Activity 面板汇总并行任务并支持跨树切换；手机端同步显示。
 - 输入：Continue 继承（busy 时仍可用，自动并行）、New tree、Note、节点 `＋` 行内添加（Thought / Ask agent）、Focus 添加子节点与 Ask agent、submit 后收拢、错误 toast、审批条。
 - 公网保护：单管理员密码（scrypt + 随机盐）、首次设置、修改密码、退出登录、HttpOnly session cookie、登录限速、Origin 白名单；无密码时拒绝非 loopback Host。
-- 生产部署：`https://your-host.example/` 经 nginx 反代到 `127.0.0.1:4318`，PM2 进程 `magichand` 使用 Live DSH；已通过公网验证密码登录、真实任务执行与 SSE 推送。
+- 生产运行：`npm run build` 后通过 `npm start`（或通用 [`ecosystem.config.cjs`](ecosystem.config.cjs) PM2 示例）在本机运行；公网入口需自行配置反向代理或隧道并启用密码保护。
 - 真实 DSH（隔离 home、`live`）：
   - prompt 执行，节点 running → done；
   - 同 session 继续，返回值带有上一轮上下文（`MAGICHAND_LIVE_OK_2`）；

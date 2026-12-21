@@ -1,17 +1,24 @@
 /* Text selection across the interface.
  *
- * The canvas background stays non-selectable so panning never paints a blue
- * selection, but the copy rendered on top of it (cards, summary text, session
- * pills, perspective pills) and all regular controls remain selectable.
+ * Controls (buttons, links, tabs, menu items) should not produce a text
+ * selection when clicked or dragged; activation is their only gesture. The
+ * pannable canvas background stays non-selectable too, while the content copy
+ * rendered on cards, pills and the Focus reader keeps native selection.
  */
 
 button,
+button *,
 a,
+a *,
 label,
+label *,
 summary,
-[role="button"] {
-  -webkit-user-select: text;
-  user-select: text;
+summary *,
+[role="button"],
+[role="button"] * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* Cards: the summary layer used to be pointer-events: none, which prevented
@@ -29,7 +36,8 @@ summary,
 .node-archive .task-card .task-summary *,
 .node-archive .node-pill,
 .mobile-task,
-.mobile-task .task-summary {
+.mobile-task .task-summary,
+.mobile-task .task-summary * {
   -webkit-touch-callout: default;
 }
 
@@ -42,7 +50,10 @@ summary,
 .node-archive .perspective-root-pill *,
 .node-archive .perspective-group-pill,
 .node-archive .perspective-group-pill *,
-.node-archive .empty-world-note {
+.node-archive .empty-world-note,
+.mobile-task,
+.mobile-task .task-summary,
+.mobile-task .task-summary * {
   -webkit-user-select: text;
   user-select: text;
 }
