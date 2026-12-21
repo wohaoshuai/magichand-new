@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import type { SessionRecord, TaskNode } from '../shared/types'
 import { clip, stripMarkdown } from '../shared/title'
+import { readContextCommand } from './context-command'
 
 function kindOf(node: TaskNode): TaskNode['kind'] {
   return node.kind ?? 'task'
@@ -11,7 +12,14 @@ export function boardPathFor(storeDir: string, sessionId: string): string {
   return path.join(storeDir, 'boards', `${sessionId}.md`)
 }
 
-function nodeBlock(node: TaskNode): string[] {
+export interface BoardChat {
+  id?: string
+  title?: string
+}
+
+export type BoardChatMap = Record<string, BoardChat>
+
+function nodeBlock(node: TaskNode, chats: BoardChatMap): string[] {
   const kind = kindOf(node)
   const lines: string[] = []
   const forkNote = node.forked ? ' · fork session' : ''
@@ -21,6 +29,12 @@ function nodeBlock(node: TaskNode): string[] {
   lines.push(
     `- id: \`${node.id}\` · parent: ${node.parentId ? `\`${node.parentId}\`` : 'root'} · exec: \`${node.execDshSessionId || '(pending)'}\``,
   )
+  const chat = node.execDshSessionId ? chats[node.execDshSessionId] : undefined
+  if (chat?.id) {
+    lines.push(
+      `- chat: \`${chat.id}\`${chat.title ? ` — ${clip(stripMarkdown(chat.title), 80)}` : ''}`,
+    )
+  }
   if (node.summary) lines.push(`- intent: ${stripMarkdown(node.summary)}`)
   if (kind === 'thought' || kind === 'note') {
     lines.push(`- content: ${stripMarkdown(node.prompt)}`)
@@ -66,24 +80,43 @@ function nodeBlock(node: TaskNode): string[] {
 
 /**
  * A shared Markdown snapshot of one Magic Hand tree, written under the store
- * directory so every Cohub/DSH chat working in the same workspace can read the
+ * directory so every DSH session working in the same workspace can read the
  * current statuses, partial results and sibling activity on demand instead of
  * receiving a stale prompt snapshot on every turn.
  */
-export function renderTreeBoard(session: SessionRecord, nodes: TaskNode[]): string {
+export interface TreeBoardOptions {
+  chats?: BoardChatMap
+  storeDir?: string
+  helperPath?: string
+}
+
+export function renderTreeBoard(
+  session: SessionRecord,
+  nodes: TaskNode[],
+  options: TreeBoardOptions = {},
+): string {
   const updated = new Date().toISOString()
   const active = nodes.filter((node) => node.status === 'running' || node.status === 'queued')
+  const chats = options.chats ?? {}
   const lines: string[] = [
     `# Tree board: ${stripMarkdown(session.title)}`,
     '',
     `- tree (Magic Hand session): \`${session.id}\``,
-    `- main DSH / Cohub session: \`${session.dshSessionId}\``,
+    `- main DSH session: \`${session.dshSessionId}\``,
     `- updated: ${updated}`,
     `- nodes: ${nodes.length} total, ${active.length} active`,
     '',
     'This file is refreshed whenever the tree changes. Read it to coordinate with other tasks in the same tree: it lists every node, current status, partial results while a task is still running, full outcomes, todos and recent tool activity.',
     '',
   ]
+  if (options.storeDir && options.helperPath) {
+    lines.push(
+      'Need more than this summary? Pull only what you need:',
+      `- Full node context (prompt, full result, todos, activity) via the workspace helper: \`${readContextCommand(options.storeDir, options.helperPath)}\``,
+      '- If a node lists a chat id, read that chat\'s original turns with the platform adapter when more detail is needed.',
+      '',
+    )
+  }
   if (active.length > 0) {
     lines.push('## Active tasks right now', '')
     for (const node of active) {
@@ -102,25 +135,39 @@ export function renderTreeBoard(session: SessionRecord, nodes: TaskNode[]): stri
   }
   lines.push('## All nodes', '')
   for (const node of nodes) {
-    lines.push(...nodeBlock(node), '')
+    lines.push(...nodeBlock(node, chats), '')
   }
   return `${lines.join('\n').trimEnd()}\n`
+}
+
+export interface WriteTreeBoardsOptions {
+  chats?: BoardChatMap
+  helperPath?: string
 }
 
 export function writeTreeBoards(
   storeDir: string,
   sessions: SessionRecord[],
   nodes: TaskNode[],
+  options: WriteTreeBoardsOptions = {},
 ): void {
   const dir = path.join(storeDir, 'boards')
   try {
     fs.mkdirSync(dir, { recursive: true })
+    const chats = options.chats ?? {}
     for (const session of sessions) {
       if (session.archivedAt) continue
       const list = nodes.filter((node) => node.sessionId === session.id)
       const file = path.join(dir, `${session.id}.md`)
       const temp = `${file}.${process.pid}.tmp`
-      fs.writeFileSync(temp, renderTreeBoard(session, list))
+      fs.writeFileSync(
+        temp,
+        renderTreeBoard(session, list, {
+          chats,
+          storeDir,
+          helperPath: options.helperPath,
+        }),
+      )
       fs.renameSync(temp, file)
     }
   } catch (error) {

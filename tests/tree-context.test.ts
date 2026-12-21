@@ -138,6 +138,14 @@ describe('session tree context', () => {
     expect(seededWithBoard).toContain('Follow up inside the fork')
     expect(seededWithBoard).toContain('Live tree board: /workspace/.magichand/boards/sess_1.md')
     expect(seededWithBoard).not.toContain('Parallel execution')
+    const withCommand = buildNodePrompt(followUp, session, tree, {
+      forked: true,
+      sessionSeeded: true,
+      boardPath: '/workspace/.magichand/boards/sess_1.md',
+      contextCommand: 'node /repo/scripts/read-context.mjs --store /workspace/.magichand <nodeId>',
+    })
+    expect(withCommand).toContain('Need another node\'s full result or context')
+    expect(withCommand).toContain('scripts/read-context.mjs')
     // A fresh fork still receives the full parallel context and board pointer.
     const fresh = buildNodePrompt(followUp, session, tree, {
       forked: true,
@@ -187,5 +195,54 @@ describe('session tree context', () => {
     expect(taskContext).toContain('[Magic Hand project map — tree context]')
     expect(taskContext).toContain('--- USER TASK ---')
     expect(taskContext).toContain('Main follow-up')
+  })
+
+  it('re-injects current tree context when an idle pool fork is reused for another branch', () => {
+    const running = node('running', {
+      kind: 'task',
+      parentId: 'root',
+      status: 'running',
+      prompt: 'Refactor the parser',
+    })
+    const completed = node('completed', {
+      kind: 'task',
+      parentId: 'root',
+      status: 'done',
+      title: 'Done work',
+      outcome: 'Finished the settings screen',
+    })
+    const pooled = node('pooled', {
+      kind: 'task',
+      parentId: 'root',
+      status: 'queued',
+      prompt: 'Now update the dashboard',
+    })
+    const tree = [root, completed, running, pooled]
+    const prompt = buildNodePrompt(pooled, session, tree, {
+      forked: true,
+      sessionSeeded: true,
+      poolReused: true,
+      activeNodes: [running],
+      boardPath: '/workspace/.magichand/boards/sess_1.md',
+    })
+    expect(prompt).toContain('[Magic Hand project map — parallel task]')
+    expect(prompt).toContain('[Parallel execution — inherited DSH session]')
+    expect(prompt).toContain('[Reused parallel session]')
+    expect(prompt).toContain('Active tasks in this project right now')
+    expect(prompt).toContain('Refactor the parser')
+    expect(prompt).toContain('Finished the settings screen')
+    expect(prompt).toContain('Node position:')
+    expect(prompt).toContain('/workspace/.magichand/boards/sess_1.md')
+    expect(prompt).toContain('Now update the dashboard')
+    const withCommand = buildNodePrompt(pooled, session, tree, {
+      forked: true,
+      sessionSeeded: true,
+      poolReused: true,
+      activeNodes: [running],
+      boardPath: '/workspace/.magichand/boards/sess_1.md',
+      contextCommand: 'node /repo/scripts/read-context.mjs --store /workspace/.magichand <nodeId>',
+    })
+    expect(withCommand).toContain('Need another node\'s full result or context')
+    expect(withCommand).toContain('scripts/read-context.mjs')
   })
 })

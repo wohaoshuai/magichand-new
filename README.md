@@ -54,7 +54,7 @@ npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前
 - **自由 mind map**：thought 节点可以连续添加、形成分支，树忙时也能加；之后在 Focus 里点 **Ask agent about this node**，或在下一次任务/note 触发时，agent 会看到整棵树的 outline 和该节点位置（祖先、兄弟、子节点、thought）。
 - **结果节点**：agent 把独立的表格用 `magic-table` 围栏标出，应用解析后把它提升为独立的 result node；画布卡片显示迷你表格，Focus 显示完整表格。
 - **人类 note**：输入框切到 **Note**，或通过节点 `＋` 的 **Ask agent** 创建。它不会被当前 turn 卡住：优先复用空闲的继承 session，否则立即开一个带树上下文的 fork DSH session 并行读取；如果 agent 认为需要行动，回复会成为该 note 的 result；如果不需要，回复 `No action needed.`。
-- **连续输入 / 并行继承 session**：树里有任务运行时，Continue、Note、节点 `＋` 的 Ask agent 仍然可用，不阻塞下一条 request。执行时若首选 DSH session 正忙（或重启后不可恢复），自动新建继承足够上下文的 fork session：prompt 包含完整 tree outline/路径、近期完成节点的 outcome/result、当前 active tasks 列表，并要求 agent 先判断能否安全并行（有冲突就不做冲突修改并说明需要等待什么）。fork session 建立后，后续节点直接复用该对话历史，不再每轮重复注入整棵树；节点卡片以 `⇢` 标记、Focus 显示 `Parallel session`；同一棵树的所有分支仍共享同一 UI 树和 `parentId` 结构。服务端还会把每棵树的状态实时写到 `.magichand/boards/<tree>.md`（Live tree board），并在首个 fork prompt 里给出路径，方便并行 task 读取最新进度和部分结果。
+- **连续输入 / 并行继承 session**：树里有任务运行时，Continue、Note、节点 `＋` 的 Ask agent 仍然可用，不阻塞下一条 request。执行时若首选 DSH session 正忙（或重启后不可恢复），优先复用树里空闲的 fork session，没有空闲槽位时最多新建 `MAGICHAND_MAX_FORK_SESSIONS` 个并行 fork，超出的任务排队等待；新 fork 继承足够上下文：prompt 包含完整 tree outline/路径、近期完成节点的 outcome/result、当前 active tasks 列表，并要求 agent 先判断能否安全并行（有冲突就不做冲突修改并说明需要等待什么）。fork session 建立后，后续节点直接复用该对话历史，不再每轮重复注入整棵树；节点卡片以 `⇢` 标记、Focus 显示 `Parallel session`；同一棵树的所有分支仍共享同一 UI 树和 `parentId` 结构。服务端还会把每棵树的状态实时写到 `.magichand/boards/<tree>.md`（Live tree board），并在首个 fork prompt 里给出路径，方便并行 task 读取最新进度和部分结果。
 - **重启不 fail task、自动续跑**：服务优雅停止或意外崩溃时，正在运行的任务会保存为「等待继续」的排队状态，不会被标成失败或取消；重启后自动续跑。续跑优先复用原 DSH session（启动时已 `session/resume`），原 session 不可用时自动 fork 并带上树上下文、已保存的部分输出、最近 activity 和 todo 状态；已完成或真正失败的任务不受影响。历史遗留的 interrupted 节点在 Focus 里提供 **Continue interrupted task**（`POST /api/nodes/:id/continue`），从保存的进度继续而不是从头重跑；归档树里的排队/中断任务保持暂停，恢复归档后继续。恢复前后同一节点可再次派发（Re-evaluate / Continue / Retry 不会被旧的去重锁卡住）。
 - **树位置上下文**：note 以及包含 thought / 分支的普通任务会带 `[Magic Hand project map]` 前导，包含完整树 outline（`◆` 标出当前节点）和 root → … → 当前节点的路径；agent 据此判断用户想做什么。
 - **Continue** 继承当前树的 DSH session；从底部输入框新建的普通任务默认指向最近一个 task / note / thought（结果节点不改变对话链）。
@@ -157,6 +157,7 @@ magichand-new/
 | `MAGICHAND_PROVIDER` | `deepseek-official` | SDK `initialize.provider` |
 | `MAGICHAND_MODEL` | `deepseek-flash` | SDK `initialize.model` |
 | `MAGICHAND_EFFORT` | `high` | SDK `reasoningEffort` |
+| `MAGICHAND_MAX_FORK_SESSIONS` | `3` | 每棵树最多并发运行的 fork 会话数；超出的排队任务等空闲槽位释放后再派发 |
 | `MAGICHAND_WORKDIR` | API 进程 cwd | DSH session 的工作目录 |
 | `MAGICHAND_STORE_DIR` | `.magichand/` | 本地状态目录（demo/live 分文件保存） |
 | `MAGICHAND_AUTH_FILE` | `.magichand/auth.json` | 单管理员密码哈希文件 |

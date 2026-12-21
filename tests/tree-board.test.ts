@@ -69,6 +69,30 @@ describe('tree board', () => {
     expect(board).toContain('write tests')
   })
 
+  it('lists mapped chat ids and the on-demand context helper', () => {
+    const done = node('task_done', {
+      execDshSessionId: 'session-fork-1',
+      forked: true,
+      result: 'Done result',
+    })
+    const board = renderTreeBoard(session, [done], {
+      chats: {
+        'session-fork-1': { id: 'chat-fork-1', title: 'Sibling chat' },
+      },
+      storeDir: '/tmp/magichand-store',
+      helperPath: '/repo/scripts/read-context.mjs',
+    })
+    expect(board).toContain('- chat: `chat-fork-1` — Sibling chat')
+    expect(board).toContain("node /repo/scripts/read-context.mjs --store /tmp/magichand-store '<nodeId>'")
+    expect(board).toContain('If a node lists a chat id')
+    const unmapped = renderTreeBoard(session, [node('task_no_chat')], {
+      chats: {},
+      storeDir: '/tmp/magichand-store',
+      helperPath: '/repo/scripts/read-context.mjs',
+    })
+    expect(unmapped).not.toContain('- chat:')
+  })
+
   it('renders result tables for artifacts', () => {
     const table = node('table_1', {
       kind: 'artifact',

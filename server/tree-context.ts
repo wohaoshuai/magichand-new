@@ -150,6 +150,12 @@ export interface NodePromptOptions {
    * node, so its conversation already holds the same outline and history.
    */
   sessionSeeded?: boolean
+  /**
+   * True when an idle session from the tree's worker pool is reused outside
+   * the preferred ancestor chain. Its conversation may belong to another
+   * branch, so the full current tree context must be re-injected.
+   */
+  poolReused?: boolean
   /** Other nodes queued/running in this project tree at dispatch time. */
   activeNodes?: TaskNode[]
   /** True when the node is continuing after a server restart. */
@@ -158,6 +164,8 @@ export interface NodePromptOptions {
   reusedSession?: boolean
   /** Absolute path to the live tree board shared through the workspace. */
   boardPath?: string
+  /** Command template for reading one node's full context on demand. */
+  contextCommand?: string
 }
 
 export function needsTreeContext(
@@ -274,6 +282,13 @@ function buildRecentContext(nodes: TaskNode[], focusId: string): string {
   ].join('\n')
 }
 
+function buildPoolReuseNotice(): string {
+  return [
+    '[Reused parallel session]',
+    'This node is routed to an idle session from the same tree that already handled other work. Do not assume its earlier conversation belongs to the current task. Use the current tree context, active tasks and live tree board below as the source of truth; ignore stale plans from earlier branches and work only on the current node.',
+  ].join('\n')
+}
+
 function buildResumeBlock(node: TaskNode, reusedSession: boolean): string {
   const stoppedByUser = node.resumeReason === 'stopped'
   const lines = stoppedByUser
@@ -330,26 +345,42 @@ export function buildNodePrompt(
 ): string {
   const forked = Boolean(options.forked)
   const seeded = Boolean(options.sessionSeeded)
-  const freshFork = forked && !seeded
+  const poolReused = Boolean(options.poolReused)
+  const freshFork = forked && (!seeded || poolReused)
+  const parallelDispatch = freshFork || poolReused
   const resuming = Boolean(options.resume)
   const reusedSession = options.reusedSession !== false
   const revised = (node.inputRevision ?? 0) > 0
   // A seeded fork session (and the main session) already carries earlier
   // conversation turns. Only inject the full tree context when this session
-  // has never seen it, or when the run resumes / the user revised the input.
-  if (seeded && !resuming && !revised && kindOf(node) !== 'note') {
-    return options.boardPath
-      ? `${node.prompt}\n\n[This session already has the tree context in earlier turns. Live tree board: ${options.boardPath}]`
-      : node.prompt
+  // has never seen it, or when the run resumes / the user revised the input /
+  // the session is borrowed from the fork pool for another branch.
+  if (seeded && !poolReused && !resuming && !revised && kindOf(node) !== 'note') {
+    const notes: string[] = []
+    if (options.boardPath) {
+      notes.push(
+        `[This session already has the tree context in earlier turns. Live tree board: ${options.boardPath} — refresh it before acting if other tasks may have landed new results.]`,
+      )
+    }
+    if (options.contextCommand) {
+      notes.push(
+        `[Need another node's full result or context? Read it on demand, only if needed: ${options.contextCommand}]`,
+      )
+    }
+    return notes.length > 0 ? `${node.prompt}\n\n${notes.join('\n')}` : node.prompt
   }
-  if (!resuming && !forked && !revised && !needsTreeContext(node, sessionNodes)) return node.prompt
+  if (!resuming && !forked && !poolReused && !revised && !needsTreeContext(node, sessionNodes)) {
+    return node.prompt
+  }
   const context = buildSessionTreeContext(sessionNodes, node.id, session.title)
   const blocks: string[] = []
   if (resuming) {
     blocks.push(buildResumeBlock(node, reusedSession))
-    if (forked) blocks.push(buildActiveTasks(options.activeNodes ?? []))
-  } else if (freshFork) {
+    if (forked || poolReused) blocks.push(buildActiveTasks(options.activeNodes ?? []))
+    if (poolReused) blocks.push(buildPoolReuseNotice())
+  } else if (parallelDispatch) {
     blocks.push(buildParallelNotice(options.activeNodes ?? []))
+    if (poolReused) blocks.push(buildPoolReuseNotice())
   }
   blocks.push(context)
   if (options.boardPath) {
@@ -357,10 +388,15 @@ export function buildNodePrompt(
       `Live tree board (all nodes, current statuses, partial results; read or refresh it when coordinating with parallel tasks): ${options.boardPath}`,
     )
   }
+  if (options.contextCommand) {
+    blocks.push(
+      `Need another node's full result or context (beyond the summary above)? Read one node on demand, only if needed: ${options.contextCommand}`,
+    )
+  }
   blocks.push(
     'Runtime note: do not run pm2 restart/reload or stop the Magic Hand server from inside a task — it terminates your own DSH session and any parallel tasks. If backend code needs a restart to take effect, finish the task and report that a restart is pending.',
   )
-  if (freshFork) {
+  if (parallelDispatch) {
     const recent = buildRecentContext(sessionNodes, node.id)
     if (recent) blocks.push(recent)
   }
@@ -372,7 +408,7 @@ export function buildNodePrompt(
       ? node.resumeReason === 'stopped'
         ? '[Magic Hand project map — continuation · human node]'
         : '[Magic Hand project map — continuation after restart · human node]'
-      : freshFork
+      : parallelDispatch
         ? '[Magic Hand project map — parallel human node]'
         : '[Magic Hand project map — human node]'
     return [
@@ -389,7 +425,7 @@ export function buildNodePrompt(
     ? forked
       ? '[Magic Hand project map — continuation after restart · parallel session]'
       : '[Magic Hand project map — continuation after restart]'
-    : freshFork
+    : parallelDispatch
       ? '[Magic Hand project map — parallel task]'
       : '[Magic Hand project map — tree context]'
   return [

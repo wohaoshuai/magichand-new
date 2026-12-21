@@ -31,6 +31,8 @@ import {
   resolveWorkspaceFile,
 } from './files'
 import { parseMapResult } from './map-protocol'
+import { defaultContextHelper, readContextCommand } from './context-command'
+import { buildNodeContext } from './node-context'
 import {
   buildRuntime,
   isSupervisorManaged,
@@ -42,6 +44,8 @@ import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
+/** Workspace helper agents can run to read one node's full context on demand. */
+const CONTEXT_HELPER = defaultContextHelper(ROOT)
 try {
   // Optional local overrides. Existing shell variables win, matching Node's
   // --env-file semantics; an absent file is not an error.
@@ -66,6 +70,12 @@ const MODEL = process.env.MAGICHAND_MODEL ?? 'deepseek-flash'
 const EFFORT = process.env.MAGICHAND_EFFORT ?? 'high'
 const WORKDIR = path.resolve(process.env.MAGICHAND_WORKDIR ?? process.cwd())
 const DEBUG_DSH = process.env.MAGICHAND_DEBUG_DSH === '1'
+// Keep parallel forks bounded per tree; extra queued tasks wait for a free
+// slot instead of opening another fork session for every request.
+const MAX_FORK_SESSIONS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_MAX_FORK_SESSIONS ?? '3', 10)
+  return Number.isFinite(raw) && raw >= 0 ? raw : 3
+})()
 
 let accessGate: AccessGate
 let store: ForestStore
@@ -114,7 +124,9 @@ function scheduleBoardSync(): void {
   boardSyncTimer = setTimeout(() => {
     boardSyncTimer = null
     if (!store) return
-    writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes)
+    writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+      helperPath: CONTEXT_HELPER,
+    })
   }, 150)
 }
 
@@ -446,7 +458,15 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     sessionNodes,
     busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions]),
     unavailableDshSessionIds: unavailableDshSessions,
+    maxForkSessions: MAX_FORK_SESSIONS,
   })
+  if (plan.queued) {
+    // Every parallel slot in this tree is busy. Leave the node queued; a
+    // finishing turn triggers scheduleQueuePump() and it will be retried
+    // against the newly idle session instead of opening another fork.
+    dispatchingNodes.delete(node.id)
+    return
+  }
   const updated = store.updateNode(node.id, {
     execDshSessionId: plan.dshSessionId,
     forked: plan.forked,
@@ -454,25 +474,35 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   const reusedInterruptedSession =
     resuming && Boolean(node.execDshSessionId) && plan.dshSessionId === node.execDshSessionId
   // A fork session that already executed an earlier node carries the tree
-  // context in its own conversation; only a brand-new fork needs the full
-  // outline, parallel notice and recent-results injection.
+  // context in its own conversation; only a brand-new fork or a pooled reuse
+  // from another branch needs the full outline, parallel notice and recent
+  // results injection.
   const seededForkSession =
     plan.forked &&
+    !plan.poolReused &&
     sessionNodes.some(
       (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
     )
   // Make sure the shared board exists before the agent is pointed at it.
-  writeTreeBoards(STORE_DIR, [session], store.state.nodes)
+  writeTreeBoards(STORE_DIR, [session], store.state.nodes, {
+    helperPath: CONTEXT_HELPER,
+  })
   const prompt = buildNodePrompt(updated, session, sessionNodes, {
     forked: plan.forked,
     sessionSeeded: seededForkSession,
+    poolReused: plan.poolReused,
     activeNodes: plan.activeNodes,
     resume: resuming,
     reusedSession: resuming ? reusedInterruptedSession : undefined,
     boardPath: boardPathFor(STORE_DIR, session.id),
+    contextCommand: readContextCommand(STORE_DIR, CONTEXT_HELPER),
   })
-  const forkFromSessionId =
-    plan.dshSessionId !== plan.preferredDshSessionId ? plan.preferredDshSessionId : undefined
+  const existingSession =
+    plan.dshSessionId === session.dshSessionId ||
+    sessionNodes.some(
+      (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
+    )
+  const forkFromSessionId = existingSession ? undefined : plan.preferredDshSessionId
   markActiveNode(plan.dshSessionId, node.id)
   bridge
     .prompt(plan.dshSessionId, prompt, { forkFromSessionId })
@@ -585,7 +615,9 @@ async function bootstrap(): Promise<void> {
   }
 
   store = new ForestStore(path.join(STORE_DIR, 'state.live.json'), runtimeBase('live', 'Local DSH'))
-  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes)
+  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+    helperPath: CONTEXT_HELPER,
+  })
   store.subscribe(broadcast)
 
   bridge.onNotification = handleRuntimeNotification
@@ -706,6 +738,22 @@ function createApp(): express.Express {
 
   app.get('/api/state', (_request, response) => {
     response.json(store.state)
+  })
+
+  /** Read one node's full context (result, prompt, todos, chat id) on demand. */
+  app.get('/api/nodes/:id/context', (request, response, next) => {
+    try {
+      const context = buildNodeContext({
+        state: store.state,
+        nodeId: request.params.id,
+        storeDir: STORE_DIR,
+        helperPath: CONTEXT_HELPER,
+      })
+      if (!context) throw new HttpError(404, 'Node not found.')
+      response.json(context)
+    } catch (error) {
+      next(error)
+    }
   })
 
   /**
