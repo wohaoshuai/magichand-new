@@ -23,8 +23,21 @@ import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
 import { planExecution } from './dispatch-plan'
+import {
+  defaultFileRoots,
+  fileKindFor,
+  rawContentType,
+  readFilePreview,
+  resolveWorkspaceFile,
+} from './files'
 import { parseMapResult } from './map-protocol'
+import {
+  buildRuntime,
+  isSupervisorManaged,
+  launchRestartHelper,
+} from './runtime-restart'
 import { buildNodePrompt } from './tree-context'
+import { boardPathFor, writeTreeBoards } from './tree-board'
 import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -39,7 +52,7 @@ try {
   }
 }
 const PORT = Number(process.env.PORT ?? 4318)
-const HOST = '127.0.0.1'
+const HOST = process.env.MAGICHAND_HOST ?? '127.0.0.1'
 const MODE_ENV = (process.env.MAGICHAND_MODE ?? 'auto').toLowerCase() as 'auto' | 'live' | 'demo'
 const STORE_DIR = process.env.MAGICHAND_STORE_DIR
   ? path.resolve(process.env.MAGICHAND_STORE_DIR)
@@ -71,6 +84,9 @@ const sseClients = new Set<Response>()
 const dispatchingNodes = new Set<string>()
 let queuePumpScheduled = false
 let shuttingDown = false
+let restartRequested = false
+/** Set in main(); builds/restarts the server after the HTTP response is sent. */
+let restartRuntime: (() => void) | null = null
 
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
@@ -90,6 +106,18 @@ function cleanError(error: unknown): string {
   return clip(message, 400)
 }
 
+let boardSyncTimer: NodeJS.Timeout | null = null
+
+/** Refresh the shared tree boards after state changes (debounced). */
+function scheduleBoardSync(): void {
+  if (boardSyncTimer) return
+  boardSyncTimer = setTimeout(() => {
+    boardSyncTimer = null
+    if (!store) return
+    writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes)
+  }, 150)
+}
+
 function broadcast(): void {
   const payload = `event: state\ndata: ${JSON.stringify(store.state)}\n\n`
   for (const client of sseClients) {
@@ -99,6 +127,7 @@ function broadcast(): void {
       sseClients.delete(client)
     }
   }
+  scheduleBoardSync()
   scheduleQueuePump()
 }
 
@@ -410,10 +439,11 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     return
   }
   const resuming = node.resumeRequested === true
+  const sessionNodes = store.sessionsFor(session.id)
   const plan = planExecution({
     node,
     session,
-    sessionNodes: store.sessionsFor(session.id),
+    sessionNodes,
     busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions]),
     unavailableDshSessionIds: unavailableDshSessions,
   })
@@ -423,15 +453,29 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   })
   const reusedInterruptedSession =
     resuming && Boolean(node.execDshSessionId) && plan.dshSessionId === node.execDshSessionId
-  const prompt = buildNodePrompt(updated, session, store.sessionsFor(session.id), {
+  // A fork session that already executed an earlier node carries the tree
+  // context in its own conversation; only a brand-new fork needs the full
+  // outline, parallel notice and recent-results injection.
+  const seededForkSession =
+    plan.forked &&
+    sessionNodes.some(
+      (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
+    )
+  // Make sure the shared board exists before the agent is pointed at it.
+  writeTreeBoards(STORE_DIR, [session], store.state.nodes)
+  const prompt = buildNodePrompt(updated, session, sessionNodes, {
     forked: plan.forked,
+    sessionSeeded: seededForkSession,
     activeNodes: plan.activeNodes,
     resume: resuming,
     reusedSession: resuming ? reusedInterruptedSession : undefined,
+    boardPath: boardPathFor(STORE_DIR, session.id),
   })
+  const forkFromSessionId =
+    plan.dshSessionId !== plan.preferredDshSessionId ? plan.preferredDshSessionId : undefined
   markActiveNode(plan.dshSessionId, node.id)
   bridge
-    .prompt(plan.dshSessionId, prompt)
+    .prompt(plan.dshSessionId, prompt, { forkFromSessionId })
     .then((receipt) => {
       // Stop may have detached this run while the prompt RPC was in flight.
       if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
@@ -541,6 +585,7 @@ async function bootstrap(): Promise<void> {
   }
 
   store = new ForestStore(path.join(STORE_DIR, 'state.live.json'), runtimeBase('live', 'Local DSH'))
+  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes)
   store.subscribe(broadcast)
 
   bridge.onNotification = handleRuntimeNotification
@@ -624,10 +669,15 @@ function createApp(): express.Express {
   app.disable('x-powered-by')
   app.use(express.json({ limit: '256kb' }))
   app.use(express.urlencoded({ extended: false, limit: '16kb' }))
+  const frameAncestors = (process.env.MAGICHAND_FRAME_ANCESTORS ?? '').trim()
   app.use((_request, response, next) => {
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Referrer-Policy', 'no-referrer')
-    response.setHeader('X-Frame-Options', 'DENY')
+    if (frameAncestors) {
+      response.setHeader('Content-Security-Policy', `frame-ancestors ${frameAncestors}`)
+    } else {
+      response.setHeader('X-Frame-Options', 'DENY')
+    }
     next()
   })
   app.use(accessGate.middleware)
@@ -656,6 +706,41 @@ function createApp(): express.Express {
 
   app.get('/api/state', (_request, response) => {
     response.json(store.state)
+  })
+
+  /**
+   * Rebuild the frontend and restart the local server. The HTTP response is
+   * flushed before shutdown; a detached helper starts the new process after
+   * this one exits so the restart also works without pm2/systemd. Tasks that
+   * were running are saved as queued and resume on the next boot.
+   */
+  app.post('/api/runtime/restart', async (request, response, next) => {
+    try {
+      if (!restartRuntime) {
+        throw new HttpError(503, 'The local API is still starting. Try again in a moment.')
+      }
+      if (shuttingDown) throw new HttpError(409, 'The server is already shutting down.')
+      if (restartRequested) throw new HttpError(409, 'A restart is already in progress.')
+      const body = (request.body ?? {}) as { build?: unknown }
+      const shouldBuild = body.build !== false
+      restartRequested = true
+      let buildOutput = ''
+      if (shouldBuild) {
+        const outcome = await buildRuntime({ root: ROOT })
+        if (!outcome.ok) {
+          restartRequested = false
+          throw new HttpError(500, `Build failed; the server was not restarted.\n${outcome.output}`)
+        }
+        buildOutput = outcome.output
+      }
+      response.once('finish', () => {
+        setTimeout(() => restartRuntime?.(), 120).unref()
+      })
+      response.json({ ok: true, restarting: true, built: shouldBuild, buildOutput })
+    } catch (error) {
+      restartRequested = false
+      next(error)
+    }
   })
 
   app.get('/api/events', (request, response) => {
@@ -948,12 +1033,57 @@ function createApp(): express.Express {
     }
   })
 
+  const fileRoots = defaultFileRoots(WORKDIR)
+
+  app.get('/api/files', async (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      const preview = await readFilePreview(resolved.logicalPath)
+      response.json(preview)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/files/raw', (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      const stat = fs.statSync(resolved.realPath)
+      if (!stat.isFile()) throw new HttpError(400, 'That path is a directory.')
+      const contentType = rawContentType(resolved.logicalPath, fileKindFor(resolved.logicalPath))
+      const download = request.query.download === '1'
+      const fileName = path.basename(resolved.logicalPath)
+      const asciiName = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+      response.setHeader('Content-Type', contentType)
+      response.setHeader(
+        'Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      )
+      response.sendFile(resolved.realPath, { dotfiles: 'allow' })
+    } catch (error) {
+      next(error)
+    }
+  })
+
   const dist = path.join(ROOT, 'dist')
   const indexHtml = path.join(dist, 'index.html')
   if (fs.existsSync(indexHtml)) {
     app.use(express.static(dist, { index: false }))
     app.get(/^(?!\/api).*/, (_request, response) => {
-      response.sendFile(indexHtml)
+      // dist may live under a dot-prefixed directory; allow that fixed path.
+      response.sendFile(indexHtml, { dotfiles: 'allow' })
     })
   } else {
     app.get('/', (_request, response) => {
@@ -1020,6 +1150,15 @@ async function main(): Promise<void> {
     bridge?.close()
     server.close(() => process.exit(0))
     setTimeout(() => process.exit(0), 1_500).unref()
+  }
+  restartRuntime = () => {
+    if (!shuttingDown && !isSupervisorManaged()) {
+      const launched = launchRestartHelper({ root: ROOT, pid: process.pid })
+      if (!launched) {
+        console.error('[magichand] restart helper could not be launched; exiting without restart')
+      }
+    }
+    shutdown()
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)

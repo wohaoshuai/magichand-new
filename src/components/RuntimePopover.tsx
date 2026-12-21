@@ -10,6 +10,7 @@ import type { Theme, ThemePreference } from '../lib/theme'
 import { BloomDensityControl } from './BloomDensityControl'
 import { CardSizeControl } from './CardSizeControl'
 import { CloseIcon } from './Icons'
+import { RuntimeRestartSection } from './RuntimeRestartSection'
 import { TextSizeControl } from './TextSizeControl'
 import { ThemeToggle } from './ThemeToggle'
 
@@ -245,6 +246,7 @@ export function RuntimePopover({
             ? 'A tree is a shared map of prompts, human notes, and agent results in one DSH session. Continuing a tree keeps the session; a new tree starts a separate DSH session.'
             : 'Prompts are simulated locally. Set MAGICHAND_MODE=live and restart to send tasks to the local DSH SDK.'}
         </p>
+        <RuntimeRestartSection />
         <a className="runtime-card__manage" href="/__gate">
           <span>Password &amp; access</span>
           <span aria-hidden="true">→</span>
