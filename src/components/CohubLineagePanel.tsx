@@ -11,13 +11,12 @@ import {
   type CohubIdentity,
   type TreeLineageChat,
 } from '../lib/cohub'
-import { CloseIcon, CopyIcon } from './Icons'
+import { CopyIcon } from './Icons'
 import '../cohub.css'
 
-interface CohubLineagePanelProps {
+interface CohubLineageSectionProps {
   session: SessionRecord
   nodes: TaskNode[]
-  onClose: () => void
 }
 
 function formatWhen(iso: string | null | undefined): string {
@@ -76,8 +75,11 @@ function chatStatus(chat: TreeLineageChat): TaskStatus | null {
   return null
 }
 
-/** Drawer that maps one Magic Hand tree onto its Cohub chats and forks. */
-export function CohubLineagePanel({ session, nodes, onClose }: CohubLineagePanelProps) {
+/**
+ * Collapsible Cohub chat lineage for the selected tree, embedded in the
+ * Runtime popover so the main canvas and top bar stay uncluttered.
+ */
+export function CohubLineageSection({ session, nodes }: CohubLineageSectionProps) {
   const [identity, setIdentity] = useState<CohubIdentity | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(true)
@@ -113,14 +115,6 @@ export function CohubLineagePanel({ session, nodes, onClose }: CohubLineagePanel
       controller.abort()
     }
   }, [refresh, treeSignature])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
 
   const lineage = useMemo(
     () => (identity ? buildTreeLineage(session, nodes, identity) : null),
@@ -192,12 +186,7 @@ export function CohubLineagePanel({ session, nodes, onClose }: CohubLineagePanel
         </div>
 
         <div className="cohub-chat__ids">
-          {idRow(
-            chat.dshSessionId,
-            'DSH session',
-            chat.dshSessionId,
-            'No session',
-          )}
+          {idRow(chat.dshSessionId, 'DSH session', chat.dshSessionId, 'No session')}
           {idRow(
             chat.dshSessionId,
             'Cohub chat',
@@ -228,10 +217,7 @@ export function CohubLineagePanel({ session, nodes, onClose }: CohubLineagePanel
           <ul className="cohub-chat__nodes" aria-label="Nodes in this chat">
             {chat.nodes.map((node) => (
               <li key={node.id} className="cohub-node">
-                <span
-                  className={`status-dot ${statusDotClass(node.status)}`}
-                  aria-hidden="true"
-                />
+                <span className={`status-dot ${statusDotClass(node.status)}`} aria-hidden="true" />
                 <span className="cohub-node__title" title={node.title}>
                   {stripMarkdown(node.title || node.prompt || node.id)}
                 </span>
@@ -245,69 +231,49 @@ export function CohubLineagePanel({ session, nodes, onClose }: CohubLineagePanel
   }
 
   return (
-    <div className="activity-layer cohub-lineage-layer">
-      <button
-        type="button"
-        className="activity-catcher"
-        aria-label="Close Cohub lineage"
-        onClick={onClose}
-      />
-      <aside
-        className="activity-card cohub-panel"
-        role="dialog"
-        aria-modal="false"
-        aria-labelledby="cohub-lineage-title"
-      >
-        <header className="activity-card__head">
-          <div>
-            <div className="eyebrow">COHUB LINEAGE</div>
-            <div className="activity-card__title" id="cohub-lineage-title">
-              <span
-                className={`status-dot ${
-                  identity ? cohubBridgeDot(identity.bridge) : 'is-done'
-                }`}
-                aria-hidden="true"
-              />
-              <span className="cohub-panel__tree-title">{stripMarkdown(session.title)}</span>
-            </div>
-          </div>
-          <div className="activity-card__actions">
-            <button
-              type="button"
-              className="activity-gantt"
-              onClick={() => setRefresh((value) => value + 1)}
-              disabled={loading}
-            >
-              {loading ? '…' : 'Refresh'}
-            </button>
-            <button type="button" className="icon-button" onClick={onClose} aria-label="Close">
-              <CloseIcon size={16} />
-            </button>
-          </div>
-        </header>
+    <details className="runtime-cohub-lineage">
+      <summary className="runtime-cohub-lineage__summary">
+        <span className="runtime-cohub-lineage__label">Cohub chats</span>
+        <span className="runtime-cohub-lineage__tree" title={stripMarkdown(session.title)}>
+          {stripMarkdown(session.title)}
+        </span>
+        <span className="runtime-cohub-lineage__meta">
+          {identity && (
+            <span
+              className={`status-dot ${cohubBridgeDot(identity.bridge)}`}
+              aria-hidden="true"
+            />
+          )}
+          {lineage
+            ? `${1 + lineage.forks.length} ${1 + lineage.forks.length === 1 ? 'chat' : 'chats'}`
+            : '…'}
+        </span>
+      </summary>
+
+      <div className="runtime-cohub-lineage__body">
+        <div className="runtime-cohub-lineage__toolbar">
+          <span className="runtime-cohub-lineage__bridge">
+            {identity ? `Cohub ${COHUB_BRIDGE_LABELS[identity.bridge]}` : 'Reading Cohub chats…'}
+          </span>
+          <button
+            type="button"
+            className="runtime-cohub-lineage__refresh"
+            onClick={() => setRefresh((value) => value + 1)}
+            disabled={loading}
+          >
+            {loading ? '…' : 'Refresh'}
+          </button>
+        </div>
 
         {identity && lineage ? (
           <>
             <div className="cohub-panel__summary">
-              <span className="cohub-summary__item">
-                <span
-                  className={`status-dot ${cohubBridgeDot(identity.bridge)}`}
-                  aria-hidden="true"
-                />
-                Cohub {COHUB_BRIDGE_LABELS[identity.bridge]}
-              </span>
-              <span className="cohub-summary__item">
-                {identity.spaceId ? (
-                  <>
-                    Space <code title={identity.spaceId}>{shortId(identity.spaceId)}</code>
-                  </>
-                ) : (
-                  'Space not detected'
-                )}
-              </span>
-              <span className="cohub-summary__item">
-                {1 + lineage.forks.length} {1 + lineage.forks.length === 1 ? 'chat' : 'chats'} for this tree
-              </span>
+              {identity.spaceId && (
+                <span className="cohub-summary__item">
+                  Space{' '}
+                  <code title={identity.spaceId}>{shortId(identity.spaceId)}</code>
+                </span>
+              )}
             </div>
 
             <section className="cohub-panel__section">
@@ -340,10 +306,10 @@ export function CohubLineagePanel({ session, nodes, onClose }: CohubLineagePanel
             </p>
           </>
         ) : (
-          !error && <p className="cohub-empty">Reading Cohub lineage…</p>
+          !error && <p className="cohub-empty">Reading tree chats…</p>
         )}
         {error && <p className="cohub-panel__error">{error}</p>}
-      </aside>
-    </div>
+      </div>
+    </details>
   )
 }

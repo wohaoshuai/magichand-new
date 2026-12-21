@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import type { RuntimeInfo, SessionRecord, TaskNode } from '../../shared/types'
 import type { ConnectionStatus } from '../hooks/useForest'
 import {
@@ -12,7 +11,6 @@ import {
 import { FilterMenu } from './FilterMenu'
 import { FlowFilterToggle } from './FlowFilterToggle'
 import { TreeSwitcher } from './TreeSwitcher'
-import { CohubLineagePanel } from './CohubLineagePanel'
 
 interface TopBarProps {
   runtime: RuntimeInfo
@@ -75,14 +73,9 @@ export function TopBar({
     : nodes
   const quickActive = isActiveNewQuickFilter(filter)
   const quickCount = filterNodes(quickScope, ACTIVE_NEW_QUICK_FILTER).length
-  const [lineageOpen, setLineageOpen] = useState(false)
-  const selectedSession = selectedSessionId
-    ? sessions.find((session) => session.id === selectedSessionId)
-    : undefined
 
   return (
-    <>
-      <header className="topbar" aria-label="Primary navigation">
+    <header className="topbar" aria-label="Primary navigation">
       <div className="topbar__left">
         {showTreeSwitcher && (
           <TreeSwitcher
@@ -116,34 +109,6 @@ export function TopBar({
           Activity
           {activeCount > 0 && <span className="topbar-count">{activeCount}</span>}
         </button>
-        {selectedSession && (
-          <button
-            type="button"
-            className="link-button link-button--cohub"
-            onClick={() => setLineageOpen(true)}
-            aria-haspopup="dialog"
-            title="Cohub chats and forks for this tree"
-          >
-            <svg
-              width="13"
-              height="13"
-              viewBox="0 0 20 20"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.6"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <circle cx="5" cy="4" r="2" />
-              <circle cx="5" cy="16" r="2" />
-              <circle cx="15" cy="8" r="2" />
-              <path d="M5 6v8" />
-              <path d="M5 12c0-4 10-2 10-2" />
-            </svg>
-            Cohub
-          </button>
-        )}
       </div>
 
       <nav className="topbar__right" aria-label="Filters">
@@ -166,13 +131,5 @@ export function TopBar({
         )}
         </nav>
       </header>
-      {lineageOpen && selectedSession && (
-        <CohubLineagePanel
-          session={selectedSession}
-          nodes={nodes}
-          onClose={() => setLineageOpen(false)}
-        />
-      )}
-    </>
   )
 }

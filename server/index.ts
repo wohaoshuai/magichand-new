@@ -7,6 +7,8 @@ import type {
   CreateNodeResponse,
   CreateNoteResponse,
   CreateTaskResponse,
+  ExternalChatList,
+  ImportSessionResponse,
   NodeCreateMode,
   RuntimeInfo,
   SessionRecord,
@@ -25,6 +27,7 @@ import { seedDemoForest } from './demo-seed'
 import { planExecution } from './dispatch-plan'
 import { parseMapResult } from './map-protocol'
 import { readCohubIdentity } from './cohub-identity'
+import { normalizeCohubChatRef } from './cohub-import'
 import { buildNodePrompt } from './tree-context'
 import { ForestStore, HttpError } from './store'
 
@@ -661,6 +664,62 @@ function createApp(): express.Express {
 
   app.get('/api/cohub', (_request, response) => {
     response.json(readCohubIdentity(STORE_DIR, { mode: store.state.runtime.mode }))
+  })
+
+  /** Recent Cohub chats that can be forked into a new Magic Hand tree. */
+  app.get('/api/cohub/sessions', async (_request, response, next) => {
+    try {
+      const supported = Boolean(
+        store.state.runtime.mode === 'live' && bridge?.isReady && bridge.supportsChatImport,
+      )
+      if (!supported) {
+        const reply: ExternalChatList = { supported: false, sessions: [] }
+        response.json(reply)
+        return
+      }
+      const sessions = await bridge!.listExternalChats()
+      const reply: ExternalChatList = { supported: true, sessions }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Fork an existing Cohub chat at its latest settled turn into a new tree. */
+  app.post('/api/sessions/import', async (request, response, next) => {
+    try {
+      if (store.state.runtime.mode !== 'live') {
+        throw new HttpError(409, 'Importing an existing chat needs live mode.')
+      }
+      if (!bridge?.isReady) {
+        throw new HttpError(
+          503,
+          'The local DSH runtime is offline. Restart the local API and retry.',
+        )
+      }
+      if (!bridge.supportsChatImport) {
+        throw new HttpError(409, 'The connected runtime does not support importing existing chats.')
+      }
+      const body = (request.body ?? {}) as { chat?: unknown; title?: unknown }
+      const cohubId = normalizeCohubChatRef(typeof body.chat === 'string' ? body.chat : '')
+      if (!cohubId) throw new HttpError(400, 'Paste a Cohub chat link or chat id.')
+      const requestedTitle =
+        typeof body.title === 'string' && body.title.trim()
+          ? body.title.trim().slice(0, 120)
+          : undefined
+      const imported = await bridge.importExternalChat({
+        cohubId,
+        ...(requestedTitle ? { title: requestedTitle } : {}),
+      })
+      const { session } = store.importSession({
+        dshSessionId: imported.dshSessionId,
+        title: imported.title || imported.source.title,
+      })
+      const reply: ImportSessionResponse = { session, state: store.state }
+      response.status(201).json(reply)
+    } catch (error) {
+      next(error)
+    }
   })
 
   app.get('/api/events', (request, response) => {

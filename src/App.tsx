@@ -5,6 +5,7 @@ import { ArchivePanel } from './components/ArchivePanel'
 import { CompletionCenter, CompletionToasts } from './components/CompletionCenter'
 import { Composer } from './components/Composer'
 import { FocusOverlay } from './components/FocusOverlay'
+import { ImportChatDialog } from './components/ImportChatDialog'
 import { ForestCanvas } from './components/ForestCanvas'
 import { GanttPanel } from './components/GanttPanel'
 import { MindmapPanel } from './components/MindmapPanel'
@@ -183,6 +184,7 @@ export default function App() {
   const [completionsOpen, setCompletionsOpen] = useState(false)
   const [mindmapOpen, setMindmapOpen] = useState(false)
   const [archivedOpen, setArchivedOpen] = useState(false)
+  const [importSeed, setImportSeed] = useState<string | null>(null)
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
   const [perspective, setPerspectiveState] = useState<PerspectiveId>(readPerspective)
   const [nodeFiltersByProject, setNodeFiltersByProject] =
@@ -346,8 +348,17 @@ export default function App() {
     setCompletionsOpen(false)
     setMindmapOpen(false)
     setArchivedOpen(false)
+    setImportSeed(null)
     window.localStorage.setItem('magichand:view', id ?? 'root')
   }, [])
+
+  const handleImportedSession = useCallback(
+    (session: SessionRecord) => {
+      selectSession(session.id)
+      showToast(`Tree created from Cohub chat “${session.title}” — continue below.`)
+    },
+    [selectSession, showToast],
+  )
 
   const activeSession = useMemo(
     () =>
@@ -964,6 +975,7 @@ export default function App() {
     completionsOpen ||
     mindmapOpen ||
     archivedOpen ||
+    importSeed !== null ||
     Boolean(renamingSession)
   const readableState: ForestState = visibleState
   const activeCount = taskCounts.running + taskCounts.queued
@@ -1067,6 +1079,7 @@ export default function App() {
         activeNodes={activeNodes}
         onCreate={handleCreate}
         onCreateNote={handleCreateNote}
+        onImportChat={setImportSeed}
       />
 
       <NoticeStack
@@ -1088,6 +1101,7 @@ export default function App() {
         <RuntimePopover
           state={readableState}
           connection={connection}
+          selectedSessionId={selectedSessionId}
           onClose={() => setRuntimeOpen(false)}
           textScale={textScale}
           canDecreaseTextSize={canDecreaseTextSize}
@@ -1168,6 +1182,15 @@ export default function App() {
           onClose={() => setArchivedOpen(false)}
           onRestore={handleRestoreSession}
           onRename={openRenameSession}
+        />
+      )}
+
+      {importSeed !== null && (
+        <ImportChatDialog
+          key={importSeed}
+          initialQuery={importSeed}
+          onClose={() => setImportSeed(null)}
+          onImported={handleImportedSession}
         />
       )}
 

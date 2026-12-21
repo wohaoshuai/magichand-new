@@ -143,3 +143,9 @@ export function cohubBridgeDot(bridge: CohubBridgeState): string {
   if (bridge === 'demo') return 'is-demo'
   return 'is-done'
 }
+
+export {
+  normalizeCohubChatRef as parseCohubChatRef,
+  parseCohubChatLink,
+} from '../../shared/cohub-link'
+

@@ -10,6 +10,7 @@ import type { Theme, ThemePreference } from '../lib/theme'
 import { BloomDensityControl } from './BloomDensityControl'
 import { CardSizeControl } from './CardSizeControl'
 import { CohubIdentitySection } from './CohubIdentitySection'
+import { CohubLineageSection } from './CohubLineagePanel'
 import { CloseIcon } from './Icons'
 import { TextSizeControl } from './TextSizeControl'
 import { ThemeToggle } from './ThemeToggle'
@@ -17,6 +18,7 @@ import { ThemeToggle } from './ThemeToggle'
 interface RuntimePopoverProps {
   state: ForestState
   connection: 'connecting' | 'connected' | 'reconnecting'
+  selectedSessionId: string | null
   onClose: () => void
   textScale: number
   canDecreaseTextSize: boolean
@@ -48,6 +50,7 @@ function shortenHome(value: string): string {
 export function RuntimePopover({
   state,
   connection,
+  selectedSessionId,
   onClose,
   textScale,
   canDecreaseTextSize,
@@ -72,6 +75,9 @@ export function RuntimePopover({
   onTimeZoneChange,
 }: RuntimePopoverProps) {
   const { runtime } = state
+  const selectedSession = selectedSessionId
+    ? state.sessions.find((session) => session.id === selectedSessionId)
+    : undefined
   const timeZones = listFilterTimeZones()
   const zoneOptions =
     timeZonePreference !== BROWSER_TIME_ZONE && !timeZones.includes(timeZonePreference)
@@ -154,6 +160,9 @@ export function RuntimePopover({
         </dl>
 
         <CohubIdentitySection mode={runtime.mode} />
+        {selectedSession && (
+          <CohubLineageSection session={selectedSession} nodes={state.nodes} />
+        )}
 
         <div className="runtime-timezone">
           <div>
