@@ -24,6 +24,7 @@ import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
 import { planExecution } from './dispatch-plan'
 import { parseMapResult } from './map-protocol'
+import { readCohubIdentity } from './cohub-identity'
 import { buildNodePrompt } from './tree-context'
 import { ForestStore, HttpError } from './store'
 
@@ -656,6 +657,10 @@ function createApp(): express.Express {
 
   app.get('/api/state', (_request, response) => {
     response.json(store.state)
+  })
+
+  app.get('/api/cohub', (_request, response) => {
+    response.json(readCohubIdentity(STORE_DIR, { mode: store.state.runtime.mode }))
   })
 
   app.get('/api/events', (request, response) => {

@@ -9,6 +9,7 @@ import type { CardSizeRange } from '../lib/card-size'
 import type { Theme, ThemePreference } from '../lib/theme'
 import { BloomDensityControl } from './BloomDensityControl'
 import { CardSizeControl } from './CardSizeControl'
+import { CohubIdentitySection } from './CohubIdentitySection'
 import { CloseIcon } from './Icons'
 import { TextSizeControl } from './TextSizeControl'
 import { ThemeToggle } from './ThemeToggle'
@@ -151,6 +152,8 @@ export function RuntimePopover({
             </div>
           )}
         </dl>
+
+        <CohubIdentitySection mode={runtime.mode} />
 
         <div className="runtime-timezone">
           <div>
