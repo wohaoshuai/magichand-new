@@ -57,6 +57,8 @@ import { effectiveFoldedIds } from './lib/note-groups'
 import { editResultToast, type NodeEditOptions } from './lib/node-edit'
 import { hasUnreadResult } from './lib/read-state'
 import { isPerspectiveId, type PerspectiveId } from './lib/perspective'
+import { NodeHistoryToolbar } from './components/NodeHistoryToolbar'
+import { nodeHistory } from './lib/node-history'
 import type { LocateRequest } from './lib/locate'
 import { prefersReducedMotion, type Rect } from './lib/motion'
 
@@ -225,6 +227,7 @@ export default function App() {
   // Node whose card should regain keyboard focus once the detail overlay closes.
   const pendingFocusRestoreRef = useRef<string | null>(null)
   const [locateRequest, setLocateRequest] = useState<LocateRequest | null>(null)
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null)
   const locateTokenRef = useRef(0)
   const mobileLocateTokenRef = useRef(0)
   const [toast, setToast] = useState<string | null>(null)
@@ -366,6 +369,7 @@ export default function App() {
   }, [state, selectedSessionId])
 
   const selectSession = useCallback((id: string | null) => {
+    setHistoryCursor(null)
     setSelectedSessionId(id)
     setRuntimeOpen(false)
     setActivityOpen(false)
@@ -426,11 +430,8 @@ export default function App() {
   }, [activeNodes, nodeFiltersByProject, selectedSessionId, updateNodeFilterForProject])
   const filterOptions = { now: filterNow, timeZone: filterTimeZone }
   const filterCounts = countNodeFilters(filterScopeNodes, filterOptions)
-  const filterVisibleCount = filterNodes(
-    filterScopeNodes,
-    nodeFilter,
-    filterOptions,
-  ).length
+  const matchingNodes = filterNodes(filterScopeNodes, nodeFilter, filterOptions)
+  const filterVisibleCount = matchingNodes.length
   const taskCounts = useMemo(() => countTasks(visibleState?.nodes ?? []), [visibleState?.nodes])
   const activeFoldedIds = useMemo(
     () =>
@@ -537,6 +538,7 @@ export default function App() {
         }
       }
       selectSession(node.sessionId)
+      setHistoryCursor(node.id)
       setFocusClosing(false)
       setFocus({
         nodeId: node.id,
@@ -607,6 +609,7 @@ export default function App() {
       setFocus(null)
       setFocusClosing(false)
       if (!leavesFilter) {
+        setHistoryCursor(node.id)
         locateTokenRef.current += 1
         setLocateRequest({
           nodeId: node.id,
@@ -654,6 +657,7 @@ export default function App() {
       selectSession(node.sessionId)
       setFocus(null)
       setFocusClosing(false)
+      setHistoryCursor(node.id)
       locateTokenRef.current += 1
       setLocateRequest({
         nodeId: node.id,
@@ -1199,6 +1203,7 @@ export default function App() {
     analyticsOpen ||
     Boolean(renamingSession) ||
     Boolean(filePreviewPath)
+  const { latest, previous } = nodeHistory(selectedSessionId ? matchingNodes : [], historyCursor)
   const readableState: ForestState = visibleState
   const activeCount = taskCounts.running + taskCounts.queued
   const metaParts = [
@@ -1296,6 +1301,22 @@ export default function App() {
           onShowArchived={toggleArchived}
           locateRequest={locateRequest}
         />
+      )}
+
+      {latest && !modalOpen && !runtimeOpen && !activityOpen && (
+        <NodeHistoryToolbar>
+          <button type="button" aria-label="Locate latest node" title={`Latest: ${latest.title}`}
+            onClick={() => locateNode(latest, { force: true })}>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5l6 5 6-5M4 10l6 5 6-5" /></svg>
+            <span>Latest</span>
+          </button>
+          <button type="button" aria-label="Locate previous node" disabled={!previous}
+            title={previous ? `Previous: ${previous.title}` : 'Oldest node reached'}
+            onClick={() => previous && locateNode(previous, { force: true })}>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 13l6-6 6 6" /></svg>
+            <span>Previous</span>
+          </button>
+        </NodeHistoryToolbar>
       )}
 
       <div className="page-meta" aria-hidden="true">
@@ -1453,6 +1474,10 @@ export default function App() {
       {focusOpen && focus && focusNode && (
         <FocusOverlay
           node={focusNode}
+          sessionNodes={focusNodes}
+          resultArtifacts={focusNodes.flatMap(item =>
+            item.parentId === focusNode.id && item.kind === 'artifact' && item.artifact ? [item.artifact] : [],
+          )}
           session={focusSession}
           index={focusIndex}
           originRect={focus.origin}
