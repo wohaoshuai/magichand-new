@@ -40,7 +40,7 @@ import {
   workingElapsedMs,
 } from '../lib/timing'
 import { FilterMenu } from './FilterMenu'
-import { FlowFilterToggle } from './FlowFilterToggle'
+import { FlowFilterToggle, AgentNotesToggle } from './FlowFilterToggle'
 import { ArchiveIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon } from './Icons'
 import { NodeComposer } from './NodeComposer'
 import { TaskArt } from './TaskArt'
@@ -148,8 +148,8 @@ export function MobileForest({
   )
   const quickActive = isActiveNewQuickFilter(filter)
   const quickCount = useMemo(
-    () => filterNodes(scopedTasks, ACTIVE_NEW_QUICK_FILTER).length,
-    [scopedTasks],
+    () => filterNodes(scopedTasks, { ...ACTIVE_NEW_QUICK_FILTER, hideAgentNotes: filter.hideAgentNotes }).length,
+    [scopedTasks, filter.hideAgentNotes],
   )
   const perspectiveData = useMemo(
     () => buildPerspective(perspective, visibleTasks),
@@ -175,7 +175,7 @@ export function MobileForest({
     preferredId: latestTask(visibleTasks)?.id ?? null,
     preventScroll: false,
   })
-  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}|${filter.timeRange}|${filter.focusRootId ?? ''}`
+  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}|${filter.timeRange}|${filter.focusRootId ?? ''}|${!!filter.hideAgentNotes}`
   const previousFilterRef = useRef(filterSignature)
   const [filterAnimation, setFilterAnimation] = useState<'on' | 'off' | null>(null)
   useEffect(() => {
@@ -492,6 +492,7 @@ export function MobileForest({
                   count={quickCount}
                   onToggle={() => onFilterChange(toggleActiveNewQuickFilter(filter))}
                 />
+                <AgentNotesToggle filter={filter} onChange={onFilterChange} />
                 <FilterMenu
                   filter={filter}
                   counts={filterCounts}

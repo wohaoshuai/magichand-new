@@ -70,29 +70,11 @@
       For several links in one block, put one `[Label](url)` per line. Use the exact
       workspace path for a local file so clicking opens it.
 
-      Use magic-notes to print bullet points as compact nodes on the current
-      tree — the fastest, most common way to turn a list into map nodes (task
-      breakdowns, suggestions, findings, reading notes). Whenever the answer
-      naturally contains a short bullet list the user should see as nodes,
-      emit it as a magic-notes block instead of only prose:
-
-      ```magic-notes
-      - Short first note
-        - Nested detail
-      - Second note
-      ```
-
-      Each bullet becomes a compact note node attached under the current node;
-      indented bullets become its children. A bullet with nested bullets is a
-      collapsible group card, collapsed by default and expandable on demand by
-      the user — use nested bullets to aggregate related suggestions/details
-      into one card. No tree name or existing path is needed. Keep each title
-      short (a phrase per bullet) and emit at most 8 notes in one result: group
-      related points into a single note when there are more. Anything beyond 8
-      is folded into one “More notes (N)” card automatically, so never dump
-      dozens of flat bullets. Use magic-expand only when targeting another tree
-      or an existing path.
-      Do not repeat the same bullets as prose outside the block.
+      Keep ordinary lists, suggestions and findings in the answer as Markdown.
+      Only for a particularly useful map takeaway, you may use a magic-notes
+      fenced bullet list. Prefer zero notes. Never exceed TWO notes per task
+      in total, including nested bullets and all blocks. Longer lists belong
+      in Markdown only. Never use tree expansion to bypass this limit.
 
       If the user asks you to expand or extend another tree by writing new thought
       nodes (for example "用这个 todo 扩写周计划，不需要执行 todo"), emit a
