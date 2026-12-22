@@ -13,7 +13,16 @@ import type {
 import { deriveSessionTitle, deriveTaskTitle, stripMarkdown } from '../shared/title'
 import { isPrintedNote } from '../shared/node-kind'
 import { approvalRuleKey } from './approvals'
-import { extractInteractionLinks, extractTreeExpansions, type ExpandedNodeSpec, type TreeExpansionSpec } from './map-protocol'
+import {
+  MAX_EXPANSION_NODES_PER_RESULT,
+  MAX_PRINTED_NOTES_PER_RESULT,
+  collapsePrintedNoteSpecs,
+  collapseTreeExpansions,
+  extractInteractionLinks,
+  extractTreeExpansions,
+  type ExpandedNodeSpec,
+  type TreeExpansionSpec,
+} from './map-protocol'
 
 const TERMINAL: TaskNode['status'][] = ['done', 'error', 'cancelled']
 
@@ -513,7 +522,8 @@ export class ForestStore {
     const added: TaskNode[] = []
     const touchedSessions = new Set<string>()
     const baseTime = Date.now()
-    for (const expansion of expansions) {
+    const collapsed = collapseTreeExpansions(expansions).expansions
+    for (const expansion of collapsed) {
       const activeSessions = this.data.sessions.filter((session) => !session.archivedAt)
       const treeTitle = stripMarkdown(expansion.tree).trim().toLowerCase()
       const session =
@@ -557,7 +567,7 @@ export class ForestStore {
           (node) =>
             node.sessionId === session.id &&
             node.parentId === parentId &&
-            (node.kind ?? 'task') === 'thought' &&
+            ((node.kind ?? 'task') === 'thought' || isPrintedNote(node)) &&
             titleOf(node).toLowerCase() === title.toLowerCase(),
         ) ||
         addedForTree.some(
@@ -567,27 +577,32 @@ export class ForestStore {
         )
       const addSpecs = (parentId: string, specs: ExpandedNodeSpec[]) => {
         for (const spec of specs) {
-          if (added.length >= 120) return
+          if (added.length >= MAX_EXPANSION_NODES_PER_RESULT + 1) return
           const title = stripMarkdown(spec.title).trim().slice(0, 120)
           if (!title || existsTitle(parentId, title)) continue
           const stamp = new Date(baseTime + added.length).toISOString()
+          const groupedBody =
+            spec.groupedCount !== undefined && typeof spec.body === 'string'
+              ? spec.body.trim()
+              : ''
+          const grouped = groupedBody.length > 0
           const node: TaskNode = {
-            id: `thought_${randomUUID().slice(0, 12)}`,
+            id: `${grouped ? 'note' : 'thought'}_${randomUUID().slice(0, 12)}`,
             sessionId: session.id,
             parentId,
             title,
             prompt: title,
-            kind: 'thought',
+            kind: grouped ? 'note' : 'thought',
             author: 'agent',
             status: 'done',
-            result: '',
+            result: groupedBody,
             error: null,
             createdAt: stamp,
             updatedAt: stamp,
             startedAt: null,
             completedAt: stamp,
             dshMessageId: null,
-            finishReason: 'thought',
+            finishReason: grouped ? 'note' : 'thought',
             durationMs: null,
             todos: [],
             activity: [],
@@ -618,6 +633,7 @@ export class ForestStore {
   addPrintedNotes(parentId: string, specs: ExpandedNodeSpec[]): TaskNode[] {
     const parent = this.nodeById(parentId)
     if (!parent || specs.length === 0) return []
+    const collapsed = collapsePrintedNoteSpecs(specs).specs
     const added: TaskNode[] = []
     const baseTime = Date.now()
     const titleOf = (node: TaskNode) => stripMarkdown(node.title).trim().toLowerCase()
@@ -635,10 +651,14 @@ export class ForestStore {
       )
     const addSpecs = (nodeParentId: string, list: ExpandedNodeSpec[]) => {
       for (const spec of list) {
-        if (added.length >= 120) return
+        if (added.length >= MAX_PRINTED_NOTES_PER_RESULT + 1) return
         const title = stripMarkdown(spec.title).trim().slice(0, 120)
         if (!title || exists(nodeParentId, title)) continue
         const stamp = new Date(baseTime + added.length).toISOString()
+        const groupedBody =
+          spec.groupedCount !== undefined && typeof spec.body === 'string'
+            ? spec.body.trim()
+            : ''
         const node: TaskNode = {
           id: `note_${randomUUID().slice(0, 12)}`,
           sessionId: parent.sessionId,
@@ -648,7 +668,7 @@ export class ForestStore {
           kind: 'note',
           author: 'agent',
           status: 'done',
-          result: '',
+          result: groupedBody,
           error: null,
           createdAt: stamp,
           updatedAt: stamp,
@@ -664,7 +684,7 @@ export class ForestStore {
         addSpecs(node.id, spec.children)
       }
     }
-    addSpecs(parentId, specs)
+    addSpecs(parentId, collapsed)
     if (added.length === 0) return []
     const now = new Date().toISOString()
     this.data.nodes = [...this.data.nodes, ...added]
