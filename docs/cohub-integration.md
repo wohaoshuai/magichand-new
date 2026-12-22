@@ -35,6 +35,7 @@ Cohub 相关内容统一收在 Runtime 弹层里，顶栏不再额外占用入�
 - 在输入框粘贴任意 Cohub Chat 链接（`https://cohub.live/sessions/<id>`、`https://cohub.live/<user>/<space>/sessions/<id>`、`cohub.live/...` 或纯 chat id）会触发 **Import chat** 对话框，也可在对话框内搜索最近 Chat 或粘贴链接。
 - `GET /api/cohub/sessions` 通过 bridge 的 `session/listExternal` 列出当前 Space 最近 Chat；`POST /api/sessions/import` 调用 `session/import`，由 shim 从该 Chat 最近一个 settled turn 原生 fork 出新 Chat，并把来源记录进映射；原 Chat 不会修改。
 - 新树直接绑定 fork 出的 Chat，标题为 `继续：<原标题>`；空树的首条任务可以作为根节点直接续写。
+- 导入响应通过前端 `useForest.importSession` 立即合并进状态并自动切到新树；对尚未落进 state 的新 session id 使用 pending 保护，避免在状态更新前一帧被回退到旧树。
 - 链接解析统一由 `shared/cohub-link.ts` 提供（`normalizeCohubChatRef` / `parseCohubChatLink`），服务端与前端共用。
 - `session/import` 失败时直接报错，不会静默降级为创建空 Chat。
 

@@ -139,6 +139,7 @@ export default function App() {
     state,
     connection,
     loadError,
+    importSession,
     createTask,
     createNote,
     createNode,
@@ -325,12 +326,21 @@ export default function App() {
     setSelectedSessionId(next)
   }, [state])
 
+  // The id selected by an import response can arrive one render before the
+  // new session exists in state; keep that pending id instead of snapping
+  // back to an older tree while the state update settles.
+  const pendingSessionIdRef = useRef<string | null>(null)
+
   // If the tree being viewed is archived (here or in another tab), move to
   // another active tree instead of leaving the canvas on an empty selection.
   useEffect(() => {
     if (!state || selectedSessionId === undefined || selectedSessionId === null) return
     const current = state.sessions.find((session) => session.id === selectedSessionId)
-    if (current && !current.archivedAt) return
+    if (current && !current.archivedAt) {
+      if (pendingSessionIdRef.current === selectedSessionId) pendingSessionIdRef.current = null
+      return
+    }
+    if (!current && pendingSessionIdRef.current === selectedSessionId) return
     const next = state.sessions.find((session) => !session.archivedAt)?.id ?? null
     setSelectedSessionId(next)
     try {
@@ -354,6 +364,7 @@ export default function App() {
 
   const handleImportedSession = useCallback(
     (session: SessionRecord) => {
+      pendingSessionIdRef.current = session.id
       selectSession(session.id)
       showToast(`Tree created from Cohub chat “${session.title}” — continue below.`)
     },
@@ -1189,6 +1200,7 @@ export default function App() {
         <ImportChatDialog
           key={importSeed}
           initialQuery={importSeed}
+          onImport={(chat) => importSession({ chat })}
           onClose={() => setImportSeed(null)}
           onImported={handleImportedSession}
         />

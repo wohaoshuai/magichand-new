@@ -7,6 +7,8 @@ import type {
   CreateTaskRequest,
   CreateTaskResponse,
   ForestState,
+  ImportSessionRequest,
+  ImportSessionResponse,
   SessionUpdateResponse,
   UpdateNodeResponse,
 } from '../../shared/types'
@@ -86,6 +88,21 @@ export function useForest() {
       source.close()
     }
   }, [])
+
+  const importSession = useCallback(
+    async (request: ImportSessionRequest): Promise<ImportSessionResponse> => {
+      const response = await fetch('/api/sessions/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      if (!response.ok) throw new Error(await readError(response))
+      const body = (await response.json()) as ImportSessionResponse
+      setState((previous) => newer(previous, body.state))
+      return body
+    },
+    [],
+  )
 
   const createTask = useCallback(async (request: CreateTaskRequest): Promise<CreateTaskResponse> => {
     const response = await fetch('/api/tasks', {
@@ -243,6 +260,7 @@ export function useForest() {
     state,
     connection,
     loadError,
+    importSession,
     createTask,
     createNote,
     createNode,
