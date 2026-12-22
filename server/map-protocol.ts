@@ -1,6 +1,8 @@
 import type { LinkArtifact, NodeArtifact, TableArtifact } from '../shared/types'
 import { clip } from '../shared/title'
 
+export const MAX_PRINTED_NOTES = 2
+
 export interface ExpandedNodeSpec {
   title: string
   children: ExpandedNodeSpec[]
@@ -29,7 +31,6 @@ export interface ParsedMapResult {
   outcome?: string
   artifacts: NodeArtifact[]
   expansions?: TreeExpansionSpec[]
-  /** `magic-notes` bullets attached under the node that printed them. */
   notes?: ExpandedNodeSpec[]
 }
 
@@ -749,8 +750,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
   let intent: string | undefined
   let outcome: string | undefined
   const artifacts: NodeArtifact[] = []
-  const printedNotes: ExpandedNodeSpec[] = []
-  const noteBlocks: { count: number; token: string }[] = []
+  const notes: ExpandedNodeSpec[] = []
   let tableCount = 0
   let linkCount = 0
   let index = 0
@@ -800,17 +800,11 @@ export function parseMapResult(raw: string): ParsedMapResult {
     }
 
     if (/^magic-notes?(?:\s|$)/i.test(info)) {
-      const notes = parseExpandedNodes(body, 120)
-      if (notes.length === 0) {
-        output.push(...lines.slice(index, closeIndex + 1))
-        index = closeIndex + 1
-        continue
-      }
-      const count = countExpandedNodes(notes)
-      printedNotes.push(...notes)
-      const token = `\u0000MAGIC_NOTES_BLOCK_${noteBlocks.length}\u0000`
-      noteBlocks.push({ count, token })
-      output.push(token)
+      // Keep all bullets readable even when a retry has no remaining quota.
+      // One extra item detects oversized lists across fences and nesting.
+      const remaining = MAX_PRINTED_NOTES + 1 - countExpandedNodes(notes)
+      if (remaining > 0) notes.push(...parseExpandedNodes(body, remaining))
+      output.push('', ...body, '')
       index = closeIndex + 1
       continue
     }
@@ -853,22 +847,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
     index = closeIndex + 1
   }
 
-  const collapsedNotes = collapsePrintedNoteSpecs(printedNotes)
-  let outputText = output.join('\n')
-  let notesSummaryWritten = false
-  for (const block of noteBlocks) {
-    let replacement = `[Printed ${block.count} ${block.count === 1 ? 'note' : 'notes'}]`
-    if (collapsedNotes.groupedCount > 0) {
-      if (!notesSummaryWritten) {
-        replacement = `[Printed ${collapsedNotes.totalCount} notes · ${collapsedNotes.shownCount} cards + ${collapsedNotes.groupedCount} grouped]`
-        notesSummaryWritten = true
-      } else {
-        replacement = ''
-      }
-    }
-    outputText = outputText.replace(block.token, replacement)
-  }
-  const expanded = extractTreeExpansions(outputText)
+  const expanded = extractTreeExpansions(output.join('\n'))
   const interaction = extractInteractionLinks(expanded.text)
   const seenLinkUrls = new Set(
     artifacts.filter((artifact): artifact is LinkArtifact => artifact.kind === 'link').map((artifact) => artifact.url),
@@ -886,8 +865,8 @@ export function parseMapResult(raw: string): ParsedMapResult {
     ...(intent ? { intent } : {}),
     ...(outcome ? { outcome } : {}),
     artifacts,
+    ...(notes.length && countExpandedNodes(notes) <= MAX_PRINTED_NOTES ? { notes } : {}),
     ...(expanded.expansions.length > 0 ? { expansions: expanded.expansions } : {}),
-    ...(printedNotes.length > 0 ? { notes: collapsedNotes.specs } : {}),
   }
 }
 

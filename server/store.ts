@@ -15,8 +15,7 @@ import { isPrintedNote } from '../shared/node-kind'
 import { approvalRuleKey } from './approvals'
 import {
   MAX_EXPANSION_NODES_PER_RESULT,
-  MAX_PRINTED_NOTES_PER_RESULT,
-  collapsePrintedNoteSpecs,
+  MAX_PRINTED_NOTES,
   collapseTreeExpansions,
   extractInteractionLinks,
   extractTreeExpansions,
@@ -632,8 +631,17 @@ export class ForestStore {
    */
   addPrintedNotes(parentId: string, specs: ExpandedNodeSpec[]): TaskNode[] {
     const parent = this.nodeById(parentId)
-    if (!parent || specs.length === 0) return []
-    const collapsed = collapsePrintedNoteSpecs(specs).specs
+    if (!parent || specs.length === 0 || isPrintedNote(parent)) return []
+    // Count only contiguous agent-note descendants, never a child task's notes.
+    const existing = new Set([parentId])
+    let remaining = MAX_PRINTED_NOTES
+    for (const id of existing) {
+      for (const node of this.data.nodes) {
+        if (node.parentId !== id || !isPrintedNote(node) || existing.has(node.id)) continue
+        existing.add(node.id)
+        if (--remaining === 0) return []
+      }
+    }
     const added: TaskNode[] = []
     const baseTime = Date.now()
     const titleOf = (node: TaskNode) => stripMarkdown(node.title).trim().toLowerCase()
@@ -651,7 +659,7 @@ export class ForestStore {
       )
     const addSpecs = (nodeParentId: string, list: ExpandedNodeSpec[]) => {
       for (const spec of list) {
-        if (added.length >= MAX_PRINTED_NOTES_PER_RESULT + 1) return
+        if (added.length >= remaining) return
         const title = stripMarkdown(spec.title).trim().slice(0, 120)
         if (!title || exists(nodeParentId, title)) continue
         const stamp = new Date(baseTime + added.length).toISOString()
@@ -684,7 +692,7 @@ export class ForestStore {
         addSpecs(node.id, spec.children)
       }
     }
-    addSpecs(parentId, collapsed)
+    addSpecs(parentId, specs)
     if (added.length === 0) return []
     const now = new Date().toISOString()
     this.data.nodes = [...this.data.nodes, ...added]
