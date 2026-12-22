@@ -45,11 +45,11 @@ function store(): ForestStore {
 }
 
 describe('magic-notes printed bullet nodes', () => {
-  it('lifts a magic-notes block into nested note specs and removes it from text', () => {
+  it.each(['magic-notes', 'magic-note', 'MAGIC-NOTES'])('keeps legacy %s lists inline without writing notes', (tag) => {
     const parsed = parseMapResult(
       [
         'Here is the plan:',
-        '```magic-notes',
+        '```' + tag,
         '- 整理本周资料',
         '  - 先看周报',
         '  - 再看进度表',
@@ -58,32 +58,44 @@ describe('magic-notes printed bullet nodes', () => {
         'Done.',
       ].join('\n'),
     )
-    expect(parsed.text).toContain('Here is the plan:')
-    expect(parsed.text).toContain('[Printed 4 notes]')
-    expect(parsed.text).toContain('Done.')
-    expect(parsed.text).not.toContain('magic-notes')
-    expect(parsed.notes).toEqual([
-      {
-        title: '整理本周资料',
-        children: [
-          { title: '先看周报', children: [] },
-          { title: '再看进度表', children: [] },
-        ],
-      },
-      { title: '列出下一步', children: [] },
+    expect(parsed).toEqual({
+      text: 'Here is the plan:\n\n- 整理本周资料\n  - 先看周报\n  - 再看进度表\n- 列出下一步\n\nDone.',
+      artifacts: [],
+    })
+  })
+
+  it('shares the cap across fences, counting nested bullets and preserving all text', () => {
+    const two = '```magic-notes\n- First\n  - Nested\n```'
+    expect(parseMapResult(two).notes).toEqual([
+      { title: 'First', children: [{ title: 'Nested', children: [] }] },
     ])
+    const three = parseMapResult(two + '\n```magic-note\n- Third\n```')
+    expect(three.notes).toBeUndefined()
+    expect(three.text).toBe('- First\n  - Nested\n\n- Third')
+    expect(parseMapResult('- Ordinary list').notes).toBeUndefined()
+  })
+
+  it('shares the stored quota across retries even with different titles', () => {
+    const forest = store()
+    const { node } = forest.createTask({ prompt: 'Root', mode: 'new' })
+    const add = (...titles: string[]) => forest.addPrintedNotes(node.id, titles.map(title => ({ title, children: [] })))
+    expect(add('One')).toHaveLength(1)
+    expect(add('One', 'Two', 'Three').map(n => n.title)).toEqual(['Two'])
+    expect(add('Four')).toEqual([])
   })
 
   it('attaches printed notes as agent-authored done child nodes without queuing tasks', () => {
     const forest = store()
     const { session, node: root } = forest.createTask({ prompt: 'Root task', mode: 'new' })
     forest.updateNode(root.id, { status: 'done' })
-    const parsed = parseMapResult(
-      ['```magic-notes', '- First note', '  - Nested note', '- Second note', '```'].join('\n'),
-    )
-    const added = forest.addPrintedNotes(root.id, parsed.notes ?? [])
-    expect(added).toHaveLength(3)
-    const [first, nested, second] = added
+    // Even callers bypassing the parser cannot exceed the storage cap.
+    const specs = [
+      { title: 'First note', children: [{ title: 'Nested note', children: [] }] },
+      { title: 'Second note', children: [] },
+    ]
+    const added = forest.addPrintedNotes(root.id, specs)
+    expect(added).toHaveLength(2)
+    const [first, nested] = added
     expect(first).toMatchObject({
       sessionId: session.id,
       parentId: root.id,
@@ -99,61 +111,15 @@ describe('magic-notes printed bullet nodes', () => {
       status: 'done',
       title: 'Nested note',
     })
-    expect(second.parentId).toBe(root.id)
+    expect(forest.addPrintedNotes(root.id, [{ title: 'New', children: [] }])).toEqual([])
     expect(forest.sessionsFor(session.id).every((node) => node.status === 'done')).toBe(true)
     expect(canEditNodeInput(first)).toBe(false)
 
     // Re-applying the same block does not duplicate notes.
-    expect(forest.addPrintedNotes(root.id, parsed.notes ?? [])).toEqual([])
-  })
-
-
-  it('collapses oversized magic-notes output into eight cards and one grouped note', () => {
-    const bullets = Array.from({ length: 12 }, (_, index) => `- Note ${index + 1}`)
-    const parsed = parseMapResult(['```magic-notes', ...bullets, '```'].join('\n'))
-    expect(parsed.notes).toHaveLength(9)
-    expect(parsed.notes?.slice(0, 8).map((note) => note.title)).toEqual(
-      Array.from({ length: 8 }, (_, index) => `Note ${index + 1}`),
-    )
-    expect(parsed.notes?.[8]).toMatchObject({
-      title: 'More notes (4)',
-      children: [],
-      groupedCount: 4,
-    })
-    expect(parsed.notes?.[8].body).toContain('- Note 9')
-    expect(parsed.notes?.[8].body).toContain('- Note 12')
-    expect(parsed.text).toContain('[Printed 12 notes · 8 cards + 4 grouped]')
-    expect(parsed.text).not.toContain('magic-notes')
-  })
-
-  it('caps the cards added for a large printed-notes batch and preserves the rest in one card', () => {
-    const forest = store()
-    const { session, node: root } = forest.createTask({ prompt: 'Root task', mode: 'new' })
-    forest.updateNode(root.id, { status: 'done' })
-    const specs = Array.from({ length: 15 }, (_, index) => ({
-      title: `Note ${index + 1}`,
-      children: [],
-    }))
-    const added = forest.addPrintedNotes(root.id, specs)
-    expect(added).toHaveLength(9)
-    expect(added.slice(0, 8).map((node) => node.title)).toEqual(
-      Array.from({ length: 8 }, (_, index) => `Note ${index + 1}`),
-    )
-    expect(added[8]).toMatchObject({
-      parentId: root.id,
-      title: 'More notes (7)',
-      prompt: 'More notes (7)',
-      kind: 'note',
-      author: 'agent',
-      status: 'done',
-    })
-    expect(added[8].result).toContain('- Note 9')
-    expect(added[8].result).toContain('- Note 15')
-    expect(forest.sessionsFor(session.id).filter((node) => node.parentId === root.id)).toHaveLength(9)
     expect(forest.addPrintedNotes(root.id, specs)).toEqual([])
   })
 
-  it('keeps the same slot centre but renders printed notes as compact plates', () => {
+  it('keeps printed notes narrow but uses the standard slot height', () => {
     const normal = layoutBloomNodes([{ id: 'n', parentId: null }])
     const printed = layoutBloomNodes([
       { id: 'n', parentId: null, kind: 'note', author: 'agent' },
@@ -163,7 +129,15 @@ describe('magic-notes printed bullet nodes', () => {
     expect(printedSlot?.x).toBe(normalSlot?.x)
     expect(printedSlot?.y).toBe(normalSlot?.y)
     expect(printedSlot?.w).toBeLessThan(normalSlot?.w ?? Infinity)
-    expect(printedSlot?.h).toBeLessThan(normalSlot?.h ?? Infinity)
+    expect(printedSlot?.h).toBe(normalSlot?.h)
+  })
+
+  it('follows custom Runtime height settings for agent notes', () => {
+    const nodes = Array.from({ length: 25 }, (_, i) => ({ id: String(i), parentId: null }))
+    const range = { minHeight: 164, maxHeight: 220 }
+    const regular = layoutBloomNodes(nodes, 1, range)
+    const notes = layoutBloomNodes(nodes.map(node => ({ ...node, kind: 'note', author: 'agent' })), 1, range)
+    expect(notes.placements.map(slot => slot.h)).toEqual(regular.placements.map(slot => slot.h))
   })
 
   it('does not treat printed notes as human notes that force tree context', () => {
