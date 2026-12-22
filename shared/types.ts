@@ -10,6 +10,28 @@ export interface TableArtifact {
   rows: string[][]
 }
 
+/** A standalone link/file result node that the map can open directly. */
+export interface LinkArtifact {
+  kind: 'link'
+  title: string
+  /** External http(s) URL or a workspace file path such as /workspace/report.html. */
+  url: string
+  description?: string
+}
+
+export type NodeArtifact = TableArtifact | LinkArtifact
+
+/** A file uploaded as reference material for a task or note. */
+export interface ReferenceFile {
+  id: string
+  name: string
+  /** Absolute local path the agent can read and the UI can preview. */
+  path: string
+  size: number
+  mime: string
+  uploadedAt: string
+}
+
 export type TodoStatus = 'pending' | 'in_progress' | 'completed'
 
 export interface TodoItem {
@@ -22,7 +44,15 @@ export interface TaskActivity {
   kind: 'tool' | 'step' | 'status'
   name: string
   detail?: string
+  /** Why the agent took this step, taken from its reasoning or active todo. */
+  reason?: string
   at: string
+}
+
+export interface TurnCost {
+  turnId: string
+  /** Model usage in USD, not an account balance or media-generation charge. */
+  usd: number
 }
 
 export interface TaskNode {
@@ -49,7 +79,13 @@ export interface TaskNode {
   /** Model-generated summaries. The raw prompt/result remain available. */
   summary?: string
   outcome?: string
-  artifact?: TableArtifact
+  artifact?: NodeArtifact
+  /** Reference files uploaded with this node's prompt. */
+  references?: ReferenceFile[]
+  /** Model sent with this run, independent of later Runtime selections. */
+  execModel?: string
+  /** Settled turns for this node, including retries and continuations. */
+  turnCosts?: TurnCost[]
   /** DSH session this node actually runs in. Forked nodes use a separate session. */
   execDshSessionId?: string | null
   /** True when the node runs in an inherited fork session instead of the tree's main session. */
@@ -130,6 +166,7 @@ export interface CreateTaskRequest {
   prompt: string
   mode: 'inherit' | 'new'
   sessionId?: string | null
+  references?: ReferenceFile[]
 }
 
 export interface CreateTaskResponse {
@@ -143,6 +180,7 @@ export interface CreateNoteRequest {
   content: string
   /** Explicit parent attachment for mind-map branches. Omit to append to the current tip. */
   parentId?: string | null
+  references?: ReferenceFile[]
 }
 
 export interface CreateNoteResponse {
@@ -175,7 +213,23 @@ export interface UpdateNodeResponse {
   state: ForestState
 }
 
+export interface DeleteNodeResponse {
+  removedIds: string[]
+  /** Direct children that survived and were reattached to the deleted node's parent. */
+  reparentedIds: string[]
+  state: ForestState
+}
+
 export interface SessionUpdateResponse {
+  session: SessionRecord
+  state: ForestState
+}
+
+export interface CreateSessionRequest {
+  title?: string
+}
+
+export interface CreateSessionResponse {
   session: SessionRecord
   state: ForestState
 }
@@ -201,5 +255,38 @@ export interface ImportSessionRequest {
 
 export interface ImportSessionResponse {
   session: SessionRecord
+  state: ForestState
+}
+
+/** One model offered by a Cohub / platform adapter. */
+export interface ExternalModelSummary {
+  id: string
+  provider: string
+  name?: string
+  contextWindow?: number
+  reasoning?: boolean
+  input?: string[]
+  cost?: Record<string, number | null>
+}
+
+export interface ModelPreset {
+  id: string
+  label: string
+  hint: string
+  provider: string
+  model: string
+}
+
+export interface ModelSettingsResponse {
+  supported: boolean
+  provider: string
+  model: string
+  presets: ModelPreset[]
+  models: ExternalModelSummary[]
+}
+
+export interface ModelSelectionResponse {
+  provider: string
+  model: string
   state: ForestState
 }

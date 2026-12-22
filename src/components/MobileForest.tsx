@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useCardKeyboardNavigation } from '../hooks/useCardKeyboardNavigation'
 import type { ForestState, NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
 import {
+  cardTitle,
   countTasks,
   formatRelative,
   latestTask,
@@ -9,8 +10,11 @@ import {
   statusLabel,
   taskPreview,
 } from '../lib/format'
+import { usesFastModel } from '../../shared/task-model'
 import { stripMarkdown } from '../../shared/title'
+import { isPrintedNote } from '../../shared/node-kind'
 import { hasUnreadResult } from '../lib/read-state'
+import { linkArtifactOf } from '../lib/artifacts'
 import {
   ACTIVE_NEW_QUICK_FILTER,
   countNodeFilters,
@@ -18,10 +22,13 @@ import {
   isActiveNewQuickFilter,
   isNodeFilterActive,
   isNodeTimeFilterActive,
+  setFilterFocusRoot,
+  subtreeIdsForRoot,
   toggleActiveNewQuickFilter,
   type NodeFilterState,
 } from '../lib/node-filter'
 import { buildPerspective, type PerspectiveId } from '../lib/perspective'
+import { descendantCounts, foldedDescendants } from '../lib/mindmap'
 import { useLiveClock } from '../hooks/useLiveClock'
 import {
   completedDurationMs,
@@ -35,17 +42,21 @@ import {
 } from '../lib/timing'
 import { FilterMenu } from './FilterMenu'
 import { FlowFilterToggle } from './FlowFilterToggle'
-import { ArchiveIcon, EditIcon, PlusIcon, TreeIcon } from './Icons'
+import { ArchiveIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon } from './Icons'
 import { NodeComposer } from './NodeComposer'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
+import { taskCostText } from './TaskCost'
 import { PerspectiveTabs } from './PerspectiveTabs'
+import { SubtreeFocusChip } from './SubtreeFocusChip'
 
 interface MobileForestProps {
   state: ForestState
   selectedSessionId: string | null
   onSelectSession: (sessionId: string | null) => void
   onOpenTask: (node: TaskNode, rect: DOMRect) => void
+  onInspectTask?: (node: TaskNode, rect: DOMRect) => void
+  onFocusSubtree: (node: TaskNode) => void
   onActivity: () => void
   onMindmap: () => void
   onCreateChild: (parent: TaskNode, content: string, mode: NodeCreateMode) => Promise<boolean>
@@ -62,6 +73,8 @@ interface MobileForestProps {
   onArchiveSession: (session: SessionRecord) => void
   onRenameSession: (session: SessionRecord) => void
   onShowArchived: () => void
+  foldedIds: Set<string>
+  onToggleFold: (nodeId: string) => void
 }
 
 export function MobileForest({
@@ -69,6 +82,8 @@ export function MobileForest({
   selectedSessionId,
   onSelectSession,
   onOpenTask,
+  onInspectTask,
+  onFocusSubtree,
   onActivity,
   onMindmap,
   onCreateChild,
@@ -85,6 +100,8 @@ export function MobileForest({
   onArchiveSession,
   onRenameSession,
   onShowArchived,
+  foldedIds,
+  onToggleFold,
 }: MobileForestProps) {
   const sessions = state.sessions
   const active = sessions.find((session) => session.id === selectedSessionId)
@@ -97,30 +114,44 @@ export function MobileForest({
   const filterTimeActive = isNodeTimeFilterActive(filter)
   const effectiveFilterNow = filterTimeActive ? filterNow : 0
   const effectiveFilterTimeZone = filterTimeActive ? filterTimeZone : ''
-  const visibleTasks = useMemo(
-    () =>
-      filterActive
-        ? filterNodes(tasks, filter, {
-            now: effectiveFilterNow,
-            timeZone: effectiveFilterTimeZone,
-          })
-        : tasks,
-    [
-      effectiveFilterNow,
-      effectiveFilterTimeZone,
-      filter,
-      filterActive,
-      tasks,
-    ],
+  const focusRootNode = filter.focusRootId
+    ? tasks.find((node) => node.id === filter.focusRootId)
+    : undefined
+  const scopedTasks = useMemo(() => {
+    if (!filter.focusRootId) return tasks
+    const ids = subtreeIdsForRoot(tasks, filter.focusRootId)
+    return ids ? tasks.filter((node) => ids.has(node.id)) : tasks
+  }, [filter.focusRootId, tasks])
+  const foldHiddenIds = useMemo(
+    () => (foldedIds.size > 0 ? foldedDescendants(tasks, foldedIds) : new Set<string>()),
+    [foldedIds, tasks],
   )
+  const descendantCountById = useMemo(() => descendantCounts(tasks), [tasks])
+  const visibleTasks = useMemo(() => {
+    const base = filterActive
+      ? filterNodes(scopedTasks, filter, {
+          now: effectiveFilterNow,
+          timeZone: effectiveFilterTimeZone,
+        })
+      : scopedTasks
+    if (foldHiddenIds.size === 0) return base
+    return base.filter((node) => !foldHiddenIds.has(node.id))
+  }, [
+    effectiveFilterNow,
+    effectiveFilterTimeZone,
+    filter,
+    filterActive,
+    foldHiddenIds,
+    scopedTasks,
+  ])
   const filterCounts = useMemo(
-    () => countNodeFilters(tasks, { now: filterNow, timeZone: filterTimeZone }),
-    [filterNow, filterTimeZone, tasks],
+    () => countNodeFilters(scopedTasks, { now: filterNow, timeZone: filterTimeZone }),
+    [filterNow, filterTimeZone, scopedTasks],
   )
   const quickActive = isActiveNewQuickFilter(filter)
   const quickCount = useMemo(
-    () => filterNodes(tasks, ACTIVE_NEW_QUICK_FILTER).length,
-    [tasks],
+    () => filterNodes(scopedTasks, ACTIVE_NEW_QUICK_FILTER).length,
+    [scopedTasks],
   )
   const perspectiveData = useMemo(
     () => buildPerspective(perspective, visibleTasks),
@@ -146,7 +177,7 @@ export function MobileForest({
     preferredId: latestTask(visibleTasks)?.id ?? null,
     preventScroll: false,
   })
-  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}|${filter.timeRange}`
+  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}|${filter.timeRange}|${filter.focusRootId ?? ''}`
   const previousFilterRef = useRef(filterSignature)
   const [filterAnimation, setFilterAnimation] = useState<'on' | 'off' | null>(null)
   useEffect(() => {
@@ -167,21 +198,32 @@ export function MobileForest({
 
   const renderCard = (node: TaskNode, order = 0) => {
     const index = indexById.get(node.id) ?? 0
+    const cost = taskCostText(node, true)
+    const linkArtifact = linkArtifactOf(node)
+    const descendants = descendantCountById.get(node.id) ?? 0
+    const folded = foldedIds.has(node.id)
+    const isGroup = isPrintedNote(node)
+    const showFold = descendants > 0 && (isGroup || folded)
     return (
       <div
         key={node.id}
-        className={`mobile-task-row ${addingId === node.id ? 'is-adding' : ''}`}
+        className={`mobile-task-row ${addingId === node.id ? 'is-adding' : ''}${
+          linkArtifact ? ' has-inspect' : ''
+        }${showFold ? ' has-fold' : ''}`}
         style={{ '--row-order': Math.min(order, 10) } as CSSProperties}
       >
         <div className="mobile-task-main">
           <button
             type="button"
-            className={`mobile-task status-${node.status} node-kind-${node.kind ?? 'task'} ${
+            className={`mobile-task status-${node.status} node-kind-${node.kind ?? 'task'} node-author-${node.author ?? 'human'} ${
               hasUnreadResult(node) ? 'has-unread-result' : ''
             }`}
             data-task-id={node.id}
+            data-node-author={node.author ?? 'human'}
             data-unread-result={hasUnreadResult(node) ? 'true' : undefined}
-            aria-label={`${node.title}${hasUnreadResult(node) ? ', unread result' : ''}, open details.`}
+            aria-label={`${node.title}${usesFastModel(node) ? ', Fast model' : ''}${cost ? `, estimated cost ${cost}` : ''}${hasUnreadResult(node) ? ', unread result' : ''}, ${
+              linkArtifact ? 'open link' : 'open details'
+            }.`}
             onClick={(event) => {
               const plate = event.currentTarget.querySelector('.mobile-task__plate')
               if (plate) onOpenTask(node, plate.getBoundingClientRect())
@@ -229,20 +271,91 @@ export function MobileForest({
               )}
               <span>
                 {node.kind === 'artifact'
-                  ? 'result node'
+                  ? node.artifact?.kind === 'link'
+                    ? 'result link'
+                    : 'result node'
                   : node.kind === 'thought'
                     ? node.parentId
                       ? '↳ free thought'
                       : 'free thought'
                     : node.kind === 'note'
-                      ? node.parentId
-                        ? '↳ human note'
-                        : 'human note'
+                      ? node.author === 'agent'
+                        ? node.parentId
+                          ? '↳ printed note'
+                          : 'printed note'
+                        : node.parentId
+                          ? '↳ human note'
+                          : 'human note'
                       : node.parentId
                         ? '↳ child task'
                         : 'root task'}
               </span>
             </span>
+          </button>
+          {linkArtifact && onInspectTask && (
+            <button
+              type="button"
+              className="mobile-task__inspect"
+              aria-label={`Open details for link node ${node.title}`}
+              title="Node details"
+              onClick={(event) => {
+                event.stopPropagation()
+                const plate = event.currentTarget
+                  .closest('.mobile-task-main')
+                  ?.querySelector<HTMLElement>('.mobile-task__plate')
+                onInspectTask(node, plate?.getBoundingClientRect() ?? event.currentTarget.getBoundingClientRect())
+              }}
+            >
+              ⋯
+            </button>
+          )}
+          {showFold && (
+            <button
+              type="button"
+              className={`mobile-task__fold${folded ? ' is-folded' : ''}`}
+              aria-expanded={!folded}
+              aria-label={
+                isGroup
+                  ? folded
+                    ? `Expand ${descendants} grouped note${descendants === 1 ? '' : 's'}`
+                    : `Collapse ${descendants} grouped note${descendants === 1 ? '' : 's'}`
+                  : folded
+                    ? `Expand ${descendants} descendant${descendants === 1 ? '' : 's'}`
+                    : `Collapse ${descendants} descendant${descendants === 1 ? '' : 's'}`
+              }
+              title={
+                isGroup
+                  ? folded
+                    ? `Expand ${descendants} grouped note${descendants === 1 ? '' : 's'}`
+                    : `Collapse ${descendants} grouped note${descendants === 1 ? '' : 's'}`
+                  : folded
+                    ? `Expand ${descendants} descendant${descendants === 1 ? '' : 's'}`
+                    : `Collapse ${descendants} descendant${descendants === 1 ? '' : 's'}`
+              }
+              onClick={(event) => {
+                event.stopPropagation()
+                onToggleFold(node.id)
+              }}
+            >
+              {folded ? `+${descendants}` : '−'}
+            </button>
+          )}
+          <button
+            type="button"
+            className={`mobile-task__focus${filter.focusRootId === node.id ? ' is-active' : ''}`}
+            aria-label={
+              filter.focusRootId === node.id
+                ? `Exit subtree focus for ${node.title}`
+                : `Focus subtree rooted at ${node.title}`
+            }
+            aria-pressed={filter.focusRootId === node.id}
+            title={filter.focusRootId === node.id ? 'Exit subtree focus' : 'Focus subtree'}
+            onClick={(event) => {
+              event.stopPropagation()
+              onFocusSubtree(node)
+            }}
+          >
+            <SubtreeIcon size={12} />
           </button>
           <button
             type="button"
@@ -338,8 +451,8 @@ export function MobileForest({
             </div>
             <div className="mobile-tree__actions">
               <div className="mobile-tree__count">
-                {filterActive ? `${visibleTasks.length} of ${tasks.length}` : tasks.length}{' '}
-                {tasks.length === 1 ? 'node' : 'nodes'}
+                {filterActive ? `${visibleTasks.length} of ${scopedTasks.length}` : tasks.length}{' '}
+                {scopedTasks.length === 1 ? 'node' : 'nodes'}
               </div>
               <div className="mobile-tree__action-row">
                 <button
@@ -371,6 +484,12 @@ export function MobileForest({
                 <PerspectiveTabs value={perspective} onChange={onPerspectiveChange} />
               </div>
               <div className="mobile-filter-row">
+                {focusRootNode && (
+                  <SubtreeFocusChip
+                    title={cardTitle(focusRootNode)}
+                    onClear={() => onFilterChange(setFilterFocusRoot(filter, null))}
+                  />
+                )}
                 <FlowFilterToggle
                   active={quickActive}
                   count={quickCount}
@@ -380,7 +499,7 @@ export function MobileForest({
                   filter={filter}
                   counts={filterCounts}
                   visibleCount={visibleTasks.length}
-                  totalCount={tasks.length}
+                  totalCount={scopedTasks.length}
                   onChange={onFilterChange}
                   onClear={onClearFilter}
                 />

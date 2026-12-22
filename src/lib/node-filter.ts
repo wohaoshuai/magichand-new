@@ -18,6 +18,11 @@ export interface NodeFilterState {
   statuses: NodeFilterStatus[]
   kinds: NodeFilterKind[]
   timeRange: NodeTimeRange
+  /**
+   * Optional subtree root: only this node and its descendants remain in scope,
+   * so viewing a branch behaves like focusing that node as a new tree root.
+   */
+  focusRootId?: string | null
 }
 
 export interface NodeFilterOptions {
@@ -88,7 +93,8 @@ export function isNodeFilterActive(filter: NodeFilterState): boolean {
   return (
     filter.statuses.length > 0 ||
     filter.kinds.length > 0 ||
-    isNodeTimeFilterActive(filter)
+    isNodeTimeFilterActive(filter) ||
+    Boolean(filter.focusRootId)
   )
 }
 
@@ -97,8 +103,55 @@ export function activeNodeFilterRuleCount(filter: NodeFilterState): number {
   return (
     filter.statuses.length +
     filter.kinds.length +
-    (isNodeTimeFilterActive(filter) ? 1 : 0)
+    (isNodeTimeFilterActive(filter) ? 1 : 0) +
+    (filter.focusRootId ? 1 : 0)
   )
+}
+
+/** Return a copy of the filter with its subtree root set or cleared. */
+export function setFilterFocusRoot(
+  filter: NodeFilterState,
+  rootId: string | null | undefined,
+): NodeFilterState {
+  const next = { ...filter }
+  if (rootId) next.focusRootId = rootId
+  else delete next.focusRootId
+  return next
+}
+
+/**
+ * Ids of the focused node and all of its descendants. Returns null when no
+ * root is set or the root no longer exists in the given node list, so callers
+ * can fall back to the full tree instead of rendering an empty view.
+ */
+export function subtreeIdsForRoot(
+  nodes: readonly Pick<TaskNode, 'id' | 'parentId'>[],
+  rootId: string | null | undefined,
+): Set<string> | null {
+  if (!rootId) return null
+  if (!nodes.some((node) => node.id === rootId)) return null
+  const ids = new Set<string>([rootId])
+  let grew = true
+  while (grew) {
+    grew = false
+    for (const node of nodes) {
+      if (node.parentId && ids.has(node.parentId) && !ids.has(node.id)) {
+        ids.add(node.id)
+        grew = true
+      }
+    }
+  }
+  return ids
+}
+
+/** True when the node stays visible under the filter's current subtree root. */
+export function nodeInFocusSubtree(
+  nodes: readonly Pick<TaskNode, 'id' | 'parentId'>[],
+  filter: NodeFilterState,
+  nodeId: string,
+): boolean {
+  const ids = subtreeIdsForRoot(nodes, filter.focusRootId)
+  return ids === null || ids.has(nodeId)
 }
 
 /**
@@ -116,7 +169,11 @@ export function isActiveNewQuickFilter(filter: NodeFilterState): boolean {
 
 /** Flip between the Active & new preset and the unfiltered view. */
 export function toggleActiveNewQuickFilter(filter: NodeFilterState): NodeFilterState {
-  return isActiveNewQuickFilter(filter) ? EMPTY_NODE_FILTER : ACTIVE_NEW_QUICK_FILTER
+  const focusRootId = filter.focusRootId ?? null
+  if (isActiveNewQuickFilter(filter)) {
+    return focusRootId ? { ...EMPTY_NODE_FILTER, focusRootId } : EMPTY_NODE_FILTER
+  }
+  return focusRootId ? { ...ACTIVE_NEW_QUICK_FILTER, focusRootId } : ACTIVE_NEW_QUICK_FILTER
 }
 
 export function nodeFilterKind(node: TaskNode): NodeFilterKind {
@@ -420,8 +477,10 @@ export function filterNodes<T extends TaskNode>(
   if (!isNodeFilterActive(filter)) return [...nodes]
   const effective = effectiveFilterOptions(options)
   const window = nodeTimeWindow(filter.timeRange, effective)
+  const subtreeIds = subtreeIdsForRoot(nodes, filter.focusRootId)
   return nodes.filter(
     (node) =>
+      (!subtreeIds || subtreeIds.has(node.id)) &&
       nodeMatchesStatusAndKind(node, filter) &&
       nodeWithinTimeWindow(node, window),
   )
@@ -562,10 +621,15 @@ export function parseNodeFilter(value: string | null): NodeFilterState {
     )
       ? (record.timeRange as NodeTimeRange)
       : 'all'
+    const focusRootId =
+      typeof record.focusRootId === 'string' && record.focusRootId.trim()
+        ? record.focusRootId
+        : undefined
     return {
       statuses: parseSelection(record.statuses, NODE_FILTER_STATUS_OPTIONS),
       kinds: parseSelection(record.kinds, NODE_FILTER_KIND_OPTIONS),
       timeRange,
+      ...(focusRootId ? { focusRootId } : {}),
     }
   } catch {
     return EMPTY_NODE_FILTER
@@ -578,6 +642,7 @@ export function serializeNodeFilter(filter: NodeFilterState): string {
     statuses: filter.statuses,
     kinds: filter.kinds,
     timeRange: filter.timeRange,
+    ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
   })
 }
 
@@ -615,6 +680,7 @@ export function setNodeFilterForProject(
       statuses: [...filter.statuses],
       kinds: [...filter.kinds],
       timeRange: filter.timeRange,
+      ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
     }
   } else {
     delete next[scope]

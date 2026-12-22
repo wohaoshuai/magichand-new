@@ -1,9 +1,12 @@
 import type { RuntimeInfo, SessionRecord, TaskNode } from '../../shared/types'
 import type { ConnectionStatus } from '../hooks/useForest'
+import type { TreeSwitchSignal } from '../lib/tree-switch'
+import { cardTitle } from '../lib/format'
 import {
   ACTIVE_NEW_QUICK_FILTER,
   filterNodes,
   isActiveNewQuickFilter,
+  setFilterFocusRoot,
   toggleActiveNewQuickFilter,
   type NodeFilterCounts,
   type NodeFilterState,
@@ -11,6 +14,7 @@ import {
 import { FilterMenu } from './FilterMenu'
 import { FlowFilterToggle } from './FlowFilterToggle'
 import { TreeSwitcher } from './TreeSwitcher'
+import { SubtreeFocusChip } from './SubtreeFocusChip'
 
 interface TopBarProps {
   runtime: RuntimeInfo
@@ -34,6 +38,7 @@ interface TopBarProps {
   onFilterChange: (next: NodeFilterState) => void
   onClearFilter: () => void
   showTreeSwitcher: boolean
+  treeSwitch?: TreeSwitchSignal | null
 }
 
 function runtimeDot(runtime: RuntimeInfo, connection: ConnectionStatus): string {
@@ -65,6 +70,7 @@ export function TopBar({
   onFilterChange,
   onClearFilter,
   showTreeSwitcher,
+  treeSwitch,
 }: TopBarProps) {
   // Keep the quick toggle scoped the same way as the Filter dropdown: the
   // selected tree, or every visible node when the forest index is shown.
@@ -72,7 +78,13 @@ export function TopBar({
     ? nodes.filter((node) => node.sessionId === selectedSessionId)
     : nodes
   const quickActive = isActiveNewQuickFilter(filter)
-  const quickCount = filterNodes(quickScope, ACTIVE_NEW_QUICK_FILTER).length
+  const quickCount = filterNodes(quickScope, {
+    ...ACTIVE_NEW_QUICK_FILTER,
+    ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
+  }).length
+  const focusNode = selectedSessionId && filter.focusRootId
+    ? nodes.find((node) => node.id === filter.focusRootId)
+    : undefined
 
   return (
     <header className="topbar" aria-label="Primary navigation">
@@ -87,6 +99,7 @@ export function TopBar({
             onArchiveSession={onArchiveSession}
             onRenameSession={onRenameSession}
             onShowArchived={onShowArchived}
+            switchSignal={treeSwitch}
           />
         )}
         <button
@@ -114,6 +127,12 @@ export function TopBar({
       <nav className="topbar__right" aria-label="Filters">
         {showFilter && (
           <div className="topbar-filter-group">
+            {focusNode && (
+              <SubtreeFocusChip
+                title={cardTitle(focusNode)}
+                onClear={() => onFilterChange(setFilterFocusRoot(filter, null))}
+              />
+            )}
             <FlowFilterToggle
               active={quickActive}
               count={quickCount}
@@ -129,7 +148,7 @@ export function TopBar({
             />
           </div>
         )}
-        </nav>
-      </header>
+      </nav>
+    </header>
   )
 }

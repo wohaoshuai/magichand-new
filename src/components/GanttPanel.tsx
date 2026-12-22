@@ -79,7 +79,12 @@ export function GanttPanel({
 }: GanttPanelProps) {
   const { closing, requestClose } = useModalDismiss(onClose)
   const cardRef = useRef<HTMLElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const followBottomRef = useRef(true)
+  const initialScrollRef = useRef(false)
   const previousFocus = useRef<HTMLElement | null>(null)
+  /** Captured panel rect before a fullscreen toggle, animated back via FLIP. */
+  const flipFrom = useRef<{ rect: DOMRect; radius: string } | null>(null)
   const [fullscreen, setFullscreen] = useState(false)
   const selectedSession = selectedSessionId
     ? state.sessions.find((session) => session.id === selectedSessionId)
@@ -256,12 +261,95 @@ export function GanttPanel({
     }
   }, [fullscreen])
 
+  // The schedule opens at the latest row (bottom) so active or recently
+  // finished work is visible first. While the user stays at the bottom, new
+  // rows and fullscreen resizes keep following it; scrolling up releases it.
+  useLayoutEffect(() => {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    if (chart.rows.length === 0) {
+      initialScrollRef.current = false
+      return
+    }
+    if (!initialScrollRef.current) {
+      initialScrollRef.current = true
+      followBottomRef.current = true
+      scroll.scrollTop = scroll.scrollHeight
+      return
+    }
+    if (followBottomRef.current) scroll.scrollTop = scroll.scrollHeight
+  }, [chart.rows.length, fullscreen])
+
+  const handleScroll = useCallback(() => {
+    const scroll = scrollRef.current
+    if (!scroll) return
+    const distance = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight
+    followBottomRef.current = distance <= 24
+  }, [])
+
   const focusNode = useCallback(
     (node: TaskNode) => {
       onFocusNode(node)
     },
     [onFocusNode],
   )
+
+  const toggleFullscreen = useCallback(() => {
+    const element = cardRef.current
+    if (element) {
+      const style = window.getComputedStyle(element)
+      flipFrom.current = {
+        rect: element.getBoundingClientRect(),
+        radius: style.borderRadius,
+      }
+    }
+    setFullscreen((value) => !value)
+  }, [])
+
+  // Animate the panel between its compact and fullscreen rectangles so
+  // enlarging and restoring read as one continuous zoom instead of a jump.
+  useLayoutEffect(() => {
+    const element = cardRef.current
+    const from = flipFrom.current
+    flipFrom.current = null
+    if (!element || !from) return
+    if (
+      typeof element.animate !== 'function' ||
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return
+    }
+    const to = element.getBoundingClientRect()
+    if (!to.width || !to.height || !from.rect.width || !from.rect.height) return
+    const scaleX = from.rect.width / to.width
+    const scaleY = from.rect.height / to.height
+    const dx = from.rect.left - to.left
+    const dy = from.rect.top - to.top
+    if (
+      Math.abs(dx) < 0.5 &&
+      Math.abs(dy) < 0.5 &&
+      Math.abs(scaleX - 1) < 0.001 &&
+      Math.abs(scaleY - 1) < 0.001
+    ) {
+      return
+    }
+    const toRadius = window.getComputedStyle(element).borderRadius
+    element.animate(
+      [
+        {
+          transformOrigin: '0 0',
+          transform: `translate(${dx}px, ${dy}px) scale(${scaleX}, ${scaleY})`,
+          borderRadius: from.radius,
+        },
+        {
+          transformOrigin: '0 0',
+          transform: 'translate(0, 0) scale(1, 1)',
+          borderRadius: toRadius,
+        },
+      ],
+      { duration: 440, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' },
+    )
+  }, [fullscreen])
 
   const nowFlagClass =
     chart.nowPct === null
@@ -315,7 +403,7 @@ export function GanttPanel({
             <button
               type="button"
               className="icon-button"
-              onClick={() => setFullscreen((value) => !value)}
+              onClick={toggleFullscreen}
               aria-label={fullscreen ? 'Exit fullscreen Gantt' : 'Fullscreen Gantt'}
               aria-pressed={fullscreen}
               title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -426,10 +514,12 @@ export function GanttPanel({
             </div>
           ) : (
             <div
+              ref={scrollRef}
               className="gantt-scroll"
               role="region"
               aria-label="Gantt timeline"
               tabIndex={0}
+              onScroll={handleScroll}
             >
               <div
                 className="gantt-grid"

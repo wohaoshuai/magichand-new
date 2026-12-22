@@ -6,9 +6,14 @@ import type {
   ApprovalRequest,
   CreateNodeResponse,
   CreateNoteResponse,
+  CreateSessionResponse,
   CreateTaskResponse,
+  DeleteNodeResponse,
   ExternalChatList,
+  ExternalModelSummary,
   ImportSessionResponse,
+  ModelSelectionResponse,
+  ModelSettingsResponse,
   NodeCreateMode,
   RuntimeInfo,
   SessionRecord,
@@ -20,19 +25,45 @@ import type {
 } from '../shared/types'
 import { clip } from '../shared/title'
 import { AccessGate, parsePublicOrigins } from './access'
-import { DshBridge } from './dsh-bridge'
+import { DshBridge, type HistoricalTurnCost } from './dsh-bridge'
 import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
 import { planExecution } from './dispatch-plan'
+import {
+  defaultFileRoots,
+  fileKindFor,
+  rawContentType,
+  readFilePreview,
+  readCsvTablePage,
+  resolveWorkspaceFile,
+} from './files'
 import { parseMapResult } from './map-protocol'
 import { readCohubIdentity } from './cohub-identity'
 import { normalizeCohubChatRef } from './cohub-import'
+import {
+  MODEL_PRESETS,
+  readModelPreference,
+  resolveModelChoice,
+  writeModelPreference,
+} from './model-settings'
+import { MAX_REFERENCE_BYTES, referencesDir, sanitizeReferences, saveReference } from './references'
+import { SseBroadcaster } from './sse-broadcast'
+import { defaultContextHelper, readContextCommand } from './context-command'
+import { buildNodeContext } from './node-context'
+import {
+  buildRuntime,
+  isSupervisorManaged,
+  launchRestartHelper,
+} from './runtime-restart'
 import { buildNodePrompt } from './tree-context'
+import { boardPathFor, writeTreeBoards } from './tree-board'
 import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
+/** Workspace helper agents can run to read one node's full context on demand. */
+const CONTEXT_HELPER = defaultContextHelper(ROOT)
 try {
   // Optional local overrides. Existing shell variables win, matching Node's
   // --env-file semantics; an absent file is not an error.
@@ -43,7 +74,7 @@ try {
   }
 }
 const PORT = Number(process.env.PORT ?? 4318)
-const HOST = '127.0.0.1'
+const HOST = process.env.MAGICHAND_HOST ?? '127.0.0.1'
 const MODE_ENV = (process.env.MAGICHAND_MODE ?? 'auto').toLowerCase() as 'auto' | 'live' | 'demo'
 const STORE_DIR = process.env.MAGICHAND_STORE_DIR
   ? path.resolve(process.env.MAGICHAND_STORE_DIR)
@@ -57,24 +88,51 @@ const MODEL = process.env.MAGICHAND_MODEL ?? 'deepseek-flash'
 const EFFORT = process.env.MAGICHAND_EFFORT ?? 'high'
 const WORKDIR = path.resolve(process.env.MAGICHAND_WORKDIR ?? process.cwd())
 const DEBUG_DSH = process.env.MAGICHAND_DEBUG_DSH === '1'
+// Keep parallel forks bounded per tree; extra queued tasks wait for a free
+// slot instead of opening another Cohub chat for every request.
+const MAX_FORK_SESSIONS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_MAX_FORK_SESSIONS ?? '3', 10)
+  return Number.isFinite(raw) && raw >= 0 ? raw : 3
+})()
+// Keep each executor chat small enough that prompt-cache misses stay cheap.
+// 0 / invalid disables a limit. Over-budget chats are replaced by a fresh
+// compact session (not a native fork of the huge transcript).
+const MAX_SESSION_CONTEXT_TOKENS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_MAX_SESSION_CONTEXT_TOKENS ?? '120000', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : Number.POSITIVE_INFINITY
+})()
+// A large chat that has been idle beyond the provider cache window costs a
+// full cache miss/upload on its next turn; rotate it proactively.
+const SESSION_COLD_IDLE_MS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_SESSION_COLD_IDLE_MS ?? '3600000', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : Number.POSITIVE_INFINITY
+})()
+const SESSION_COLD_MIN_TOKENS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_SESSION_COLD_MIN_TOKENS ?? '40000', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : 40000
+})()
 
 let accessGate: AccessGate
 let store: ForestStore
+const sseClients = new SseBroadcaster(
+  () => `event: state\ndata: ${JSON.stringify(store.state)}\n\n`,
+)
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
 /**
  * DSH sessions whose task was stopped locally while the SDK turn was still in
  * flight. The SDK profile cannot abort a single turn, so these sessions stay
- * marked busy (resuming forks a fresh inherited session) and all late events
- * are ignored until the old turn ends or the agent becomes idle.
+ * marked busy. Retain ownership solely to attribute a late cost, never output.
  */
-const detachedDshSessions = new Set<string>()
+const detachedDshSessions = new Map<string, string>()
 const unavailableDshSessions = new Set<string>()
-const sseClients = new Set<Response>()
 const dispatchingNodes = new Set<string>()
 let queuePumpScheduled = false
 let shuttingDown = false
+let restartRequested = false
+/** Set in main(); builds/restarts the server after the HTTP response is sent. */
+let restartRuntime: (() => void) | null = null
 
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
@@ -94,21 +152,28 @@ function cleanError(error: unknown): string {
   return clip(message, 400)
 }
 
+let boardSyncTimer: NodeJS.Timeout | null = null
+
+/** Refresh the shared tree boards after state changes (debounced). */
+function scheduleBoardSync(): void {
+  if (boardSyncTimer) return
+  boardSyncTimer = setTimeout(() => {
+    boardSyncTimer = null
+    if (!store) return
+    writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+      helperPath: CONTEXT_HELPER,
+    })
+  }, 150)
+}
+
 function broadcast(): void {
-  const payload = `event: state\ndata: ${JSON.stringify(store.state)}\n\n`
-  for (const client of sseClients) {
-    try {
-      client.write(payload)
-    } catch {
-      sseClients.delete(client)
-    }
-  }
+  sseClients.schedule()
+  scheduleBoardSync()
   scheduleQueuePump()
 }
 
 function addSseClient(response: Response): void {
   sseClients.add(response)
-  response.write(`event: state\ndata: ${JSON.stringify(store.state)}\n\n`)
 }
 
 function scheduleQueuePump(): void {
@@ -162,6 +227,12 @@ function completeWithResult(node: TaskNode, raw: string, finishReason: string): 
     ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
   })
   if (parsed.artifacts.length > 0) store.addArtifacts(node.id, parsed.artifacts)
+  if (parsed.notes && parsed.notes.length > 0) {
+    store.addPrintedNotes(node.id, parsed.notes)
+  }
+  if (parsed.expansions && parsed.expansions.length > 0) {
+    store.applyTreeExpansions(parsed.expansions)
+  }
 }
 
 function extractText(content: unknown): string {
@@ -207,12 +278,13 @@ function describeCall(rawArguments: string): string {
   return clip(rawArguments ?? '', 120)
 }
 
-function toolActivity(callId: string, name: string, detail: string): TaskActivity {
+function toolActivity(callId: string, name: string, detail: string, reason?: string): TaskActivity {
   return {
     id: callId || `call-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
     kind: 'tool',
     name,
     detail,
+    ...(reason ? { reason } : {}),
     at: new Date().toISOString(),
   }
 }
@@ -263,8 +335,12 @@ function handleTurnEnd(sessionId: string, node: TaskNode, reason: any): void {
 
 function handleDshEvent(sessionId: string, event: any): void {
   const type = String(event?.type ?? '')
-  if (detachedDshSessions.has(sessionId)) {
-    if (type === 'turn/end') detachedDshSessions.delete(sessionId)
+  const detachedId = detachedDshSessions.get(sessionId)
+  if (detachedId) {
+    if (type === 'turn/end') {
+      detachedDshSessions.delete(sessionId)
+      store.recordTurnCost(detachedId, event.data?.cost)
+    }
     return
   }
   const node = activeNode(sessionId)
@@ -309,12 +385,18 @@ function handleDshEvent(sessionId: string, event: any): void {
     case 'tool/call': {
       markRunning()
       const name = String(data?.name ?? 'tool')
+      const current = store.nodeById(node.id)
+      const explicitReason =
+        typeof data?.reason === 'string' ? clip(data.reason.replace(/\s+/g, ' ').trim(), 600) : ''
+      const activeTodo = current?.todos.find((todo) => todo.status === 'in_progress')?.content
+      const reason =
+        explicitReason || (activeTodo ? `Plan: ${clip(activeTodo.replace(/\s+/g, ' ').trim(), 220)}` : '')
       const entry = toolActivity(
         String(data?.callId ?? ''),
         name,
         describeCall(String(data?.arguments ?? '')),
+        reason || undefined,
       )
-      const current = store.nodeById(node.id)
       store.updateNode(node.id, {
         activity: [...(current?.activity ?? []), entry].slice(-40),
         lastResponseAt: entry.at,
@@ -327,8 +409,8 @@ function handleDshEvent(sessionId: string, event: any): void {
       break
     }
     case 'turn/end': {
-      const current = store.nodeById(node.id) ?? node
-      handleTurnEnd(sessionId, current, data?.reason)
+      store.recordTurnCost(node.id, data.cost)
+      handleTurnEnd(sessionId, node, data?.reason)
       break
     }
     case 'session/title': {
@@ -414,28 +496,84 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     return
   }
   const resuming = node.resumeRequested === true
+  const sessionNodes = store.sessionsFor(session.id)
+  const identity = readCohubIdentity(STORE_DIR, { mode: store.state.runtime.mode })
+  const sessionContext = Object.fromEntries(
+    Object.entries(identity.chats).map(([dshSessionId, entry]) => [
+      dshSessionId,
+      {
+        tokens: entry.contextTokens ?? 0,
+        lastModel: entry.lastModel,
+        lastProvider: entry.lastProvider,
+        ...(entry.lastTurnAt ? { lastUsedAt: entry.lastTurnAt } : {}),
+      },
+    ]),
+  )
   const plan = planExecution({
     node,
     session,
-    sessionNodes: store.sessionsFor(session.id),
-    busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions]),
+    sessionNodes,
+    busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions.keys()]),
     unavailableDshSessionIds: unavailableDshSessions,
+    maxForkSessions: MAX_FORK_SESSIONS,
+    target: bridge.supportsModelSelection ? store.state.runtime : undefined,
+    sessionContext,
+    maxContextTokens: MAX_SESSION_CONTEXT_TOKENS,
+    coldSessionIdleMs: SESSION_COLD_IDLE_MS,
+    coldSessionMinTokens: SESSION_COLD_MIN_TOKENS,
   })
+  if (plan.queued) {
+    // Every parallel slot in this tree is busy. Leave the node queued; a
+    // finishing turn triggers scheduleQueuePump() and it will be retried
+    // against the newly idle session instead of opening another fork.
+    dispatchingNodes.delete(node.id)
+    return
+  }
+  // Snapshot only once a slot is available, not at queue time or on a later UI read.
+  const { model, provider } = store.state.runtime
   const updated = store.updateNode(node.id, {
     execDshSessionId: plan.dshSessionId,
+    execModel: bridge.supportsModelSelection ? model : undefined,
     forked: plan.forked,
   })
   const reusedInterruptedSession =
     resuming && Boolean(node.execDshSessionId) && plan.dshSessionId === node.execDshSessionId
-  const prompt = buildNodePrompt(updated, session, store.sessionsFor(session.id), {
+  // Native DSH keeps its existing seeded-fork protocol; Cohub can also
+  // deliver a bounded handoff on returns to either a fork or the main chat.
+  const seededForkSession =
+    plan.forked &&
+    !plan.poolReused &&
+    sessionNodes.some(
+      (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
+    )
+  // Make sure the shared board exists before the agent is pointed at it.
+  writeTreeBoards(STORE_DIR, [session], store.state.nodes, {
+    helperPath: CONTEXT_HELPER,
+  })
+  const prompt = buildNodePrompt(updated, session, sessionNodes, {
     forked: plan.forked,
+    sessionSeeded: seededForkSession,
+    poolReused: plan.poolReused,
     activeNodes: plan.activeNodes,
     resume: resuming,
     reusedSession: resuming ? reusedInterruptedSession : undefined,
+    boardPath: boardPathFor(STORE_DIR, session.id),
+    contextCommand: readContextCommand(STORE_DIR, CONTEXT_HELPER),
+    compactReset: plan.compactReset,
+    syncSessionId: bridge.supportsModelSelection ? plan.dshSessionId : undefined,
   })
+  const existingSession =
+    plan.dshSessionId === session.dshSessionId ||
+    sessionNodes.some(
+      (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
+    )
+  // A compact reset opens a fresh chat on purpose; do not copy the oversized
+  // transcript through a native turn fork.
+  const forkFromSessionId =
+    plan.compactReset || existingSession ? undefined : plan.preferredDshSessionId
   markActiveNode(plan.dshSessionId, node.id)
   bridge
-    .prompt(plan.dshSessionId, prompt)
+    .prompt(plan.dshSessionId, prompt, { forkFromSessionId, model, provider })
     .then((receipt) => {
       // Stop may have detached this run while the prompt RPC was in flight.
       if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
@@ -494,6 +632,29 @@ function runtimeInfoForDemo(error: string | null): RuntimeInfo {
   return runtimeBase('demo', 'Demo runtime', error)
 }
 
+const MODEL_CATALOG_TTL_MS = 60_000
+let modelCatalog: { at: number; models: ExternalModelSummary[] } | null = null
+
+function modelSelectionSupported(): boolean {
+  return Boolean(
+    store.state.runtime.mode === 'live' && bridge?.isReady && bridge.supportsModelSelection,
+  )
+}
+
+async function loadModelCatalog(force = false): Promise<ExternalModelSummary[]> {
+  if (!bridge?.isReady || !bridge.supportsModelSelection) return []
+  if (
+    !force &&
+    modelCatalog &&
+    Date.now() - modelCatalog.at < MODEL_CATALOG_TTL_MS
+  ) {
+    return modelCatalog.models
+  }
+  const models = await bridge.listExternalModels()
+  modelCatalog = { at: Date.now(), models }
+  return models
+}
+
 async function startLiveBridge(): Promise<DshBridge> {
   const candidate = new DshBridge({
     bin: process.env.MAGICHAND_DSH_BIN ?? 'dsh',
@@ -545,6 +706,15 @@ async function bootstrap(): Promise<void> {
   }
 
   store = new ForestStore(path.join(STORE_DIR, 'state.live.json'), runtimeBase('live', 'Local DSH'))
+  if (bridge.supportsModelSelection) {
+    const savedModel = readModelPreference(STORE_DIR)
+    if (savedModel) {
+      store.setRuntime({ provider: savedModel.provider, model: savedModel.model })
+    }
+  }
+  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+    helperPath: CONTEXT_HELPER,
+  })
   store.subscribe(broadcast)
 
   bridge.onNotification = handleRuntimeNotification
@@ -610,9 +780,11 @@ async function bootstrap(): Promise<void> {
   for (const node of store.state.nodes) {
     if (node.execDshSessionId) resumableDshSessions.add(node.execDshSessionId)
   }
+  const history = new Map<string, HistoricalTurnCost[]>()
   for (const dshSessionId of resumableDshSessions) {
     try {
-      await bridge.resume(dshSessionId)
+      const costs = await bridge.resume(dshSessionId)
+      if (costs.length) history.set(dshSessionId, costs)
     } catch (error) {
       unavailableDshSessions.add(dshSessionId)
       console.warn(
@@ -620,6 +792,8 @@ async function bootstrap(): Promise<void> {
       )
     }
   }
+  // Cost notifications wake the scheduler; wait until every session is classified.
+  for (const [id, costs] of history) store.restoreTurnCosts(id, costs)
   scheduleQueuePump()
 }
 
@@ -628,10 +802,15 @@ function createApp(): express.Express {
   app.disable('x-powered-by')
   app.use(express.json({ limit: '256kb' }))
   app.use(express.urlencoded({ extended: false, limit: '16kb' }))
+  const frameAncestors = (process.env.MAGICHAND_FRAME_ANCESTORS ?? '').trim()
   app.use((_request, response, next) => {
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Referrer-Policy', 'no-referrer')
-    response.setHeader('X-Frame-Options', 'DENY')
+    if (frameAncestors) {
+      response.setHeader('Content-Security-Policy', `frame-ancestors ${frameAncestors}`)
+    } else {
+      response.setHeader('X-Frame-Options', 'DENY')
+    }
     next()
   })
   app.use(accessGate.middleware)
@@ -664,6 +843,105 @@ function createApp(): express.Express {
 
   app.get('/api/cohub', (_request, response) => {
     response.json(readCohubIdentity(STORE_DIR, { mode: store.state.runtime.mode }))
+  })
+
+  /** Cohub models available for the next turn, plus the two quick presets. */
+  app.get('/api/models', async (_request, response, next) => {
+    try {
+      const supported = modelSelectionSupported()
+      let models: ExternalModelSummary[] = []
+      if (supported) {
+        try {
+          models = await loadModelCatalog()
+        } catch (error) {
+          console.warn(`[magichand] could not list Cohub models: ${cleanError(error)}`)
+        }
+      }
+      if (supported && models.length === 0) {
+        models = MODEL_PRESETS.map((preset) => ({
+          id: preset.model,
+          provider: preset.provider,
+          name: preset.model,
+        }))
+      }
+      const reply: ModelSettingsResponse = {
+        supported,
+        provider: store.state.runtime.provider,
+        model: store.state.runtime.model,
+        presets: MODEL_PRESETS,
+        models,
+      }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Switch the model used by subsequent prompts (and remember it on restart). */
+  app.post('/api/models', async (request, response, next) => {
+    try {
+      if (store.state.runtime.mode !== 'live') {
+        throw new HttpError(409, 'Model selection needs live mode.')
+      }
+      if (!bridge?.isReady) {
+        throw new HttpError(503, 'The local DSH runtime is offline.')
+      }
+      if (!bridge.supportsModelSelection) {
+        throw new HttpError(409, 'The connected runtime does not support model selection.')
+      }
+      const body = (request.body ?? {}) as {
+        preset?: unknown
+        model?: unknown
+        provider?: unknown
+      }
+      const wantsPreset = typeof body.preset === 'string' && body.preset.trim().length > 0
+      let models: ExternalModelSummary[] = []
+      if (!wantsPreset) {
+        try {
+          models = await loadModelCatalog()
+        } catch (error) {
+          console.warn(`[magichand] could not list Cohub models: ${cleanError(error)}`)
+        }
+      }
+      const selection = resolveModelChoice(body, models)
+      if (!selection) {
+        throw new HttpError(
+          400,
+          wantsPreset ? 'Unknown model preset.' : 'Choose a model from the available list.',
+        )
+      }
+      writeModelPreference(STORE_DIR, selection)
+      if (
+        store.state.runtime.provider !== selection.provider ||
+        store.state.runtime.model !== selection.model
+      ) {
+        store.setRuntime({ provider: selection.provider, model: selection.model })
+      }
+      const reply: ModelSelectionResponse = {
+        provider: selection.provider,
+        model: selection.model,
+        state: store.state,
+      }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Read one node's full context (result, prompt, todos, chat id) on demand. */
+  app.get('/api/nodes/:id/context', (request, response, next) => {
+    try {
+      const context = buildNodeContext({
+        state: store.state,
+        nodeId: request.params.id,
+        storeDir: STORE_DIR,
+        helperPath: CONTEXT_HELPER,
+      })
+      if (!context) throw new HttpError(404, 'Node not found.')
+      response.json(context)
+    } catch (error) {
+      next(error)
+    }
   })
 
   /** Recent Cohub chats that can be forked into a new Magic Hand tree. */
@@ -722,6 +1000,41 @@ function createApp(): express.Express {
     }
   })
 
+  /**
+   * Rebuild the frontend and restart the local server. The HTTP response is
+   * flushed before shutdown; a detached helper starts the new process after
+   * this one exits so the restart also works without pm2/systemd. Tasks that
+   * were running are saved as queued and resume on the next boot.
+   */
+  app.post('/api/runtime/restart', async (request, response, next) => {
+    try {
+      if (!restartRuntime) {
+        throw new HttpError(503, 'The local API is still starting. Try again in a moment.')
+      }
+      if (shuttingDown) throw new HttpError(409, 'The server is already shutting down.')
+      if (restartRequested) throw new HttpError(409, 'A restart is already in progress.')
+      const body = (request.body ?? {}) as { build?: unknown }
+      const shouldBuild = body.build !== false
+      restartRequested = true
+      let buildOutput = ''
+      if (shouldBuild) {
+        const outcome = await buildRuntime({ root: ROOT })
+        if (!outcome.ok) {
+          restartRequested = false
+          throw new HttpError(500, `Build failed; the server was not restarted.\n${outcome.output}`)
+        }
+        buildOutput = outcome.output
+      }
+      response.once('finish', () => {
+        setTimeout(() => restartRuntime?.(), 120).unref()
+      })
+      response.json({ ok: true, restarting: true, built: shouldBuild, buildOutput })
+    } catch (error) {
+      restartRequested = false
+      next(error)
+    }
+  })
+
   app.get('/api/events', (request, response) => {
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -731,21 +1044,22 @@ function createApp(): express.Express {
     })
     addSseClient(response)
     const heartbeat = setInterval(() => {
-      try {
-        response.write(': keep-alive\n\n')
-      } catch {
-        // close handler cleans up
-      }
+      sseClients.ping(response)
     }, 15_000)
     request.on('close', () => {
       clearInterval(heartbeat)
-      sseClients.delete(response)
+      sseClients.remove(response)
     })
   })
 
   app.post('/api/tasks', (request, response, next) => {
     try {
-      const body = request.body as { prompt?: unknown; mode?: unknown; sessionId?: unknown }
+      const body = request.body as {
+        prompt?: unknown
+        mode?: unknown
+        sessionId?: unknown
+        references?: unknown
+      }
       const prompt = typeof body.prompt === 'string' ? body.prompt : ''
       const mode = body.mode === 'new' ? 'new' : body.mode === 'inherit' ? 'inherit' : null
       if (!mode) throw new HttpError(400, 'mode must be "inherit" or "new".')
@@ -753,7 +1067,13 @@ function createApp(): express.Express {
       if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
-      const { session, node } = store.createTask({ prompt, mode, sessionId })
+      const references = sanitizeReferences(body.references, STORE_DIR)
+      const { session, node } = store.createTask({
+        prompt,
+        mode,
+        sessionId,
+        ...(references.length > 0 ? { references } : {}),
+      })
       const reply: CreateTaskResponse = { session, node, state: store.state }
       response.status(201).json(reply)
 
@@ -765,12 +1085,23 @@ function createApp(): express.Express {
 
   app.post('/api/notes', (request, response, next) => {
     try {
-      const body = request.body as { sessionId?: unknown; content?: unknown; parentId?: unknown }
+      const body = request.body as {
+        sessionId?: unknown
+        content?: unknown
+        parentId?: unknown
+        references?: unknown
+      }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
       const content = typeof body.content === 'string' ? body.content : ''
       const parentId = typeof body.parentId === 'string' ? body.parentId : undefined
       if (!sessionId) throw new HttpError(400, 'sessionId is required.')
-      const { node } = store.createNote({ sessionId, content, parentId })
+      const references = sanitizeReferences(body.references, STORE_DIR)
+      const { node } = store.createNote({
+        sessionId,
+        content,
+        parentId,
+        ...(references.length > 0 ? { references } : {}),
+      })
       const reply: CreateNoteResponse = { node, state: store.state }
       response.status(201).json(reply)
       scheduleQueuePump()
@@ -787,6 +1118,7 @@ function createApp(): express.Express {
         parentId?: unknown
         content?: unknown
         mode?: unknown
+        references?: unknown
       }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : null
       const parentId =
@@ -803,10 +1135,30 @@ function createApp(): express.Express {
       if (mode === 'agent' && store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
-      const { node } = store.createMapNode({ sessionId, parentId, content, mode })
+      const references = sanitizeReferences(body.references, STORE_DIR)
+      const { node } = store.createMapNode({
+        sessionId,
+        parentId,
+        content,
+        mode,
+        ...(references.length > 0 ? { references } : {}),
+      })
       const reply: CreateNodeResponse = { node, state: store.state }
       response.status(201).json(reply)
       if (mode === 'agent') scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Create an empty tree without running any task or calling the model. */
+  app.post('/api/sessions', (request, response, next) => {
+    try {
+      const body = (request.body ?? {}) as { title?: unknown }
+      const title = typeof body.title === 'string' ? body.title : undefined
+      const { session } = store.createEmptySession({ title })
+      const reply: CreateSessionResponse = { session, state: store.state }
+      response.status(201).json(reply)
     } catch (error) {
       next(error)
     }
@@ -906,7 +1258,7 @@ function createApp(): express.Express {
         for (const [dshSessionId, nodeId] of activeByDshSession) {
           if (nodeId === node.id) {
             activeByDshSession.delete(dshSessionId)
-            detachedDshSessions.add(dshSessionId)
+            detachedDshSessions.set(dshSessionId, node.id)
           }
         }
       }
@@ -927,6 +1279,29 @@ function createApp(): express.Express {
       const reply: UpdateNodeResponse = { node, state: store.state }
       response.json(reply)
       scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /**
+   * Delete a single node; its children stay in the tree and are reattached to
+   * its parent. A running task must be stopped first.
+   */
+  app.delete('/api/nodes/:id', (request, response, next) => {
+    try {
+      const target = store.nodeById(request.params.id)
+      if (!target) throw new HttpError(404, 'Task not found.')
+      if (
+        target.status === 'running' ||
+        new Set(activeByDshSession.values()).has(target.id) ||
+        dispatchingNodes.has(target.id)
+      ) {
+        throw new HttpError(409, 'Stop the running task before deleting this node.')
+      }
+      const { removedIds, reparentedIds } = store.deleteNode(request.params.id)
+      const reply: DeleteNodeResponse = { removedIds, reparentedIds, state: store.state }
+      response.json(reply)
     } catch (error) {
       next(error)
     }
@@ -1012,12 +1387,112 @@ function createApp(): express.Express {
     }
   })
 
+  app.post('/api/references', express.raw({ type: () => true, limit: MAX_REFERENCE_BYTES }), async (request, response, next) => {
+    try {
+      const name = typeof request.query.name === 'string' ? request.query.name.trim() : ''
+      if (!name) throw new HttpError(400, 'A reference file name is required.')
+      const data = Buffer.isBuffer(request.body) ? request.body : null
+      if (!data || data.length === 0) throw new HttpError(400, 'The reference file is empty.')
+      const mime = typeof request.query.type === 'string' ? request.query.type : undefined
+      const reference = await saveReference(STORE_DIR, { name, mime, data })
+      response.status(201).json(reference)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  const fileRoots = [...defaultFileRoots(WORKDIR), referencesDir(STORE_DIR)]
+
+  app.get('/api/files', async (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      const preview = await readFilePreview(resolved.logicalPath)
+      if (preview.kind === 'directory') {
+        const parent = path.dirname(resolved.logicalPath)
+        if (parent !== resolved.logicalPath) {
+          const resolvedParent = resolveWorkspaceFile(parent, fileRoots)
+          if (resolvedParent.status === 'ok') preview.parent = resolvedParent.logicalPath
+        }
+      }
+      response.json(preview)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/files/table', async (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      if (fileKindFor(resolved.logicalPath) !== 'csv') {
+        throw new HttpError(400, 'This file is not a CSV or TSV table.')
+      }
+      const numeric = (value: unknown, fallback: number): number => {
+        if (typeof value !== 'string' || !value.trim()) return fallback
+        const parsed = Number(value)
+        return Number.isFinite(parsed) ? parsed : fallback
+      }
+      const sortRaw =
+        typeof request.query.sort === 'string' && request.query.sort.trim()
+          ? Number(request.query.sort)
+          : NaN
+      const page = await readCsvTablePage(resolved.logicalPath, {
+        offset: numeric(request.query.offset, 0),
+        limit: numeric(request.query.limit, 100),
+        search: typeof request.query.search === 'string' ? request.query.search : '',
+        sortColumn: Number.isInteger(sortRaw) ? sortRaw : null,
+        sortDir: request.query.dir === 'desc' ? 'desc' : 'asc',
+      })
+      response.json(page)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/files/raw', (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      const stat = fs.statSync(resolved.realPath)
+      if (!stat.isFile()) throw new HttpError(400, 'That path is a directory.')
+      const contentType = rawContentType(resolved.logicalPath, fileKindFor(resolved.logicalPath))
+      const download = request.query.download === '1'
+      const fileName = path.basename(resolved.logicalPath)
+      const asciiName = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+      response.setHeader('Content-Type', contentType)
+      response.setHeader(
+        'Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      )
+      response.sendFile(resolved.realPath, { dotfiles: 'allow' })
+    } catch (error) {
+      next(error)
+    }
+  })
+
   const dist = path.join(ROOT, 'dist')
   const indexHtml = path.join(dist, 'index.html')
   if (fs.existsSync(indexHtml)) {
     app.use(express.static(dist, { index: false }))
     app.get(/^(?!\/api).*/, (_request, response) => {
-      response.sendFile(indexHtml)
+      // dist may live under a dot-prefixed directory; allow that fixed path.
+      response.sendFile(indexHtml, { dotfiles: 'allow' })
     })
   } else {
     app.get('/', (_request, response) => {
@@ -1028,7 +1503,16 @@ function createApp(): express.Express {
   }
 
   app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
-    const status = error instanceof HttpError ? error.status : 500
+    const bodyErrorStatus =
+      error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number'
+        ? ((error as { status: number }).status)
+        : null
+    const status =
+      error instanceof HttpError
+        ? error.status
+        : bodyErrorStatus && bodyErrorStatus >= 400 && bodyErrorStatus < 500
+          ? bodyErrorStatus
+          : 500
     const message = cleanError(error)
     if (status >= 500) console.error('[magichand] request failed:', error)
     response.status(status).json({ error: message })
@@ -1070,20 +1554,22 @@ async function main(): Promise<void> {
   const shutdown = () => {
     if (shuttingDown) return
     shuttingDown = true
-    for (const client of sseClients) {
-      try {
-        client.end()
-      } catch {
-        // ignore
-      }
-    }
-    sseClients.clear()
+    sseClients.closeAll()
     demo?.dispose()
     store.markInterrupted()
     store.persist()
     bridge?.close()
     server.close(() => process.exit(0))
     setTimeout(() => process.exit(0), 1_500).unref()
+  }
+  restartRuntime = () => {
+    if (!shuttingDown && !isSupervisorManaged()) {
+      const launched = launchRestartHelper({ root: ROOT, pid: process.pid })
+      if (!launched) {
+        console.error('[magichand] restart helper could not be launched; exiting without restart')
+      }
+    }
+    shutdown()
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)

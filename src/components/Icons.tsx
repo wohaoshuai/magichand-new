@@ -33,6 +33,14 @@ export function ArrowUpIcon(props: IconProps) {
   )
 }
 
+export function PaperclipIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M13.9 6.7 7.6 13a2.3 2.3 0 0 1-3.2-3.2l7-7a3.5 3.5 0 0 1 5 5l-7.2 7.2a4.7 4.7 0 0 1-6.6-6.6l6.2-6.2" />
+    </svg>
+  )
+}
+
 export function CloseIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
@@ -142,6 +150,15 @@ export function RestoreIcon(props: IconProps) {
   )
 }
 
+export function TrashIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <path d="M4.6 6.2h10.8M8.2 6.2V4.7c0-.5.4-.9.9-.9h1.8c.5 0 .9.4.9.9v1.5" />
+      <path d="M5.8 6.2l.7 8.2c.1.7.7 1.2 1.4 1.2h4.2c.7 0 1.3-.5 1.4-1.2l.7-8.2M8.5 9v3.7M11.5 9v3.7" />
+    </svg>
+  )
+}
+
 export function RuntimeIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
@@ -155,6 +172,16 @@ export function FilterIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
       <path d="M3.6 4.8h12.8L11.7 10v4.2l-3.4 1.6V10L3.6 4.8Z" />
+    </svg>
+  )
+}
+
+export function SubtreeIcon(props: IconProps) {
+  return (
+    <svg {...base(props)}>
+      <circle cx="10" cy="10" r="4.8" />
+      <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none" />
+      <path d="M10 2.9v2.3M10 14.8v2.3M2.9 10h2.3M14.8 10h2.3" />
     </svg>
   )
 }

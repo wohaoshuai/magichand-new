@@ -1,25 +1,26 @@
 import { useEffect } from 'react'
 import { useModalDismiss } from '../hooks/useModalDismiss'
 import type { ForestState } from '../../shared/types'
-import {
-  BROWSER_TIME_ZONE,
-  listFilterTimeZones,
-} from '../lib/node-filter'
+import { TimeZonePicker } from './TimeZonePicker'
 import type { CardSizeRange } from '../lib/card-size'
 import type { Theme, ThemePreference } from '../lib/theme'
 import { BloomDensityControl } from './BloomDensityControl'
 import { CardSizeControl } from './CardSizeControl'
 import { CohubIdentitySection } from './CohubIdentitySection'
 import { CohubLineageSection } from './CohubLineagePanel'
+import { ModelSection } from './ModelSection'
 import { CloseIcon } from './Icons'
+import { RuntimeRestartSection } from './RuntimeRestartSection'
 import { TextSizeControl } from './TextSizeControl'
 import { ThemeToggle } from './ThemeToggle'
+import '../analytics.css'
 
 interface RuntimePopoverProps {
   state: ForestState
   connection: 'connecting' | 'connected' | 'reconnecting'
   selectedSessionId: string | null
   onClose: () => void
+  onOpenAnalytics: () => void
   textScale: number
   canDecreaseTextSize: boolean
   canIncreaseTextSize: boolean
@@ -52,6 +53,7 @@ export function RuntimePopover({
   connection,
   selectedSessionId,
   onClose,
+  onOpenAnalytics,
   textScale,
   canDecreaseTextSize,
   canIncreaseTextSize,
@@ -78,11 +80,6 @@ export function RuntimePopover({
   const selectedSession = selectedSessionId
     ? state.sessions.find((session) => session.id === selectedSessionId)
     : undefined
-  const timeZones = listFilterTimeZones()
-  const zoneOptions =
-    timeZonePreference !== BROWSER_TIME_ZONE && !timeZones.includes(timeZonePreference)
-      ? [timeZonePreference, ...timeZones]
-      : timeZones
   const live = runtime.mode === 'live'
   const { closing, requestClose } = useModalDismiss(onClose)
 
@@ -159,10 +156,28 @@ export function RuntimePopover({
           )}
         </dl>
 
+        {live && <ModelSection provider={runtime.provider} model={runtime.model} />}
+
         <CohubIdentitySection mode={runtime.mode} />
         {selectedSession && (
           <CohubLineageSection session={selectedSession} nodes={state.nodes} />
         )}
+
+        <div className="runtime-analytics">
+          <div>
+            <div className="eyebrow">USAGE</div>
+            <p className="runtime-analytics__hint">
+              Prompt activity by hour, day, and tree.
+            </p>
+          </div>
+          <button
+            type="button"
+            className="runtime-analytics__button"
+            onClick={onOpenAnalytics}
+          >
+            Analytics <span aria-hidden="true">→</span>
+          </button>
+        </div>
 
         <div className="runtime-timezone">
           <div>
@@ -171,19 +186,7 @@ export function RuntimePopover({
               Used for time filters such as Today.
             </p>
           </div>
-          <select
-            className="runtime-timezone__select"
-            value={timeZonePreference}
-            onChange={(event) => onTimeZoneChange(event.target.value)}
-            aria-label="Time zone for time filters"
-          >
-            <option value={BROWSER_TIME_ZONE}>Browser default ({timeZone})</option>
-            {zoneOptions.map((zone) => (
-              <option key={zone} value={zone}>
-                {zone}
-              </option>
-            ))}
-          </select>
+          <TimeZonePicker value={timeZonePreference} resolved={timeZone} onChange={onTimeZoneChange} />
         </div>
 
         <div className="runtime-theme">
@@ -257,6 +260,7 @@ export function RuntimePopover({
             ? 'A tree is a shared map of prompts, human notes, and agent results in one DSH session. Continuing a tree keeps the session; a new tree starts a separate DSH session.'
             : 'Prompts are simulated locally. Set MAGICHAND_MODE=live and restart to send tasks to the local DSH SDK.'}
         </p>
+        <RuntimeRestartSection />
         <a className="runtime-card__manage" href="/__gate">
           <span>Password &amp; access</span>
           <span aria-hidden="true">→</span>
