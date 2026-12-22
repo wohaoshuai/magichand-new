@@ -12,7 +12,7 @@ import {
   type NodeFilterState,
 } from '../lib/node-filter'
 import { FilterMenu } from './FilterMenu'
-import { FlowFilterToggle } from './FlowFilterToggle'
+import { FlowFilterToggle, AgentNotesToggle } from './FlowFilterToggle'
 import { TreeSwitcher } from './TreeSwitcher'
 import { SubtreeFocusChip } from './SubtreeFocusChip'
 
@@ -80,6 +80,7 @@ export function TopBar({
   const quickActive = isActiveNewQuickFilter(filter)
   const quickCount = filterNodes(quickScope, {
     ...ACTIVE_NEW_QUICK_FILTER,
+    hideAgentNotes: filter.hideAgentNotes,
     ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
   }).length
   const focusNode = selectedSessionId && filter.focusRootId
@@ -138,6 +139,7 @@ export function TopBar({
               count={quickCount}
               onToggle={() => onFilterChange(toggleActiveNewQuickFilter(filter))}
             />
+            <AgentNotesToggle filter={filter} onChange={onFilterChange} />
             <FilterMenu
               filter={filter}
               counts={filterCounts}
