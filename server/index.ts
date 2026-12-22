@@ -6,7 +6,9 @@ import type {
   ApprovalRequest,
   CreateNodeResponse,
   CreateNoteResponse,
+  CreateSessionResponse,
   CreateTaskResponse,
+  DeleteNodeResponse,
   NodeCreateMode,
   RuntimeInfo,
   SessionRecord,
@@ -23,12 +25,32 @@ import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
 import { planExecution } from './dispatch-plan'
+import {
+  defaultFileRoots,
+  fileKindFor,
+  rawContentType,
+  readFilePreview,
+  readCsvTablePage,
+  resolveWorkspaceFile,
+} from './files'
 import { parseMapResult } from './map-protocol'
+import { MAX_REFERENCE_BYTES, referencesDir, sanitizeReferences, saveReference } from './references'
+import { SseBroadcaster } from './sse-broadcast'
+import { defaultContextHelper, readContextCommand } from './context-command'
+import { buildNodeContext } from './node-context'
+import {
+  buildRuntime,
+  isSupervisorManaged,
+  launchRestartHelper,
+} from './runtime-restart'
 import { buildNodePrompt } from './tree-context'
+import { boardPathFor, writeTreeBoards } from './tree-board'
 import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(HERE, '..')
+/** Workspace helper agents can run to read one node's full context on demand. */
+const CONTEXT_HELPER = defaultContextHelper(ROOT)
 try {
   // Optional local overrides. Existing shell variables win, matching Node's
   // --env-file semantics; an absent file is not an error.
@@ -39,7 +61,7 @@ try {
   }
 }
 const PORT = Number(process.env.PORT ?? 4318)
-const HOST = '127.0.0.1'
+const HOST = process.env.MAGICHAND_HOST ?? '127.0.0.1'
 const MODE_ENV = (process.env.MAGICHAND_MODE ?? 'auto').toLowerCase() as 'auto' | 'live' | 'demo'
 const STORE_DIR = process.env.MAGICHAND_STORE_DIR
   ? path.resolve(process.env.MAGICHAND_STORE_DIR)
@@ -53,9 +75,18 @@ const MODEL = process.env.MAGICHAND_MODEL ?? 'deepseek-flash'
 const EFFORT = process.env.MAGICHAND_EFFORT ?? 'high'
 const WORKDIR = path.resolve(process.env.MAGICHAND_WORKDIR ?? process.cwd())
 const DEBUG_DSH = process.env.MAGICHAND_DEBUG_DSH === '1'
+// Keep parallel forks bounded per tree; extra queued tasks wait for a free
+// slot instead of opening another fork session for every request.
+const MAX_FORK_SESSIONS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_MAX_FORK_SESSIONS ?? '3', 10)
+  return Number.isFinite(raw) && raw >= 0 ? raw : 3
+})()
 
 let accessGate: AccessGate
 let store: ForestStore
+const sseClients = new SseBroadcaster(
+  () => `event: state\ndata: ${JSON.stringify(store.state)}\n\n`,
+)
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
@@ -67,10 +98,12 @@ const activeByDshSession = new Map<string, string>()
  */
 const detachedDshSessions = new Set<string>()
 const unavailableDshSessions = new Set<string>()
-const sseClients = new Set<Response>()
 const dispatchingNodes = new Set<string>()
 let queuePumpScheduled = false
 let shuttingDown = false
+let restartRequested = false
+/** Set in main(); builds/restarts the server after the HTTP response is sent. */
+let restartRuntime: (() => void) | null = null
 
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
@@ -90,21 +123,28 @@ function cleanError(error: unknown): string {
   return clip(message, 400)
 }
 
+let boardSyncTimer: NodeJS.Timeout | null = null
+
+/** Refresh the shared tree boards after state changes (debounced). */
+function scheduleBoardSync(): void {
+  if (boardSyncTimer) return
+  boardSyncTimer = setTimeout(() => {
+    boardSyncTimer = null
+    if (!store) return
+    writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+      helperPath: CONTEXT_HELPER,
+    })
+  }, 150)
+}
+
 function broadcast(): void {
-  const payload = `event: state\ndata: ${JSON.stringify(store.state)}\n\n`
-  for (const client of sseClients) {
-    try {
-      client.write(payload)
-    } catch {
-      sseClients.delete(client)
-    }
-  }
+  sseClients.schedule()
+  scheduleBoardSync()
   scheduleQueuePump()
 }
 
 function addSseClient(response: Response): void {
   sseClients.add(response)
-  response.write(`event: state\ndata: ${JSON.stringify(store.state)}\n\n`)
 }
 
 function scheduleQueuePump(): void {
@@ -158,6 +198,12 @@ function completeWithResult(node: TaskNode, raw: string, finishReason: string): 
     ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
   })
   if (parsed.artifacts.length > 0) store.addArtifacts(node.id, parsed.artifacts)
+  if (parsed.notes && parsed.notes.length > 0) {
+    store.addPrintedNotes(node.id, parsed.notes)
+  }
+  if (parsed.expansions && parsed.expansions.length > 0) {
+    store.applyTreeExpansions(parsed.expansions)
+  }
 }
 
 function extractText(content: unknown): string {
@@ -203,12 +249,13 @@ function describeCall(rawArguments: string): string {
   return clip(rawArguments ?? '', 120)
 }
 
-function toolActivity(callId: string, name: string, detail: string): TaskActivity {
+function toolActivity(callId: string, name: string, detail: string, reason?: string): TaskActivity {
   return {
     id: callId || `call-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
     kind: 'tool',
     name,
     detail,
+    ...(reason ? { reason } : {}),
     at: new Date().toISOString(),
   }
 }
@@ -305,12 +352,18 @@ function handleDshEvent(sessionId: string, event: any): void {
     case 'tool/call': {
       markRunning()
       const name = String(data?.name ?? 'tool')
+      const current = store.nodeById(node.id)
+      const explicitReason =
+        typeof data?.reason === 'string' ? clip(data.reason.replace(/\s+/g, ' ').trim(), 600) : ''
+      const activeTodo = current?.todos.find((todo) => todo.status === 'in_progress')?.content
+      const reason =
+        explicitReason || (activeTodo ? `Plan: ${clip(activeTodo.replace(/\s+/g, ' ').trim(), 220)}` : '')
       const entry = toolActivity(
         String(data?.callId ?? ''),
         name,
         describeCall(String(data?.arguments ?? '')),
+        reason || undefined,
       )
-      const current = store.nodeById(node.id)
       store.updateNode(node.id, {
         activity: [...(current?.activity ?? []), entry].slice(-40),
         lastResponseAt: entry.at,
@@ -410,28 +463,61 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     return
   }
   const resuming = node.resumeRequested === true
+  const sessionNodes = store.sessionsFor(session.id)
   const plan = planExecution({
     node,
     session,
-    sessionNodes: store.sessionsFor(session.id),
+    sessionNodes,
     busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions]),
     unavailableDshSessionIds: unavailableDshSessions,
+    maxForkSessions: MAX_FORK_SESSIONS,
   })
+  if (plan.queued) {
+    // Every parallel slot in this tree is busy. Leave the node queued; a
+    // finishing turn triggers scheduleQueuePump() and it will be retried
+    // against the newly idle session instead of opening another fork.
+    dispatchingNodes.delete(node.id)
+    return
+  }
   const updated = store.updateNode(node.id, {
     execDshSessionId: plan.dshSessionId,
     forked: plan.forked,
   })
   const reusedInterruptedSession =
     resuming && Boolean(node.execDshSessionId) && plan.dshSessionId === node.execDshSessionId
-  const prompt = buildNodePrompt(updated, session, store.sessionsFor(session.id), {
+  // A fork session that already executed an earlier node carries the tree
+  // context in its own conversation; only a brand-new fork or a pooled reuse
+  // from another branch needs the full outline, parallel notice and recent
+  // results injection.
+  const seededForkSession =
+    plan.forked &&
+    !plan.poolReused &&
+    sessionNodes.some(
+      (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
+    )
+  // Make sure the shared board exists before the agent is pointed at it.
+  writeTreeBoards(STORE_DIR, [session], store.state.nodes, {
+    helperPath: CONTEXT_HELPER,
+  })
+  const prompt = buildNodePrompt(updated, session, sessionNodes, {
     forked: plan.forked,
+    sessionSeeded: seededForkSession,
+    poolReused: plan.poolReused,
     activeNodes: plan.activeNodes,
     resume: resuming,
     reusedSession: resuming ? reusedInterruptedSession : undefined,
+    boardPath: boardPathFor(STORE_DIR, session.id),
+    contextCommand: readContextCommand(STORE_DIR, CONTEXT_HELPER),
   })
+  const existingSession =
+    plan.dshSessionId === session.dshSessionId ||
+    sessionNodes.some(
+      (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
+    )
+  const forkFromSessionId = existingSession ? undefined : plan.preferredDshSessionId
   markActiveNode(plan.dshSessionId, node.id)
   bridge
-    .prompt(plan.dshSessionId, prompt)
+    .prompt(plan.dshSessionId, prompt, { forkFromSessionId })
     .then((receipt) => {
       // Stop may have detached this run while the prompt RPC was in flight.
       if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
@@ -541,6 +627,9 @@ async function bootstrap(): Promise<void> {
   }
 
   store = new ForestStore(path.join(STORE_DIR, 'state.live.json'), runtimeBase('live', 'Local DSH'))
+  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+    helperPath: CONTEXT_HELPER,
+  })
   store.subscribe(broadcast)
 
   bridge.onNotification = handleRuntimeNotification
@@ -624,10 +713,15 @@ function createApp(): express.Express {
   app.disable('x-powered-by')
   app.use(express.json({ limit: '256kb' }))
   app.use(express.urlencoded({ extended: false, limit: '16kb' }))
+  const frameAncestors = (process.env.MAGICHAND_FRAME_ANCESTORS ?? '').trim()
   app.use((_request, response, next) => {
     response.setHeader('X-Content-Type-Options', 'nosniff')
     response.setHeader('Referrer-Policy', 'no-referrer')
-    response.setHeader('X-Frame-Options', 'DENY')
+    if (frameAncestors) {
+      response.setHeader('Content-Security-Policy', `frame-ancestors ${frameAncestors}`)
+    } else {
+      response.setHeader('X-Frame-Options', 'DENY')
+    }
     next()
   })
   app.use(accessGate.middleware)
@@ -658,6 +752,57 @@ function createApp(): express.Express {
     response.json(store.state)
   })
 
+  /** Read one node's full context (result, prompt, todos, chat id) on demand. */
+  app.get('/api/nodes/:id/context', (request, response, next) => {
+    try {
+      const context = buildNodeContext({
+        state: store.state,
+        nodeId: request.params.id,
+        storeDir: STORE_DIR,
+        helperPath: CONTEXT_HELPER,
+      })
+      if (!context) throw new HttpError(404, 'Node not found.')
+      response.json(context)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /**
+   * Rebuild the frontend and restart the local server. The HTTP response is
+   * flushed before shutdown; a detached helper starts the new process after
+   * this one exits so the restart also works without pm2/systemd. Tasks that
+   * were running are saved as queued and resume on the next boot.
+   */
+  app.post('/api/runtime/restart', async (request, response, next) => {
+    try {
+      if (!restartRuntime) {
+        throw new HttpError(503, 'The local API is still starting. Try again in a moment.')
+      }
+      if (shuttingDown) throw new HttpError(409, 'The server is already shutting down.')
+      if (restartRequested) throw new HttpError(409, 'A restart is already in progress.')
+      const body = (request.body ?? {}) as { build?: unknown }
+      const shouldBuild = body.build !== false
+      restartRequested = true
+      let buildOutput = ''
+      if (shouldBuild) {
+        const outcome = await buildRuntime({ root: ROOT })
+        if (!outcome.ok) {
+          restartRequested = false
+          throw new HttpError(500, `Build failed; the server was not restarted.\n${outcome.output}`)
+        }
+        buildOutput = outcome.output
+      }
+      response.once('finish', () => {
+        setTimeout(() => restartRuntime?.(), 120).unref()
+      })
+      response.json({ ok: true, restarting: true, built: shouldBuild, buildOutput })
+    } catch (error) {
+      restartRequested = false
+      next(error)
+    }
+  })
+
   app.get('/api/events', (request, response) => {
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -667,21 +812,22 @@ function createApp(): express.Express {
     })
     addSseClient(response)
     const heartbeat = setInterval(() => {
-      try {
-        response.write(': keep-alive\n\n')
-      } catch {
-        // close handler cleans up
-      }
+      sseClients.ping(response)
     }, 15_000)
     request.on('close', () => {
       clearInterval(heartbeat)
-      sseClients.delete(response)
+      sseClients.remove(response)
     })
   })
 
   app.post('/api/tasks', (request, response, next) => {
     try {
-      const body = request.body as { prompt?: unknown; mode?: unknown; sessionId?: unknown }
+      const body = request.body as {
+        prompt?: unknown
+        mode?: unknown
+        sessionId?: unknown
+        references?: unknown
+      }
       const prompt = typeof body.prompt === 'string' ? body.prompt : ''
       const mode = body.mode === 'new' ? 'new' : body.mode === 'inherit' ? 'inherit' : null
       if (!mode) throw new HttpError(400, 'mode must be "inherit" or "new".')
@@ -689,7 +835,13 @@ function createApp(): express.Express {
       if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
-      const { session, node } = store.createTask({ prompt, mode, sessionId })
+      const references = sanitizeReferences(body.references, STORE_DIR)
+      const { session, node } = store.createTask({
+        prompt,
+        mode,
+        sessionId,
+        ...(references.length > 0 ? { references } : {}),
+      })
       const reply: CreateTaskResponse = { session, node, state: store.state }
       response.status(201).json(reply)
 
@@ -701,12 +853,23 @@ function createApp(): express.Express {
 
   app.post('/api/notes', (request, response, next) => {
     try {
-      const body = request.body as { sessionId?: unknown; content?: unknown; parentId?: unknown }
+      const body = request.body as {
+        sessionId?: unknown
+        content?: unknown
+        parentId?: unknown
+        references?: unknown
+      }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : ''
       const content = typeof body.content === 'string' ? body.content : ''
       const parentId = typeof body.parentId === 'string' ? body.parentId : undefined
       if (!sessionId) throw new HttpError(400, 'sessionId is required.')
-      const { node } = store.createNote({ sessionId, content, parentId })
+      const references = sanitizeReferences(body.references, STORE_DIR)
+      const { node } = store.createNote({
+        sessionId,
+        content,
+        parentId,
+        ...(references.length > 0 ? { references } : {}),
+      })
       const reply: CreateNoteResponse = { node, state: store.state }
       response.status(201).json(reply)
       scheduleQueuePump()
@@ -723,6 +886,7 @@ function createApp(): express.Express {
         parentId?: unknown
         content?: unknown
         mode?: unknown
+        references?: unknown
       }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : null
       const parentId =
@@ -739,10 +903,30 @@ function createApp(): express.Express {
       if (mode === 'agent' && store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
-      const { node } = store.createMapNode({ sessionId, parentId, content, mode })
+      const references = sanitizeReferences(body.references, STORE_DIR)
+      const { node } = store.createMapNode({
+        sessionId,
+        parentId,
+        content,
+        mode,
+        ...(references.length > 0 ? { references } : {}),
+      })
       const reply: CreateNodeResponse = { node, state: store.state }
       response.status(201).json(reply)
       if (mode === 'agent') scheduleQueuePump()
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  /** Create an empty tree without running any task or calling the model. */
+  app.post('/api/sessions', (request, response, next) => {
+    try {
+      const body = (request.body ?? {}) as { title?: unknown }
+      const title = typeof body.title === 'string' ? body.title : undefined
+      const { session } = store.createEmptySession({ title })
+      const reply: CreateSessionResponse = { session, state: store.state }
+      response.status(201).json(reply)
     } catch (error) {
       next(error)
     }
@@ -868,6 +1052,29 @@ function createApp(): express.Express {
     }
   })
 
+  /**
+   * Delete a single node; its children stay in the tree and are reattached to
+   * its parent. A running task must be stopped first.
+   */
+  app.delete('/api/nodes/:id', (request, response, next) => {
+    try {
+      const target = store.nodeById(request.params.id)
+      if (!target) throw new HttpError(404, 'Task not found.')
+      if (
+        target.status === 'running' ||
+        new Set(activeByDshSession.values()).has(target.id) ||
+        dispatchingNodes.has(target.id)
+      ) {
+        throw new HttpError(409, 'Stop the running task before deleting this node.')
+      }
+      const { removedIds, reparentedIds } = store.deleteNode(request.params.id)
+      const reply: DeleteNodeResponse = { removedIds, reparentedIds, state: store.state }
+      response.json(reply)
+    } catch (error) {
+      next(error)
+    }
+  })
+
   /** A person opened this node; clear its unread-result marker. */
   app.post('/api/nodes/:id/read', (request, response, next) => {
     try {
@@ -948,12 +1155,112 @@ function createApp(): express.Express {
     }
   })
 
+  app.post('/api/references', express.raw({ type: () => true, limit: MAX_REFERENCE_BYTES }), async (request, response, next) => {
+    try {
+      const name = typeof request.query.name === 'string' ? request.query.name.trim() : ''
+      if (!name) throw new HttpError(400, 'A reference file name is required.')
+      const data = Buffer.isBuffer(request.body) ? request.body : null
+      if (!data || data.length === 0) throw new HttpError(400, 'The reference file is empty.')
+      const mime = typeof request.query.type === 'string' ? request.query.type : undefined
+      const reference = await saveReference(STORE_DIR, { name, mime, data })
+      response.status(201).json(reference)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  const fileRoots = [...defaultFileRoots(WORKDIR), referencesDir(STORE_DIR)]
+
+  app.get('/api/files', async (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      const preview = await readFilePreview(resolved.logicalPath)
+      if (preview.kind === 'directory') {
+        const parent = path.dirname(resolved.logicalPath)
+        if (parent !== resolved.logicalPath) {
+          const resolvedParent = resolveWorkspaceFile(parent, fileRoots)
+          if (resolvedParent.status === 'ok') preview.parent = resolvedParent.logicalPath
+        }
+      }
+      response.json(preview)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/files/table', async (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      if (fileKindFor(resolved.logicalPath) !== 'csv') {
+        throw new HttpError(400, 'This file is not a CSV or TSV table.')
+      }
+      const numeric = (value: unknown, fallback: number): number => {
+        if (typeof value !== 'string' || !value.trim()) return fallback
+        const parsed = Number(value)
+        return Number.isFinite(parsed) ? parsed : fallback
+      }
+      const sortRaw =
+        typeof request.query.sort === 'string' && request.query.sort.trim()
+          ? Number(request.query.sort)
+          : NaN
+      const page = await readCsvTablePage(resolved.logicalPath, {
+        offset: numeric(request.query.offset, 0),
+        limit: numeric(request.query.limit, 100),
+        search: typeof request.query.search === 'string' ? request.query.search : '',
+        sortColumn: Number.isInteger(sortRaw) ? sortRaw : null,
+        sortDir: request.query.dir === 'desc' ? 'desc' : 'asc',
+      })
+      response.json(page)
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  app.get('/api/files/raw', (request, response, next) => {
+    try {
+      const requested = typeof request.query.path === 'string' ? request.query.path : ''
+      if (!requested.trim()) throw new HttpError(400, 'path is required.')
+      const resolved = resolveWorkspaceFile(requested, fileRoots)
+      if (resolved.status === 'forbidden') {
+        throw new HttpError(403, 'That file is outside the allowed workspaces.')
+      }
+      if (resolved.status === 'missing') throw new HttpError(404, 'File not found.')
+      const stat = fs.statSync(resolved.realPath)
+      if (!stat.isFile()) throw new HttpError(400, 'That path is a directory.')
+      const contentType = rawContentType(resolved.logicalPath, fileKindFor(resolved.logicalPath))
+      const download = request.query.download === '1'
+      const fileName = path.basename(resolved.logicalPath)
+      const asciiName = fileName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_')
+      response.setHeader('Content-Type', contentType)
+      response.setHeader(
+        'Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      )
+      response.sendFile(resolved.realPath, { dotfiles: 'allow' })
+    } catch (error) {
+      next(error)
+    }
+  })
+
   const dist = path.join(ROOT, 'dist')
   const indexHtml = path.join(dist, 'index.html')
   if (fs.existsSync(indexHtml)) {
     app.use(express.static(dist, { index: false }))
     app.get(/^(?!\/api).*/, (_request, response) => {
-      response.sendFile(indexHtml)
+      // dist may live under a dot-prefixed directory; allow that fixed path.
+      response.sendFile(indexHtml, { dotfiles: 'allow' })
     })
   } else {
     app.get('/', (_request, response) => {
@@ -964,7 +1271,16 @@ function createApp(): express.Express {
   }
 
   app.use((error: unknown, _request: Request, response: Response, _next: NextFunction) => {
-    const status = error instanceof HttpError ? error.status : 500
+    const bodyErrorStatus =
+      error && typeof error === 'object' && typeof (error as { status?: unknown }).status === 'number'
+        ? ((error as { status: number }).status)
+        : null
+    const status =
+      error instanceof HttpError
+        ? error.status
+        : bodyErrorStatus && bodyErrorStatus >= 400 && bodyErrorStatus < 500
+          ? bodyErrorStatus
+          : 500
     const message = cleanError(error)
     if (status >= 500) console.error('[magichand] request failed:', error)
     response.status(status).json({ error: message })
@@ -1006,20 +1322,22 @@ async function main(): Promise<void> {
   const shutdown = () => {
     if (shuttingDown) return
     shuttingDown = true
-    for (const client of sseClients) {
-      try {
-        client.end()
-      } catch {
-        // ignore
-      }
-    }
-    sseClients.clear()
+    sseClients.closeAll()
     demo?.dispose()
     store.markInterrupted()
     store.persist()
     bridge?.close()
     server.close(() => process.exit(0))
     setTimeout(() => process.exit(0), 1_500).unref()
+  }
+  restartRuntime = () => {
+    if (!shuttingDown && !isSupervisorManaged()) {
+      const launched = launchRestartHelper({ root: ROOT, pid: process.pid })
+      if (!launched) {
+        console.error('[magichand] restart helper could not be launched; exiting without restart')
+      }
+    }
+    shutdown()
   }
   process.on('SIGINT', shutdown)
   process.on('SIGTERM', shutdown)
