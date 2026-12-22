@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { SessionRecord, TaskNode } from '../shared/types'
+import { isPrintedNote } from '../shared/node-kind'
 import { clip, stripMarkdown } from '../shared/title'
 import { readContextCommand } from './context-command'
 
@@ -21,10 +22,11 @@ export type BoardChatMap = Record<string, BoardChat>
 
 function nodeBlock(node: TaskNode, chats: BoardChatMap): string[] {
   const kind = kindOf(node)
+  const label = isPrintedNote(node) ? 'printed note' : kind
   const lines: string[] = []
   const forkNote = node.forked ? ' · fork session' : ''
   lines.push(
-    `### [${kind} · ${node.status}${forkNote}] ${stripMarkdown(node.title || node.prompt || node.id)}`,
+    `### [${label} · ${node.status}${forkNote}] ${stripMarkdown(node.title || node.prompt || node.id)}`,
   )
   lines.push(
     `- id: \`${node.id}\` · parent: ${node.parentId ? `\`${node.parentId}\`` : 'root'} · exec: \`${node.execDshSessionId || '(pending)'}\``,
@@ -54,12 +56,23 @@ function nodeBlock(node: TaskNode, chats: BoardChatMap): string[] {
   }
   if (node.artifact) {
     const artifact = node.artifact
-    lines.push(
-      `- result table: ${stripMarkdown(artifact.title)} (${artifact.rows.length} × ${artifact.columns.length})`,
-    )
-    lines.push(`  - columns: ${artifact.columns.map((column) => stripMarkdown(column)).join(' | ')}`)
-    for (const row of artifact.rows.slice(0, 12)) {
-      lines.push(`  - ${row.map((cell) => clip(stripMarkdown(cell), 120)).join(' | ')}`)
+    if (artifact.kind === 'link') {
+      lines.push(`- result link: ${stripMarkdown(artifact.title)} — ${artifact.url}`)
+      if (artifact.description) lines.push(`  - description: ${clip(stripMarkdown(artifact.description), 240)}`)
+    } else {
+      lines.push(
+        `- result table: ${stripMarkdown(artifact.title)} (${artifact.rows.length} × ${artifact.columns.length})`,
+      )
+      lines.push(`  - columns: ${artifact.columns.map((column) => stripMarkdown(column)).join(' | ')}`)
+      for (const row of artifact.rows.slice(0, 12)) {
+        lines.push(`  - ${row.map((cell) => clip(stripMarkdown(cell), 120)).join(' | ')}`)
+      }
+    }
+  }
+  if (node.references && node.references.length > 0) {
+    lines.push('- reference files:')
+    for (const ref of node.references) {
+      lines.push(`  - ${stripMarkdown(ref.name)} — ${ref.path}`)
     }
   }
   const todos = node.todos.filter((todo) => todo.content)
@@ -72,7 +85,8 @@ function nodeBlock(node: TaskNode, chats: BoardChatMap): string[] {
     lines.push('- recent activity:')
     for (const entry of activity) {
       const detail = entry.detail ? `: ${clip(stripMarkdown(entry.detail), 200)}` : ''
-      lines.push(`  - ${entry.name}${detail}`)
+      const reason = entry.reason ? ` — why: ${clip(stripMarkdown(entry.reason), 160)}` : ''
+      lines.push(`  - ${entry.name}${detail}${reason}`)
     }
   }
   return lines
