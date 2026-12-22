@@ -41,6 +41,7 @@ npm run dev:live
 ```sh
 npm run build
 npm start          # http://127.0.0.1:4318，同时提供 API 与构建后的前端
+npm run start:supervised  # 常驻守护：崩溃/退出后自动重启，日志在 .magichand/logs/
 ```
 
 需要临时从公网测试时，不要直接暴露本机 DSH。服务始终只 bind `127.0.0.1`，公网通过本机 nginx 反代或隧道进入；项目内置单管理员密码保护和公网使用说明，见 [公网测试](docs/public-testing.md)。
