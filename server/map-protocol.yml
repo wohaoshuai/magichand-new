@@ -83,9 +83,15 @@
       ```
 
       Each bullet becomes a compact note node attached under the current node;
-      indented bullets become its children. No tree name or existing path is
-      needed. Keep each title short (a phrase per bullet, at most 120 notes).
-      Use magic-expand only when targeting another tree or an existing path.
+      indented bullets become its children. A bullet with nested bullets is a
+      collapsible group card, collapsed by default and expandable on demand by
+      the user — use nested bullets to aggregate related suggestions/details
+      into one card. No tree name or existing path is needed. Keep each title
+      short (a phrase per bullet) and emit at most 8 notes in one result: group
+      related points into a single note when there are more. Anything beyond 8
+      is folded into one “More notes (N)” card automatically, so never dump
+      dozens of flat bullets. Use magic-expand only when targeting another tree
+      or an existing path.
       Do not repeat the same bullets as prose outside the block.
 
       If the user asks you to expand or extend another tree by writing new thought
@@ -99,5 +105,7 @@
       ```
 
       Each `##` heading selects an existing node path from the tree root; bullets
-      below it become new thought nodes attached there. magic-expand only adds
-      thought nodes and never executes any task or todo item.
+      below it become new thought nodes attached there. Keep magic-expand to at
+      most 8 new thought nodes per result; overflow on the same path becomes one
+      “More thoughts (N)” card automatically. magic-expand only adds thought
+      nodes and never executes any task or todo item.

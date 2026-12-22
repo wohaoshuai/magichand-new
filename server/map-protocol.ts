@@ -4,7 +4,15 @@ import { clip } from '../shared/title'
 export interface ExpandedNodeSpec {
   title: string
   children: ExpandedNodeSpec[]
+  /** Markdown body for an aggregate card that collapsed overflow items. */
+  body?: string
+  /** Number of original items represented by this aggregate card. */
+  groupedCount?: number
 }
+
+/** Maximum new cards a single agent result may add for each node kind. */
+export const MAX_PRINTED_NOTES_PER_RESULT = 8
+export const MAX_EXPANSION_NODES_PER_RESULT = 8
 
 export interface TreeExpansionSpec {
   /** Target tree title or session id. */
@@ -410,6 +418,167 @@ function countExpandedNodes(nodes: ExpandedNodeSpec[]): number {
   return nodes.reduce((total, node) => total + 1 + countExpandedNodes(node.children), 0)
 }
 
+function specsToMarkdown(nodes: ExpandedNodeSpec[], depth = 0): string {
+  const indent = '  '.repeat(depth)
+  const lines: string[] = []
+  for (const node of nodes) {
+    lines.push(`${indent}- ${node.title}`)
+    if (node.children.length > 0) lines.push(specsToMarkdown(node.children, depth + 1))
+  }
+  return lines.join('\n')
+}
+
+function splitExpandedNodes(
+  nodes: ExpandedNodeSpec[],
+  limit: number,
+): { kept: ExpandedNodeSpec[]; overflow: ExpandedNodeSpec[]; keptCount: number; overflowCount: number } {
+  let remaining = Math.max(0, limit)
+  let keptCount = 0
+  let overflowCount = 0
+  const walk = (
+    list: ExpandedNodeSpec[],
+  ): { kept: ExpandedNodeSpec[]; overflow: ExpandedNodeSpec[] } => {
+    const kept: ExpandedNodeSpec[] = []
+    const overflow: ExpandedNodeSpec[] = []
+    for (const node of list) {
+      if (remaining <= 0) {
+        overflow.push(node)
+        overflowCount += countExpandedNodes([node])
+        continue
+      }
+      remaining -= 1
+      keptCount += 1
+      const children = walk(node.children)
+      kept.push({
+        title: node.title,
+        children: children.kept,
+        ...(node.body ? { body: node.body } : {}),
+        ...(node.groupedCount !== undefined ? { groupedCount: node.groupedCount } : {}),
+      })
+      overflow.push(...children.overflow)
+    }
+    return { kept, overflow }
+  }
+  const result = walk(nodes)
+  return { kept: result.kept, overflow: result.overflow, keptCount, overflowCount }
+}
+
+function hasGroupedSpec(nodes: ExpandedNodeSpec[]): boolean {
+  return nodes.some(
+    (node) => node.groupedCount !== undefined || hasGroupedSpec(node.children),
+  )
+}
+
+function expansionPathKey(expansion: TreeExpansionSpec): string {
+  return `${expansion.tree.trim().toLowerCase()}\u0000${expansion.parentPath.join('/').toLowerCase()}`
+}
+
+export interface CollapsedPrintedNotes {
+  specs: ExpandedNodeSpec[]
+  totalCount: number
+  shownCount: number
+  groupedCount: number
+}
+
+/**
+ * Keep the first few printed notes as cards and fold the rest into one
+ * "More notes (N)" card whose markdown body lists every grouped item.
+ * Already-collapsed input is returned untouched so the parser and store can
+ * both call this safely.
+ */
+export function collapsePrintedNoteSpecs(
+  specs: ExpandedNodeSpec[],
+  limit = MAX_PRINTED_NOTES_PER_RESULT,
+): CollapsedPrintedNotes {
+  const totalCount = countExpandedNodes(specs)
+  if (hasGroupedSpec(specs) || totalCount <= limit) {
+    return { specs, totalCount, shownCount: totalCount, groupedCount: 0 }
+  }
+  const { kept, overflow, keptCount, overflowCount } = splitExpandedNodes(specs, limit)
+  const body = specsToMarkdown(overflow)
+  const grouped: ExpandedNodeSpec = {
+    title: `More notes (${overflowCount})`,
+    children: [],
+    body,
+    groupedCount: overflowCount,
+  }
+  return {
+    specs: [...kept, grouped],
+    totalCount,
+    shownCount: keptCount,
+    groupedCount: overflowCount,
+  }
+}
+
+export interface CollapsedTreeExpansions {
+  expansions: TreeExpansionSpec[]
+  totalCount: number
+  keptCount: number
+  groupedCount: number
+  /** Overflow that already landed in the result text because it spanned paths. */
+  omitted: TreeExpansionSpec[]
+}
+
+/**
+ * Cap the number of thought nodes added by magic-expand. Overflow sharing one
+ * target path becomes a single "More thoughts (N)" card; overflow targeting
+ * several paths stays as markdown in the result text instead of scattering
+ * extra cards across the tree.
+ */
+export function collapseTreeExpansions(
+  expansions: TreeExpansionSpec[],
+  limit = MAX_EXPANSION_NODES_PER_RESULT,
+): CollapsedTreeExpansions {
+  const totalCount = expansions.reduce(
+    (total, expansion) => total + countExpandedNodes(expansion.nodes),
+    0,
+  )
+  if (expansions.some((expansion) => hasGroupedSpec(expansion.nodes))) {
+    return { expansions, totalCount, keptCount: totalCount, groupedCount: 0, omitted: [] }
+  }
+  let remaining = limit
+  let keptCount = 0
+  const kept: TreeExpansionSpec[] = []
+  const omitted: TreeExpansionSpec[] = []
+  for (const expansion of expansions) {
+    if (remaining <= 0) {
+      omitted.push(expansion)
+      continue
+    }
+    const split = splitExpandedNodes(expansion.nodes, remaining)
+    remaining -= split.keptCount
+    keptCount += split.keptCount
+    if (split.kept.length > 0) kept.push({ ...expansion, nodes: split.kept })
+    if (split.overflow.length > 0) {
+      omitted.push({ ...expansion, nodes: split.overflow })
+    }
+  }
+  const overflowCount = omitted.reduce(
+    (total, expansion) => total + countExpandedNodes(expansion.nodes),
+    0,
+  )
+  if (omitted.length === 0) {
+    return { expansions: kept, totalCount, keptCount, groupedCount: 0, omitted: [] }
+  }
+  if (new Set(omitted.map(expansionPathKey)).size === 1) {
+    const first = omitted[0]
+    const aggregate: ExpandedNodeSpec = {
+      title: `More thoughts (${overflowCount})`,
+      children: [],
+      body: omitted.map((expansion) => specsToMarkdown(expansion.nodes)).join('\n'),
+      groupedCount: overflowCount,
+    }
+    const target = kept.findIndex((expansion) => expansionPathKey(expansion) === expansionPathKey(first))
+    if (target >= 0) {
+      kept[target] = { ...kept[target], nodes: [...kept[target].nodes, aggregate] }
+    } else {
+      kept.push({ tree: first.tree, parentPath: first.parentPath, nodes: [aggregate] })
+    }
+    return { expansions: kept, totalCount, keptCount, groupedCount: overflowCount, omitted: [] }
+  }
+  return { expansions: kept, totalCount, keptCount, groupedCount: 0, omitted }
+}
+
 function parseExpandBlock(
   info: string,
   lines: string[],
@@ -456,7 +625,8 @@ export function extractTreeExpansions(raw: string): {
   if (!raw.includes('magic-expand')) return { text: raw, expansions: [] }
   const lines = raw.split(/\r?\n/)
   const out: string[] = []
-  const expansions: TreeExpansionSpec[] = []
+  const rawExpansions: { expansion: TreeExpansionSpec; blockIndex: number }[] = []
+  const blocks: { tree: string; token: string }[] = []
   let index = 0
   while (index < lines.length) {
     const line = lines[index] ?? ''
@@ -471,8 +641,13 @@ export function extractTreeExpansions(raw: string): {
       if (/^magic-expand(?:\s|$)/i.test(info)) {
         const parsed = parseExpandBlock(info, lines.slice(index + 1, closeIndex))
         if (parsed) {
-          expansions.push(...parsed.expansions)
-          out.push(`[Expanded tree: ${parsed.tree} (+${parsed.count} nodes)]`)
+          const blockIndex = blocks.length
+          const token = `\u0000MAGIC_EXPAND_BLOCK_${blockIndex}\u0000`
+          blocks.push({ tree: parsed.tree, token })
+          for (const expansion of parsed.expansions) {
+            rawExpansions.push({ expansion, blockIndex })
+          }
+          out.push(token)
           index = closeIndex + 1
           continue
         }
@@ -484,7 +659,82 @@ export function extractTreeExpansions(raw: string): {
     out.push(line)
     index += 1
   }
-  return { text: out.join('\n'), expansions }
+  if (blocks.length === 0) return { text: raw, expansions: [] }
+
+  let remaining = MAX_EXPANSION_NODES_PER_RESULT
+  const kept: TreeExpansionSpec[] = []
+  const omitted: { expansion: TreeExpansionSpec; blockIndex: number }[] = []
+  const keptByBlock = new Map<number, number>()
+  for (const item of rawExpansions) {
+    if (remaining <= 0) {
+      omitted.push(item)
+      continue
+    }
+    const split = splitExpandedNodes(item.expansion.nodes, remaining)
+    remaining -= split.keptCount
+    if (split.kept.length > 0) {
+      kept.push({ ...item.expansion, nodes: split.kept })
+      keptByBlock.set(
+        item.blockIndex,
+        (keptByBlock.get(item.blockIndex) ?? 0) + split.keptCount,
+      )
+    }
+    if (split.overflow.length > 0) {
+      omitted.push({
+        expansion: { ...item.expansion, nodes: split.overflow },
+        blockIndex: item.blockIndex,
+      })
+    }
+  }
+
+  const omittedCount = omitted.reduce(
+    (total, item) => total + countExpandedNodes(item.expansion.nodes),
+    0,
+  )
+  const omittedText: string[] = []
+  if (omitted.length > 0) {
+    if (new Set(omitted.map((item) => expansionPathKey(item.expansion))).size === 1) {
+      const first = omitted[0]
+      const aggregate: ExpandedNodeSpec = {
+        title: `More thoughts (${omittedCount})`,
+        children: [],
+        body: omitted.map((item) => specsToMarkdown(item.expansion.nodes)).join('\n'),
+        groupedCount: omittedCount,
+      }
+      const target = kept.findIndex(
+        (expansion) => expansionPathKey(expansion) === expansionPathKey(first.expansion),
+      )
+      if (target >= 0) {
+        kept[target] = { ...kept[target], nodes: [...kept[target].nodes, aggregate] }
+      } else {
+        kept.push({
+          tree: first.expansion.tree,
+          parentPath: first.expansion.parentPath,
+          nodes: [aggregate],
+        })
+      }
+      keptByBlock.set(first.blockIndex, (keptByBlock.get(first.blockIndex) ?? 0) + 1)
+    } else {
+      omittedText.push('', '[Additional expanded items kept in text]', '')
+      for (const item of omitted) {
+        omittedText.push(
+          `### ${item.expansion.tree} / ${item.expansion.parentPath.join(' / ')}`,
+        )
+        omittedText.push(specsToMarkdown(item.expansion.nodes).trimEnd())
+        omittedText.push('')
+      }
+    }
+  }
+
+  let text = out.join('\n')
+  for (const [blockIndex, block] of blocks.entries()) {
+    const count = keptByBlock.get(blockIndex) ?? 0
+    text = text.replace(block.token, `[Expanded tree: ${block.tree} (+${count} nodes)]`)
+  }
+  if (omittedText.length > 0) {
+    text = `${text.trimEnd()}\n${omittedText.join('\n')}`.trim()
+  }
+  return { text, expansions: kept }
 }
 
 /**
@@ -500,6 +750,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
   let outcome: string | undefined
   const artifacts: NodeArtifact[] = []
   const printedNotes: ExpandedNodeSpec[] = []
+  const noteBlocks: { count: number; token: string }[] = []
   let tableCount = 0
   let linkCount = 0
   let index = 0
@@ -557,7 +808,9 @@ export function parseMapResult(raw: string): ParsedMapResult {
       }
       const count = countExpandedNodes(notes)
       printedNotes.push(...notes)
-      output.push(`[Printed ${count} ${count === 1 ? 'note' : 'notes'}]`)
+      const token = `\u0000MAGIC_NOTES_BLOCK_${noteBlocks.length}\u0000`
+      noteBlocks.push({ count, token })
+      output.push(token)
       index = closeIndex + 1
       continue
     }
@@ -600,7 +853,22 @@ export function parseMapResult(raw: string): ParsedMapResult {
     index = closeIndex + 1
   }
 
-  const expanded = extractTreeExpansions(output.join('\n'))
+  const collapsedNotes = collapsePrintedNoteSpecs(printedNotes)
+  let outputText = output.join('\n')
+  let notesSummaryWritten = false
+  for (const block of noteBlocks) {
+    let replacement = `[Printed ${block.count} ${block.count === 1 ? 'note' : 'notes'}]`
+    if (collapsedNotes.groupedCount > 0) {
+      if (!notesSummaryWritten) {
+        replacement = `[Printed ${collapsedNotes.totalCount} notes · ${collapsedNotes.shownCount} cards + ${collapsedNotes.groupedCount} grouped]`
+        notesSummaryWritten = true
+      } else {
+        replacement = ''
+      }
+    }
+    outputText = outputText.replace(block.token, replacement)
+  }
+  const expanded = extractTreeExpansions(outputText)
   const interaction = extractInteractionLinks(expanded.text)
   const seenLinkUrls = new Set(
     artifacts.filter((artifact): artifact is LinkArtifact => artifact.kind === 'link').map((artifact) => artifact.url),
@@ -619,7 +887,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
     ...(outcome ? { outcome } : {}),
     artifacts,
     ...(expanded.expansions.length > 0 ? { expansions: expanded.expansions } : {}),
-    ...(printedNotes.length > 0 ? { notes: printedNotes } : {}),
+    ...(printedNotes.length > 0 ? { notes: collapsedNotes.specs } : {}),
   }
 }
 

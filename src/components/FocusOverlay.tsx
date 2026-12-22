@@ -48,6 +48,7 @@ import {
   PlusIcon,
   RetryIcon,
   StopIcon,
+  SubtreeIcon,
   TrashIcon,
 } from './Icons'
 import { Markdown } from './Markdown'
@@ -73,6 +74,8 @@ interface FocusOverlayProps {
   onResumeNode: (node: TaskNode) => Promise<boolean>
   onOpenFile?: (path: string) => void
   onOpenLink?: (link: LinkArtifact) => void
+  onFocusSubtree?: (node: TaskNode) => void
+  subtreeFocused?: boolean
   scale: number
 }
 
@@ -115,6 +118,8 @@ export function FocusOverlay({
   onResumeNode,
   onOpenFile,
   onOpenLink,
+  onFocusSubtree,
+  subtreeFocused = false,
   scale,
 }: FocusOverlayProps) {
   const viewport = useViewportSize()
@@ -441,6 +446,25 @@ export function FocusOverlay({
           </span>
         </div>
         <div className="focus-bar__actions">
+          {onFocusSubtree && (
+            <button
+              type="button"
+              className={`focus-copy focus-subtree${subtreeFocused ? ' is-active' : ''}`}
+              onClick={() => {
+                onFocusSubtree(node)
+                requestClose()
+              }}
+              title={
+                subtreeFocused
+                  ? 'Exit subtree focus and show the full tree'
+                  : 'Focus this node as the root of a temporary tree'
+              }
+              aria-pressed={subtreeFocused}
+            >
+              <SubtreeIcon size={14} />
+              <span>{subtreeFocused ? 'Exit focus' : 'Focus branch'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="focus-copy focus-add"

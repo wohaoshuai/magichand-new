@@ -25,7 +25,7 @@ import { useTextScale } from './hooks/useTextScale'
 import { useTheme } from './hooks/useTheme'
 import { partitionForest } from './lib/archive'
 import type { CompletionAlert, CompletionItem } from './lib/completions'
-import { countTasks } from './lib/format'
+import { cardTitle, countTasks } from './lib/format'
 import {
   BROWSER_TIME_ZONE,
   FILTER_TIME_ZONE_STORAGE_KEY,
@@ -35,12 +35,15 @@ import {
   leavesFilterAfterRead,
   matchesNodeFilter,
   nodeFilterForProject,
+  nodeInFocusSubtree,
   parseFilterTimeZonePreference,
   readStoredFilterTimeZone,
   readStoredNodeFiltersByProject,
   resolveFilterTimeZone,
   serializeNodeFiltersByProject,
+  setFilterFocusRoot,
   setNodeFilterForProject,
+  subtreeIdsForRoot,
   EMPTY_NODE_FILTER,
   NODE_FILTERS_BY_PROJECT_STORAGE_KEY,
   ROOT_FILTER_SCOPE,
@@ -50,6 +53,7 @@ import {
 import { ancestorsOf } from './lib/layout'
 import { isExternalLink, linkArtifactOf } from './lib/artifacts'
 import { nextTreeId, type TreeSwitchSignal } from './lib/tree-switch'
+import { effectiveFoldedIds } from './lib/note-groups'
 import { editResultToast, type NodeEditOptions } from './lib/node-edit'
 import { hasUnreadResult } from './lib/read-state'
 import { isPerspectiveId, type PerspectiveId } from './lib/perspective'
@@ -66,10 +70,10 @@ interface FocusState {
 const FOLD_STORAGE_KEY = 'magichand:folded'
 const PERSPECTIVE_STORAGE_KEY = 'magichand:perspective'
 
-function readFoldedBySession(): Record<string, string[]> {
+function readIdsBySession(storageKey: string): Record<string, string[]> {
   if (typeof window === 'undefined') return {}
   try {
-    const raw = window.localStorage.getItem(FOLD_STORAGE_KEY)
+    const raw = window.localStorage.getItem(storageKey)
     if (!raw) return {}
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object') return {}
@@ -82,6 +86,10 @@ function readFoldedBySession(): Record<string, string[]> {
   } catch {
     return {}
   }
+}
+
+function readFoldedBySession(): Record<string, string[]> {
+  return readIdsBySession(FOLD_STORAGE_KEY)
 }
 
 function readPerspective(): PerspectiveId {
@@ -397,8 +405,25 @@ export default function App() {
     [selectedSessionId, visibleState?.nodes],
   )
   // The filter dropdown summarizes the current tree, or the whole forest when
-  // the forest index is selected.
-  const filterScopeNodes = selectedSessionId ? activeNodes : visibleState?.nodes ?? []
+  // the forest index is selected. When a subtree root is focused, the scope is
+  // that branch only so counts and filters match the tree on screen.
+  const filterScopeNodes = useMemo(() => {
+    const base = selectedSessionId ? activeNodes : visibleState?.nodes ?? []
+    const rootId = nodeFilter.focusRootId
+    if (!selectedSessionId || !rootId) return base
+    const ids = subtreeIdsForRoot(base, rootId)
+    return ids ? base.filter((node) => ids.has(node.id)) : base
+  }, [activeNodes, nodeFilter.focusRootId, selectedSessionId, visibleState?.nodes])
+  // Drop a saved focus root once that node disappears (deleted or removed on
+  // another device) instead of leaving an empty or stale branch filter behind.
+  useEffect(() => {
+    if (!selectedSessionId) return
+    const currentFilter = nodeFiltersByProject[selectedSessionId]
+    const rootId = currentFilter?.focusRootId
+    if (!rootId) return
+    if (activeNodes.some((node) => node.id === rootId)) return
+    updateNodeFilterForProject(selectedSessionId, setFilterFocusRoot(currentFilter, null))
+  }, [activeNodes, nodeFiltersByProject, selectedSessionId, updateNodeFilterForProject])
   const filterOptions = { now: filterNow, timeZone: filterTimeZone }
   const filterCounts = countNodeFilters(filterScopeNodes, filterOptions)
   const filterVisibleCount = filterNodes(
@@ -408,8 +433,12 @@ export default function App() {
   ).length
   const taskCounts = useMemo(() => countTasks(visibleState?.nodes ?? []), [visibleState?.nodes])
   const activeFoldedIds = useMemo(
-    () => new Set(selectedSessionId ? foldedBySession[selectedSessionId] ?? [] : []),
-    [foldedBySession, selectedSessionId],
+    () =>
+      effectiveFoldedIds(
+        activeNodes,
+        new Set(selectedSessionId ? foldedBySession[selectedSessionId] ?? [] : []),
+      ),
+    [activeNodes, foldedBySession, selectedSessionId],
   )
 
   const focusNode = focus
@@ -540,21 +569,29 @@ export default function App() {
     (node: TaskNode, options?: { force?: boolean }) => {
       // Use the target project's own saved filter: opening a node in another
       // tree must not clear or inspect the tree we are leaving.
-      const targetFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
+      const rawFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
       // Clicking an Activity row also marks the node read, so a NEW result can
       // drop out of the current filter right away. Keep that filter on and let
       // the card leave instead of revealing the full tree or moving the camera
       // to a card that is about to disappear. Notification focus does not mark
       // the result read, so it can always move the camera to the card.
       const targetFilterOptions = { timeZone: filterTimeZone }
+      // Keep the filter when the target is already visible; if the filter hides
+      // it, drop the subtree focus and then the rules so locating lands on a
+      // rendered card.
+      let targetFilter = rawFilter
+      if (!nodeInFocusSubtree(visibleState?.nodes ?? [], targetFilter, node.id)) {
+        targetFilter = setFilterFocusRoot(targetFilter, null)
+      }
+      if (!matchesNodeFilter(node, targetFilter, targetFilterOptions)) {
+        targetFilter = EMPTY_NODE_FILTER
+      }
+      if (targetFilter !== rawFilter) {
+        updateNodeFilterForProject(node.sessionId, targetFilter)
+      }
       const leavesFilter = options?.force
         ? false
         : leavesFilterAfterRead(node, targetFilter, targetFilterOptions)
-      // Keep the filter when the target is already visible; if the filter hides
-      // it, clear that project's filter so locating lands on a rendered card.
-      if (!matchesNodeFilter(node, targetFilter, targetFilterOptions)) {
-        updateNodeFilterForProject(node.sessionId, EMPTY_NODE_FILTER)
-      }
       setFoldedBySession((previous) => {
         const current = previous[node.sessionId]
         if (!current?.length) return previous
@@ -592,11 +629,16 @@ export default function App() {
   // request so desktop pans/centers and mobile scrolls with the same highlight.
   const locateCreatedNode = useCallback(
     (node: TaskNode, nodes: readonly TaskNode[]) => {
-      const targetFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
-      if (
-        !matchesNodeFilter(node, targetFilter, { timeZone: filterTimeZone })
-      ) {
-        updateNodeFilterForProject(node.sessionId, EMPTY_NODE_FILTER)
+      const rawFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
+      let targetFilter = rawFilter
+      if (!nodeInFocusSubtree([...nodes], targetFilter, node.id)) {
+        targetFilter = setFilterFocusRoot(targetFilter, null)
+      }
+      if (!matchesNodeFilter(node, targetFilter, { timeZone: filterTimeZone })) {
+        targetFilter = EMPTY_NODE_FILTER
+      }
+      if (targetFilter !== rawFilter) {
+        updateNodeFilterForProject(node.sessionId, targetFilter)
       }
       setFoldedBySession((previous) => {
         const current = previous[node.sessionId]
@@ -814,6 +856,32 @@ export default function App() {
     [handleToggleFold, selectedSessionId],
   )
 
+  // Focus a card as the root of a temporary tree: the node and its descendants
+  // become the filter scope for this project. Clicking the same focused root
+  // again (or the chip's clear button) returns to the full tree.
+  const handleFocusSubtree = useCallback(
+    (node: TaskNode) => {
+      const currentFilter = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
+      const nextRoot = currentFilter.focusRootId === node.id ? null : node.id
+      updateNodeFilterForProject(node.sessionId, setFilterFocusRoot(currentFilter, nextRoot))
+      selectSession(node.sessionId)
+      if (!nextRoot) {
+        showToast('Subtree focus cleared — showing the full tree.')
+        return
+      }
+      if (mobile) {
+        locateTokenRef.current += 1
+        setLocateRequest({
+          nodeId: node.id,
+          sessionId: node.sessionId,
+          token: locateTokenRef.current,
+        })
+      }
+      showToast(`Focused on “${cardTitle(node)}” — showing only this branch.`)
+    },
+    [mobile, nodeFiltersByProject, selectSession, showToast, updateNodeFilterForProject],
+  )
+
   const handleUploadReference = useCallback(
     async (file: File): Promise<ReferenceFile> => {
       try {
@@ -951,6 +1019,10 @@ export default function App() {
         if (pendingFocusRestoreRef.current && removed.has(pendingFocusRestoreRef.current)) {
           pendingFocusRestoreRef.current = null
         }
+        const filterForNode = nodeFilterForProject(nodeFiltersByProject, node.sessionId)
+        if (filterForNode.focusRootId && removed.has(filterForNode.focusRootId)) {
+          updateNodeFilterForProject(node.sessionId, setFilterFocusRoot(filterForNode, null))
+        }
         const kept = response.reparentedIds.length
         showToast(
           kept > 0
@@ -963,7 +1035,7 @@ export default function App() {
         return false
       }
     },
-    [deleteNode, focus, showToast],
+    [deleteNode, focus, nodeFiltersByProject, showToast, updateNodeFilterForProject],
   )
 
   const handleAskNode = useCallback(
@@ -1179,6 +1251,7 @@ export default function App() {
           onSelectSession={selectSession}
           onOpenTask={openTask}
           onInspectTask={openTaskDetails}
+          onFocusSubtree={handleFocusSubtree}
           onActivity={toggleActivity}
           onMindmap={toggleMindmap}
           onCreateChild={handleCreateChild}
@@ -1195,6 +1268,8 @@ export default function App() {
           onArchiveSession={handleArchiveSession}
           onRenameSession={openRenameSession}
           onShowArchived={toggleArchived}
+          foldedIds={activeFoldedIds}
+          onToggleFold={handleToggleActiveFold}
         />
       ) : (
         <ForestCanvas
@@ -1203,6 +1278,7 @@ export default function App() {
           onSelectSession={selectSession}
           onOpenTask={openTask}
           onInspectTask={openTaskDetails}
+          onFocusSubtree={handleFocusSubtree}
           onCreateChild={handleCreateChild}
           foldedIds={activeFoldedIds}
           onToggleFold={handleToggleActiveFold}
@@ -1396,6 +1472,8 @@ export default function App() {
           onResumeNode={handleResumeNode}
           onOpenFile={setFilePreviewPath}
           onOpenLink={openLinkArtifact}
+          onFocusSubtree={handleFocusSubtree}
+          subtreeFocused={Boolean(nodeFilter.focusRootId) && focus.nodeId === nodeFilter.focusRootId}
           scale={textScale}
         />
       )}

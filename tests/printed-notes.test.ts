@@ -107,6 +107,52 @@ describe('magic-notes printed bullet nodes', () => {
     expect(forest.addPrintedNotes(root.id, parsed.notes ?? [])).toEqual([])
   })
 
+
+  it('collapses oversized magic-notes output into eight cards and one grouped note', () => {
+    const bullets = Array.from({ length: 12 }, (_, index) => `- Note ${index + 1}`)
+    const parsed = parseMapResult(['```magic-notes', ...bullets, '```'].join('\n'))
+    expect(parsed.notes).toHaveLength(9)
+    expect(parsed.notes?.slice(0, 8).map((note) => note.title)).toEqual(
+      Array.from({ length: 8 }, (_, index) => `Note ${index + 1}`),
+    )
+    expect(parsed.notes?.[8]).toMatchObject({
+      title: 'More notes (4)',
+      children: [],
+      groupedCount: 4,
+    })
+    expect(parsed.notes?.[8].body).toContain('- Note 9')
+    expect(parsed.notes?.[8].body).toContain('- Note 12')
+    expect(parsed.text).toContain('[Printed 12 notes · 8 cards + 4 grouped]')
+    expect(parsed.text).not.toContain('magic-notes')
+  })
+
+  it('caps the cards added for a large printed-notes batch and preserves the rest in one card', () => {
+    const forest = store()
+    const { session, node: root } = forest.createTask({ prompt: 'Root task', mode: 'new' })
+    forest.updateNode(root.id, { status: 'done' })
+    const specs = Array.from({ length: 15 }, (_, index) => ({
+      title: `Note ${index + 1}`,
+      children: [],
+    }))
+    const added = forest.addPrintedNotes(root.id, specs)
+    expect(added).toHaveLength(9)
+    expect(added.slice(0, 8).map((node) => node.title)).toEqual(
+      Array.from({ length: 8 }, (_, index) => `Note ${index + 1}`),
+    )
+    expect(added[8]).toMatchObject({
+      parentId: root.id,
+      title: 'More notes (7)',
+      prompt: 'More notes (7)',
+      kind: 'note',
+      author: 'agent',
+      status: 'done',
+    })
+    expect(added[8].result).toContain('- Note 9')
+    expect(added[8].result).toContain('- Note 15')
+    expect(forest.sessionsFor(session.id).filter((node) => node.parentId === root.id)).toHaveLength(9)
+    expect(forest.addPrintedNotes(root.id, specs)).toEqual([])
+  })
+
   it('keeps the same slot centre but renders printed notes as compact plates', () => {
     const normal = layoutBloomNodes([{ id: 'n', parentId: null }])
     const printed = layoutBloomNodes([
