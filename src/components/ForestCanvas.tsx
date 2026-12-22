@@ -704,15 +704,14 @@ export function ForestCanvas({
     preventScroll: true,
   })
 
-  const initialHasNodes =
-    selectedSessionId !== null &&
-    (nodesBySession.get(selectedSessionId)?.length ?? 0) > 0
+  // Track the selected tree even while empty. The render guard below mounts
+  // BloomLayer when its first node arrives, without another tree switch.
   const [layers, setLayers] = useState<Layer[]>(() =>
-    initialHasNodes
+    selectedSessionId !== null
       ? [
           {
             key: 0,
-            sessionId: selectedSessionId as string,
+            sessionId: selectedSessionId,
             exiting: false,
             exitAt: 0,
             skipEntrance: false,
@@ -747,7 +746,6 @@ export function ForestCanvas({
             layer.exiting ? layer : { ...layer, exiting: true, exitAt: now },
           )
       if (!selectedSessionId) return exited
-      if ((nodesBySession.get(selectedSessionId)?.length ?? 0) === 0) return exited
       return [
         ...exited,
         {

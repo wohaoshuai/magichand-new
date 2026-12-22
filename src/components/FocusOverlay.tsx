@@ -7,7 +7,8 @@ import {
   useState,
   type CSSProperties,
 } from 'react'
-import type { LinkArtifact, NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
+import type { LinkArtifact, NodeArtifact, NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
+import { ResultContent } from './ResultContent'
 import { useViewportSize } from '../hooks/useViewportSize'
 import { usePresence } from '../hooks/usePresence'
 import {
@@ -51,6 +52,7 @@ import {
   SubtreeIcon,
   TrashIcon,
 } from './Icons'
+import { ActivityReason } from './ActivityReason'
 import { Markdown } from './Markdown'
 import '../focus-result.css'
 import { NodeComposer } from './NodeComposer'
@@ -58,6 +60,8 @@ import { NodeInputEditor } from './NodeInputEditor'
 
 interface FocusOverlayProps {
   node: TaskNode
+  sessionNodes?: TaskNode[]
+  resultArtifacts?: NodeArtifact[]
   session: SessionRecord | undefined
   index: number
   originRect: Rect
@@ -103,6 +107,8 @@ function copyText(text: string): Promise<void> {
 
 export function FocusOverlay({
   node,
+  sessionNodes,
+  resultArtifacts = [],
   session,
   index,
   originRect,
@@ -396,6 +402,11 @@ export function FocusOverlay({
   const resultIsPlaceholder =
     resultText === 'The agent completed without returning text.' &&
     node.status === 'done'
+  const resultContent = (
+    <ResultContent source={resultIsPlaceholder ? '' : resultText} artifacts={resultArtifacts}
+      parentId={node.id} sessionNodes={sessionNodes}
+      onOpenFile={onOpenFile} onOpenLink={openArtifactLink} />
+  )
   const promptText = stripMarkdown(node.prompt).trim()
   const hideRedundantPrompt =
     !editing &&
@@ -852,7 +863,7 @@ export function FocusOverlay({
                         </div>
                       )}
                     </div>
-                    {node.result && <Markdown source={node.result} className="focus-result" onOpenFile={onOpenFile} />}
+                    {(node.result || resultArtifacts.length > 0) && resultContent}
                   </>
                 ) : node.error || canRetry ? (
                   <div className="focus-error-block">
@@ -893,9 +904,9 @@ export function FocusOverlay({
                         ? 'Continuing — the agent will read this node.'
                         : 'Continuing from saved progress — picking up where it stopped.'}
                     </p>
-                    <Markdown source={node.result} className="focus-result" onOpenFile={onOpenFile} />
+                    {resultContent}
                   </>
-                ) : resultIsPlaceholder ? (
+                ) : resultIsPlaceholder && !resultArtifacts.length ? (
                   <div className="focus-result-empty">
                     <p className="focus-empty">
                       This run finished without returning a final text result.
@@ -906,8 +917,8 @@ export function FocusOverlay({
                       </p>
                     )}
                   </div>
-                ) : node.result ? (
-                  <Markdown source={node.result} className="focus-result" onOpenFile={onOpenFile} />
+                ) : node.result || resultArtifacts.length ? (
+                  resultContent
                 ) : (
                   <p className="focus-empty">
                     {node.status === 'queued'
@@ -977,10 +988,7 @@ export function FocusOverlay({
                             </span>
                           )}
                           {item.reason && (
-                            <span className="focus-activity__reason" title={item.reason}>
-                              <span className="focus-activity__reason-tag">why</span>
-                              {item.reason}
-                            </span>
+                            <ActivityReason className="focus-activity__reason" reason={item.reason} />
                           )}
                         </span>
                         <time className="focus-activity__time" dateTime={item.at}>
