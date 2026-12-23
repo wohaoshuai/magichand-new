@@ -12,7 +12,7 @@ export const NODE_FILTER_LEGACY_ACTIVE_NEW_VALUE = 'active-new'
 export const BROWSER_TIME_ZONE = 'auto'
 
 export type NodeFilterStatus = 'active' | 'new' | 'done' | 'failed' | 'stopped'
-export type NodeFilterKind = 'task' | 'human-note' | 'agent-note' | 'thought' | 'result'
+export type NodeFilterKind = 'task' | 'human-note' | 'agent-note' | 'thought' | 'result' | 'link'
 export type NodeTimeRange = 'all' | 'today' | '1h' | '3h' | '12h' | '24h' | '7d' | '30d'
 
 export interface NodeFilterState {
@@ -56,6 +56,7 @@ export const NODE_FILTER_KIND_OPTIONS: Array<NodeFilterOption<NodeFilterKind>> =
   { id: 'agent-note', label: 'Agent Notes' },
   { id: 'thought', label: 'Thoughts' },
   { id: 'result', label: 'Results' },
+  { id: 'link', label: 'Links' },
 ]
 
 export const NODE_FILTER_TIME_OPTIONS: Array<NodeFilterOption<NodeTimeRange>> = [
@@ -439,6 +440,11 @@ function nodeWithinTimeWindow(node: TaskNode, window: NodeTimeWindow | null): bo
   return timestamp >= window.start
 }
 
+// Links are a subset of Results, including for previously saved Results filters.
+function isLinkResult(node: TaskNode): boolean {
+  return node.kind === 'artifact' && node.artifact?.kind === 'link'
+}
+
 function nodeMatchesStatusAndKind(node: TaskNode, filter: NodeFilterState): boolean {
   if (
     filter.statuses.length > 0 &&
@@ -446,11 +452,10 @@ function nodeMatchesStatusAndKind(node: TaskNode, filter: NodeFilterState): bool
   ) {
     return false
   }
-  if (filter.hideAgentNotes && nodeFilterKind(node) === 'agent-note') return false
-  if (filter.kinds.length > 0 && !filter.kinds.includes(nodeFilterKind(node))) {
-    return false
-  }
-  return true
+  const kind = nodeFilterKind(node)
+  if (filter.hideAgentNotes && kind === 'agent-note') return false
+  return filter.kinds.length === 0 || filter.kinds.includes(kind) ||
+    (filter.kinds.includes('link') && isLinkResult(node))
 }
 
 export function nodeMatchesTimeRange(
@@ -528,6 +533,7 @@ export function countNodeFilters(
     'agent-note': 0,
     thought: 0,
     result: 0,
+    link: 0,
   }
   const effective = effectiveFilterOptions(options)
   const windows = new Map<NodeTimeRange, NodeTimeWindow | null>()
@@ -542,6 +548,7 @@ export function countNodeFilters(
       if (nodeMatchesStatus(node, option.id)) statuses[option.id] += 1
     }
     kinds[nodeFilterKind(node)] += 1
+    if (isLinkResult(node)) kinds.link += 1
     for (const option of NODE_FILTER_TIME_OPTIONS) {
       if (
         option.id === 'all' ||
