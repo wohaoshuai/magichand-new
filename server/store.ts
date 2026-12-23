@@ -14,6 +14,7 @@ import type {
 import type { HistoricalTurnCost } from './integration'
 import { deriveSessionTitle, deriveTaskTitle, stripMarkdown } from '../shared/title'
 import { isPrintedNote } from '../shared/node-kind'
+import { barriers, replaceBarrier, waitingFor } from '../shared/queue'
 import { approvalRuleKey } from './approvals'
 import {
   MAX_EXPANSION_NODES_PER_RESULT,
@@ -874,6 +875,7 @@ export class ForestStore {
 
     const updated = this.updateNode(id, {
       ...wording,
+      conflictQueue: undefined,
       status: 'queued',
       execModel: undefined,
       execBadge: undefined,
@@ -1051,6 +1053,7 @@ export class ForestStore {
       throw new HttpError(409, 'This tree is archived. Restore it before retrying a node.')
     }
     const updated = this.updateNode(id, {
+      conflictQueue: undefined,
       status: 'queued',
       result: '',
       error: null,
@@ -1196,6 +1199,43 @@ export class ForestStore {
     }
   }
 
+  /** Only admit dependencies that were executing in this tree at dispatch. */
+  deferConflict(id: string, requested: string[], eligible: ReadonlySet<string>, reason: string): void {
+    const node = this.nodeById(id)
+    if (!node || (node.status !== 'running' && node.status !== 'queued')) return
+    const taskIds = [...new Set(requested)]
+    const attempts = (node.conflictQueue?.attempts ?? 0) + 1
+    if (attempts > 3 || !taskIds.length || taskIds.some(key => key === id || !eligible.has(key))) {
+      this.setTaskError(id, attempts > 3 ? 'Conflict retry limit reached. Review before retrying.'
+        : 'Invalid conflict target. Review the active tasks before retrying.', 'queue-conflict')
+      return
+    }
+    const byId = new Map(this.sessionsFor(node.sessionId).map(item => [item.id, item]))
+    const pending = taskIds.filter(key => byId.get(key)?.status !== 'done')
+    // A previous flight may itself have deferred while this turn was running.
+    const seen = new Set<string>()
+    const stack = [...pending]
+    while (stack.length) {
+      const key = stack.pop()!
+      if (seen.has(key)) continue
+      seen.add(key)
+      const other = byId.get(key)
+      if (!other || key === id || other.kind === 'thought' || other.kind === 'artifact') {
+        this.setTaskError(id, 'Missing or circular conflict dependency. Review before retrying.', 'queue-conflict')
+        return
+      }
+      stack.push(...waitingFor(other))
+    }
+    // If every blocker finished during inspection, the next pump can retry immediately.
+    this.updateNode(id, {
+      ...barriers(pending), conflictQueue: { attempts, taskIds, reason: reason.slice(0, 360) },
+      status: 'queued', result: '', outcome: undefined, error: null, finishReason: null,
+      startedAt: null, completedAt: null, durationMs: null, lastResponseAt: undefined,
+      dshMessageId: null, resumeRequested: undefined, resumeReason: undefined,
+      todos: [], activity: [], resultReadAt: undefined,
+    })
+  }
+
   updateNode(id: string, patch: Partial<TaskNode>, notify = true): TaskNode {
     const index = this.data.nodes.findIndex((node) => node.id === id)
     if (index < 0) throw new HttpError(404, 'Task not found.')
@@ -1218,9 +1258,7 @@ export class ForestStore {
     this.data.nodes = [...this.data.nodes.slice(0, index), updated, ...this.data.nodes.slice(index + 1)]
     // Release once, even if the predecessor is re-evaluated before the next pump.
     if (updated.status === 'done' && node.status !== 'done') {
-      this.data.nodes = this.data.nodes.map((item) => item.queueAfterId === id
-        ? { ...item, queueAfterId: undefined, updatedAt: updated.updatedAt }
-        : item)
+      this.data.nodes = this.data.nodes.map(item => replaceBarrier(item, id, [], updated.updatedAt))
     }
     const session = this.data.sessions.find((item) => item.id === updated.sessionId)
     if (session) session.updatedAt = updated.updatedAt
@@ -1246,11 +1284,10 @@ export class ForestStore {
     this.data.nodes = this.data.nodes
       .filter((node) => node.id !== id)
       .map((node) => {
-        if (node.parentId !== id) return node
+        const rewired = replaceBarrier(node, id, waitingFor(target), now)
+        if (node.parentId !== id) return rewired
         reparentedIds.push(node.id)
-        // Removing a middle link must not let its successor jump the queue.
-        const dependency = node.queueAfterId === id ? { queueAfterId: target.queueAfterId } : {}
-        return { ...node, ...dependency, parentId, updatedAt: now }
+        return { ...rewired, parentId, updatedAt: now }
       })
     const session = this.data.sessions.find((item) => item.id === target.sessionId)
     if (session) session.updatedAt = now

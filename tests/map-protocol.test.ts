@@ -2,6 +2,12 @@ import { describe, expect, it } from 'vitest'
 import { parseLooseTables, parseMapResult } from '../server/map-protocol'
 
 describe('map result protocol', () => {
+  it('only treats terminal metadata as a conflict request, not prose or quoted examples', () => {
+    const meta = '```magic-meta\noutcome: 顶栏冲突\nwait_for: task_a, note_b\n```'
+    expect(parseMapResult(meta).waitFor).toEqual(['task_a', 'note_b'])
+    expect(parseMapResult(`${meta}\nMore text`).waitFor).toBeUndefined()
+    expect(parseMapResult('需要等待，未发布。wait_for: task_a').waitFor).toBeUndefined()
+  })
   it('leaves ordinary answers unchanged', () => {
     expect(parseMapResult('The build passed.\n\n```ts\nconst x = 1\n```')).toEqual({
       text: 'The build passed.\n\n```ts\nconst x = 1\n```',
