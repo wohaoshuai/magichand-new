@@ -167,12 +167,14 @@ export class ForestStore {
    * boot and strip the raw envelope so the link lives on the map instead of
    * hiding in the result detail.
    */
-  private migrateInteractionLinks(): void {
+  private migrateInteractionLinks(resolved?: Map<string, string>, onlyId?: string): void {
     let changed = false
     const added: TaskNode[] = []
     for (const node of [...this.data.nodes]) {
+      if (onlyId && node.id !== onlyId) continue
+      if (resolved && node.status !== 'done') continue
       if (typeof node.result !== 'string' || !node.result.includes('<interaction-json>')) continue
-      const extracted = extractInteractionLinks(node.result)
+      const extracted = extractInteractionLinks(node.result, id => resolved?.get(id))
       if (extracted.artifacts.length === 0) continue
       const seen = new Set<string>()
       for (const child of this.data.nodes) {
@@ -215,7 +217,27 @@ export class ForestStore {
         })
       }
     }
-    if (changed) this.data.nodes = [...this.data.nodes, ...added]
+    if (changed) {
+      this.data.nodes = [...this.data.nodes, ...added]
+      if (resolved) this.notify()
+    }
+  }
+
+  async recoverWorkLinks(resolve: (id: string) => Promise<string | undefined>, onlyId?: string): Promise<void> {
+    const ids = new Set<string>()
+    for (const node of this.data.nodes) {
+      if ((onlyId && node.id !== onlyId) || node.status !== 'done' || !node.result?.includes('<interaction-json>')) continue
+      extractInteractionLinks(node.result, id => { ids.add(id); return undefined })
+    }
+    const resolved = new Map<string, string>()
+    for (const id of ids) {
+      try {
+        const url = await resolve(id)
+        if (url) resolved.set(id, url)
+      } catch { /* Keep unresolved envelopes for a later boot. */ }
+    }
+    // Reparse current results after I/O: a task may have been retried or deleted.
+    if (resolved.size) this.migrateInteractionLinks(resolved, onlyId)
   }
 
   private normalizeSessionTitles(): void {

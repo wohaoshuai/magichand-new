@@ -270,7 +270,8 @@ function parseFallbackLink(fallback: unknown): FallbackLink {
  * External links keep their URL; world files and other targets use their
  * workspace path or their fallback Markdown link when one is provided.
  */
-function interactionLinkArtifact(component: Record<string, unknown>, fallback: unknown): LinkArtifact | null {
+function interactionLinkArtifact(component: Record<string, unknown>, fallback: unknown,
+  resolveWork?: (id: string) => string | undefined): LinkArtifact | null {
   const target =
     component.target && typeof component.target === 'object'
       ? (component.target as Record<string, unknown>)
@@ -291,6 +292,11 @@ function interactionLinkArtifact(component: Record<string, unknown>, fallback: u
       const filePath = plainTextValue(target.path)
       if (filePath) rawUrl = filePath.startsWith('/') ? filePath : `/workspace/${filePath}`
     }
+  } else if (targetType === 'work') {
+    const bare = plainTextValue(fallback)
+    rawUrl = anchor.href || (/^https?:\/\/[^\s<>]+$/i.test(bare) ? bare : '')
+    const id = plainTextValue(target.workId)
+    if (!rawUrl && id) rawUrl = resolveWork?.(id) ?? ''
   } else {
     rawUrl = anchor.href ?? ''
   }
@@ -318,7 +324,7 @@ function interactionLinkArtifact(component: Record<string, unknown>, fallback: u
  * remove their raw envelope from the displayed answer. Non-link components and
  * blocks inside fenced code stay untouched. Also used to migrate older results.
  */
-export function extractInteractionLinks(raw: string): {
+export function extractInteractionLinks(raw: string, resolveWork?: (id: string) => string | undefined): {
   text: string
   artifacts: LinkArtifact[]
 } {
@@ -345,10 +351,15 @@ export function extractInteractionLinks(raw: string): {
       while (end < lines.length && !/^\s*<\/interaction-json>\s*$/i.test(lines[end] ?? '')) end += 1
       if (end < lines.length) {
         let parsed: unknown = null
+        const body = lines.slice(index + 1, end).join('\n')
         try {
-          parsed = JSON.parse(lines.slice(index + 1, end).join('\n'))
+          parsed = JSON.parse(body)
         } catch {
-          parsed = null
+          // Some completed Studio deliveries omit just the outer closing brace.
+          try {
+            const repaired = JSON.parse(body + '}')
+            if (repaired?.version === 1 && repaired.component?.target?.type === 'work') parsed = repaired
+          } catch { /* Leave other malformed blocks in the answer. */ }
         }
         if (parsed && typeof parsed === 'object') {
           const envelope = parsed as Record<string, unknown>
@@ -357,7 +368,7 @@ export function extractInteractionLinks(raw: string): {
               ? (envelope.component as Record<string, unknown>)
               : null
           if (component && component.kind === 'link') {
-            const artifact = interactionLinkArtifact(component, envelope.fallback)
+            const artifact = interactionLinkArtifact(component, envelope.fallback, resolveWork)
             if (artifact) {
               artifacts.push(artifact)
               index = end + 1

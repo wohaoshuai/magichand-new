@@ -236,6 +236,9 @@ function completeWithResult(node: TaskNode, raw: string, finishReason: string): 
     ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
   })
   if (parsed.artifacts.length > 0) store.addArtifacts(node.id, parsed.artifacts)
+  if (integration?.resolveWork && result.includes('<interaction-json>')) {
+    void store.recoverWorkLinks(integration.resolveWork, node.id)
+  }
   if (parsed.notes?.length) store.addPrintedNotes(node.id, parsed.notes)
   if (parsed.expansions && parsed.expansions.length > 0) {
     store.applyTreeExpansions(parsed.expansions)
@@ -704,6 +707,7 @@ async function bootstrap(): Promise<void> {
     integrationId: integration?.id,
   })
   integration?.initialize?.(store)
+  if (integration?.resolveWork) void store.recoverWorkLinks(integration.resolveWork)
   writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
     ...integration?.snapshot?.(),
     helperPath: CONTEXT_HELPER,

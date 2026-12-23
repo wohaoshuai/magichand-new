@@ -24,6 +24,7 @@ export interface IntegrationHost {
 export interface Integration {
   contextCapabilities?: import('./context-policy').ContextCapabilities
   initialize?(store: ForestStore): void
+  resolveWork?(id: string): Promise<string | undefined>
   routes?(router: Router, store: ForestStore): void
   snapshot?(): SessionSnapshot
   modelAware?: boolean

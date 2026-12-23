@@ -180,6 +180,17 @@ describe('map result protocol', () => {
     ])
   })
 
+  it('accepts a bare Work URL but does not turn a fallback sentence into a path', () => {
+    const card = (fallback: string) => `<interaction-json>\n${JSON.stringify({ fallback, component: {
+      kind: 'link', target: { type: 'work', workId: 'wiki' }, presentation: { name: 'Wiki' },
+    } })}\n</interaction-json>`
+    const unresolved = card('打开 Wiki / 首页')
+    const url = 'https://neta.art/w/user/world/wiki'
+    const parsed = parseMapResult([card(url), unresolved].join('\n'))
+    expect(parsed.artifacts).toEqual([{ kind: 'link', title: 'Wiki', url }])
+    expect(parsed.text).toBe(unresolved)
+  })
+
   it('keeps non-link interaction blocks and fenced examples untouched', () => {
     const button =
       '<interaction-json>\n{"component":{"kind":"button","label":"Open billing","action":{"type":"billing.open"}}}\n</interaction-json>'
