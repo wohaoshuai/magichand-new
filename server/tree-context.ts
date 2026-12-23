@@ -321,21 +321,26 @@ function handoffContext(
     if (!since) return undefined
   }
   const path = pathToNode(nodes, focus.id)
-  const ancestors = new Set(path.map((n) => n.id))
-  const changedAt = (n: TaskNode) => Date.parse(n.completedAt ?? n.updatedAt) || 0
+  // A dispatch timestamp does not prove this worker saw the current branch.
+  const nearest = path.slice(0, -1).reverse()
+    .filter(n => n.status !== 'running' && n.status !== 'queued').slice(0, 4)
+  const pinned = new Set(nearest.map(n => n.id))
+  const changedAt = (n: TaskNode) => Math.max(Date.parse(n.completedAt ?? '') || 0, Date.parse(n.updatedAt) || 0)
   const changes = nodes.filter((n) =>
-    n.id !== focus.id && n.status !== 'running' && n.status !== 'queued' &&
+    n.id !== focus.id && !pinned.has(n.id) && n.status !== 'running' && n.status !== 'queued' &&
     (!since || (n.execDshSessionId !== executor && changedAt(n) >= since)),
-  ).sort((a, b) => changedAt(b) - changedAt(a))
+  ).sort((a, b) => changedAt(b) - changedAt(a) ||
+    (Date.parse(b.completedAt ?? '') || 0) - (Date.parse(a.completedAt ?? '') || 0))
   // Reserve space for the immediate lineage and fresh sibling results, even
   // on deep trees. IDs let the agent retrieve full output on demand.
-  const nearest = changes.filter((n) => ancestors.has(n.id)).slice(0, 4)
-  const selected = [...new Set([...nearest, ...changes])].slice(0, 8)
+  const selected = changes.slice(0, 8 - nearest.length)
   const position = path.slice(-5).map((n) => `${n.id === focus.id ? '◆ ' : ''}${nodeLabel(n)} (${n.id})`)
   return [
     `Tree: "${title}"`,
     `Node position: ${path.length > 5 ? '… → ' : ''}${position.join(' → ')}`,
-    since ? 'Changes since your last task (other branches):' : 'Compact handoff (ancestors and recent results):',
+    ...(nearest.length ? [since ? 'Current branch (nearest ancestors):' : 'Compact handoff (nearest ancestors):',
+      ...nearest.map(n => `- ${n.id}: ${describeNode(n)}`)] : []),
+    since ? 'Changes since your last task (other branches):' : 'Compact handoff (recent results):',
     ...selected.map((n) => `- ${n.id}: ${describeNode(n)}`),
     ...(selected.length ? [] : ['- None.']),
     ...(changes.length > selected.length ? [`More nodes on the live tree board: ${changes.length - selected.length}.`] : []),

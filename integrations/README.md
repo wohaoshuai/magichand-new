@@ -27,6 +27,9 @@ export default create
 
 ## 能力与边界
 
+- 新插件用 `contextCapabilities` 声明 `supportsModelRouting`、`supportsIncrementalSync`、`supportsNativeFork`、`reportsContextUsage`，未声明的能力默认关闭。旧插件未提供该对象时保留原有行为。`managesOwnCompaction` 为真时宿主不按长度或冷缓存轮换。未接入插件的 DSH 保持原协议。
+- `contextWindow({provider,model})` 只能同步读缓存，未知返回 undefined。上报用量时，按最近一次用量与 min(成本上限, 窗口的 80%) 比较，预留 20% 给下次输入和输出；这不是单次请求长度保证。串行模式没有替代槽时仍优先保证进度。增量交接单独附最近四个已结束祖先，合计最多八条摘要。
+
 - 工厂每次启动创建一个实例。`initialize` 恢复偏好，`snapshot` 提供通用聊天引用、上下文用量和树板提示，`modelAware` 开启模型亲和调度，`incrementalSync` 独立开启增量交接。`modelBadge` 返回随任务保存的标记，`history` 解码历史费用。缺省能力不发送额外参数；宿主保留 sessionId 和 contentBlocks。
 - 仅信任随源码安装、审查过的插件：它们在宿主进程内运行，不是安全沙箱。路由挂在认证及来源校验之后，离线时跳过。新路由用 `/api/integrations/<id>/...`，不得覆盖核心端点。身份和谱系必须由用户显式展开后再请求。只读映射不能替代握手。
 - 加入自己的 `tests/`。验收时删除该插件的副本仍须通过 `npm run build`；测试未知握手、demo、掉线、旧存档及本插件的外部调用。新增插件后需重建前端并重启服务，不能在承载任务的进程内重启。
