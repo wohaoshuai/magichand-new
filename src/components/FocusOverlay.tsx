@@ -40,6 +40,8 @@ import { stripMarkdown } from '../../shared/title'
 import { focusActivityLog } from '../lib/focus-activity'
 import { isExternalLink, linkTargetLabel } from '../lib/artifacts'
 import { ArtifactTable } from './ArtifactTable'
+import { ModelBadge } from './ModelBadge'
+import { TaskCost } from './TaskCost'
 import {
   CloseIcon,
   CopyIcon,
@@ -644,6 +646,7 @@ export function FocusOverlay({
                       ? 'Free thought'
                       : statusLabel(node.status)}
                 </span>
+                <ModelBadge node={node} detail />
                 {node.forked && (
                   <span className="focus-fork-chip">Parallel session</span>
                 )}
@@ -659,6 +662,7 @@ export function FocusOverlay({
                 ) : (
                   node.durationMs !== null && <span>{formatDuration(node.durationMs)}</span>
                 )}
+                <TaskCost node={node} detail />
               </>
             )}
           </div>

@@ -4,13 +4,14 @@
  *
  *   node scripts/read-context.mjs --store <storeDir> <nodeId|prefix> [--json]
  *
- * Reads the local state file only (no network, no mutation). Use it when the
- * live tree board summary is not enough: full prompt, result, outcome, todos
- * and recent activity for one node.
+ * Reads the local state and adapter session map only (no network, no mutation).
+ * Use it when the live tree board summary is not enough: full prompt, result,
+ * outcome, todos, recent activity and the node's adapter chat id.
  */
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
+import { discover } from '../integrations/registry.mjs'
 
 function usage() {
   console.log(
@@ -80,11 +81,17 @@ if (!node) {
   process.exit(1)
 }
 const session = (state.sessions || []).find((item) => item.id === node.sessionId) || null
+const entry = state.integrationId && stateFile.endsWith('state.live.json')
+  ? discover().byId.get(state.integrationId) : undefined
+const helper = entry && new URL('context.mjs', entry.base)
+const { chat = null, lines = [] } = helper && fs.existsSync(helper)
+  ? (await import(helper.href)).context(store, node, readJson) : {}
 const payload = {
   node,
   session: session
     ? { id: session.id, title: session.title, dshSessionId: session.dshSessionId }
     : null,
+  chat,
   boardPath: path.join(store, 'boards', `${node.sessionId}.md`),
 }
 if (json) {
@@ -99,6 +106,7 @@ out.push(`- tree: ${session ? `${session.title} (${session.id})` : node.sessionI
 out.push(`- kind / status: ${node.kind || 'task'} · ${node.status}`)
 out.push(`- parent: ${node.parentId ? `\`${node.parentId}\`` : 'root'}`)
 out.push(`- exec DSH session: ${node.execDshSessionId ? `\`${node.execDshSessionId}\`` : '(pending)'}`)
+out.push(...lines)
 if (session) out.push(`- live tree board: ${payload.boardPath}`)
 if (node.title) out.push(`- title: ${node.title}`)
 if (node.forked) out.push('- fork session: yes')

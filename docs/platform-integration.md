@@ -126,3 +126,7 @@ approval/request                  平台允许把审批转为回调时使用
 6. 触发 tool / todo 事件，卡片和 Focus 能看到活动与 todo；
 7. 重启 API 后历史树恢复，运行中任务继续而不是重头开始；
 8. 状态变化后 `.magichand/boards/<sessionId>.md` 更新，并行节点可读到最新进度。
+
+## 可插拔执行端
+
+安装约定、生命周期、能力接口与最小示例见 [Agent 接入契约](../integrations/README.md)。

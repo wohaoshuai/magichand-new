@@ -7,6 +7,7 @@ import { CompletionCenter, CompletionToasts } from './components/CompletionCente
 import { Composer } from './components/Composer'
 import { FocusOverlay } from './components/FocusOverlay'
 import { FilePreviewDialog } from './components/FilePreviewDialog'
+import { useIntegration } from './integration'
 import { ForestCanvas } from './components/ForestCanvas'
 import { GanttPanel } from './components/GanttPanel'
 import { MindmapPanel } from './components/MindmapPanel'
@@ -152,6 +153,7 @@ export default function App() {
     state,
     connection,
     loadError,
+    importSession,
     createSession,
     uploadReference,
     createTask,
@@ -169,6 +171,8 @@ export default function App() {
     restoreSession,
     decideApproval,
   } = useForest()
+  const integration = useIntegration(state?.runtime, connection === 'connected')
+  const ImportChatDialog = integration?.chatImport?.Dialog
   const mobile = useMediaQuery('(max-width: 900px)')
   const {
     scale: textScale,
@@ -201,6 +205,10 @@ export default function App() {
   const [mindmapOpen, setMindmapOpen] = useState(false)
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [analyticsOpen, setAnalyticsOpen] = useState(false)
+  const [importSeed, setImportSeed] = useState<string | null>(null)
+  useEffect(() => {
+    if (!ImportChatDialog) setImportSeed(null)
+  }, [ImportChatDialog])
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null)
   const [filePreviewPath, setFilePreviewPath] = useState<string | null>(null)
   const [treeSwitch, setTreeSwitch] = useState<TreeSwitchSignal | null>(null)
@@ -378,8 +386,18 @@ export default function App() {
     setMindmapOpen(false)
     setArchivedOpen(false)
     setAnalyticsOpen(false)
+    setImportSeed(null)
     window.localStorage.setItem('magichand:view', id ?? 'root')
   }, [])
+
+  const handleImportedSession = useCallback(
+    (session: SessionRecord) => {
+      pendingSessionIdRef.current = session.id
+      selectSession(session.id)
+      showToast(`Tree created from chat “${session.title}” — continue below.`)
+    },
+    [selectSession, showToast],
+  )
 
   const handleCreateEmptyTree = useCallback(async () => {
     try {
@@ -1158,6 +1176,7 @@ export default function App() {
         mindmapOpen ||
         archivedOpen ||
         analyticsOpen ||
+        importSeed !== null ||
         renamingSessionId !== null ||
         filePreviewPath !== null
       ) {
@@ -1182,6 +1201,7 @@ export default function App() {
     mindmapOpen,
     archivedOpen,
     analyticsOpen,
+    importSeed,
     renamingSessionId,
     filePreviewPath,
     selectSession,
@@ -1201,6 +1221,7 @@ export default function App() {
     mindmapOpen ||
     archivedOpen ||
     analyticsOpen ||
+    importSeed !== null ||
     Boolean(renamingSession) ||
     Boolean(filePreviewPath)
   const { latest, previous } = nodeHistory(selectedSessionId ? matchingNodes : [], historyCursor)
@@ -1339,6 +1360,8 @@ export default function App() {
         onCreate={handleCreate}
         onCreateNote={handleCreateNote}
         onCreateEmptyTree={handleCreateEmptyTree}
+        matchChat={ImportChatDialog && integration?.chatImport?.match}
+        onImportChat={setImportSeed}
         onUploadReference={handleUploadReference}
         onOpenReference={(reference) => setFilePreviewPath(reference.path)}
       />
@@ -1360,8 +1383,10 @@ export default function App() {
 
       {runtimeOpen && (
         <RuntimePopover
+          RuntimeSlot={integration?.Runtime}
           state={readableState}
           connection={connection}
+          selectedSessionId={selectedSessionId}
           onClose={() => setRuntimeOpen(false)}
           onOpenAnalytics={() => {
             setRuntimeOpen(false)
@@ -1460,6 +1485,16 @@ export default function App() {
           onClose={() => setArchivedOpen(false)}
           onRestore={handleRestoreSession}
           onRename={openRenameSession}
+        />
+      )}
+
+      {ImportChatDialog && importSeed !== null && (
+        <ImportChatDialog
+          key={importSeed}
+          initialQuery={importSeed}
+          onImport={(chat) => importSession({ chat })}
+          onClose={() => setImportSeed(null)}
+          onImported={handleImportedSession}
         />
       )}
 

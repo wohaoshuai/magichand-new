@@ -9,7 +9,9 @@ import type {
   ReferenceFile,
   SessionRecord,
   TaskNode,
+  TurnCost,
 } from '../shared/types'
+import type { HistoricalTurnCost } from './integration'
 import { deriveSessionTitle, deriveTaskTitle, stripMarkdown } from '../shared/title'
 import { isPrintedNote } from '../shared/node-kind'
 import { approvalRuleKey } from './approvals'
@@ -46,6 +48,8 @@ function continuationPatch(reason: 'restart' | 'stopped' = 'restart'): Partial<T
   return {
     status: 'queued',
     resumeRequested: true,
+    execModel: undefined,
+    execBadge: undefined,
     resumeReason: reason,
     error: null,
     finishReason: null,
@@ -256,6 +260,7 @@ export class ForestStore {
       sessions: this.data.sessions,
       nodes: this.data.nodes,
       revision: this.data.revision,
+      integrationId: this.data.runtime.integrationId,
     }
     const temp = `${this.file}.${process.pid}.tmp`
     fs.writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`)
@@ -362,8 +367,10 @@ export class ForestStore {
       if (session.archivedAt) {
         throw new HttpError(409, 'This tree is archived. Restore it before adding tasks.')
       }
-      // An empty tree starts with its first task as the root and takes its
-      // title from that task; non-empty trees keep their existing title.
+      // An imported tree starts empty but already owns its forked chat; its
+      // first task becomes the root node instead of requiring a prior task.
+      // An empty tree created with the New tree button gets its title from
+      // that first task, matching prompts that start a tree directly.
       if (this.sessionsFor(session.id).length === 0 && session.title === NEW_TREE_TITLE) {
         session.title = deriveSessionTitle(prompt)
       }
@@ -412,8 +419,8 @@ export class ForestStore {
   }
 
   /**
-   * Create an empty tree without calling the model. Its DSH chat is created
-   * lazily when the first task or note is sent to the tree.
+   * Create an empty tree without calling the model. Its runtime session is
+   * created lazily when the first task or note is sent to the tree.
    */
   createEmptySession(input: { title?: string } = {}): { session: SessionRecord } {
     const now = new Date().toISOString()
@@ -421,6 +428,31 @@ export class ForestStore {
     const session: SessionRecord = {
       id: `sess_${randomUUID().slice(0, 12)}`,
       dshSessionId: `session-${randomUUID()}`,
+      title,
+      createdAt: now,
+      updatedAt: now,
+    }
+    this.data.sessions = [...this.data.sessions, session]
+    this.notify()
+    return { session }
+  }
+
+  /**
+   * Register a tree whose main chat was forked from an existing platform chat.
+   * The bridge has already created the chat and mapped it to `dshSessionId`;
+   * the tree starts empty so the first task continues directly in that chat.
+   */
+  importSession(input: { dshSessionId: string; title: string }): { session: SessionRecord } {
+    const dshSessionId = input.dshSessionId.trim()
+    if (!dshSessionId) throw new HttpError(400, 'A forked chat session id is required.')
+    if (this.data.sessions.some((session) => session.dshSessionId === dshSessionId)) {
+      throw new HttpError(409, 'This external chat is already attached to a tree.')
+    }
+    const title = stripMarkdown(input.title).slice(0, 120).trim() || 'Forked external chat'
+    const now = new Date().toISOString()
+    const session: SessionRecord = {
+      id: `sess_${randomUUID().slice(0, 12)}`,
+      dshSessionId,
       title,
       createdAt: now,
       updatedAt: now,
@@ -836,6 +868,8 @@ export class ForestStore {
     const updated = this.updateNode(id, {
       ...wording,
       status: 'queued',
+      execModel: undefined,
+      execBadge: undefined,
       result: '',
       error: null,
       startedAt: null,
@@ -1029,6 +1063,8 @@ export class ForestStore {
       resumeReason: undefined,
       forked: undefined,
       execDshSessionId: undefined,
+      execModel: undefined,
+      execBadge: undefined,
     })
     return { session, node: updated }
   }
@@ -1123,6 +1159,34 @@ export class ForestStore {
     if (session) session.updatedAt = now
     this.notify()
     return nodes
+  }
+
+  /** Late costs must not change the node status, completion time or tree order. */
+  recordTurnCost(id: string, cost?: TurnCost): void {
+    if (!cost || typeof cost.turnId !== 'string' || !cost.turnId.trim() ||
+        !Number.isFinite(cost.usd) || cost.usd < 0) return
+    const node = this.nodeById(id)
+    if (!node || this.data.nodes.some((n) => n.turnCosts?.some((c) => c.turnId === cost.turnId))) return
+    const turnCosts = [...(node.turnCosts ?? []), { turnId: cost.turnId, usd: cost.usd }]
+    this.data.nodes = this.data.nodes.map((n) => n === node ? { ...node, turnCosts } : n)
+    this.notify()
+  }
+
+  /** Historic chats can contain forked history and repeated prompts. Never guess. */
+  restoreTurnCosts(sessionId: string, costs: HistoricalTurnCost[]): void {
+    const candidates = this.data.nodes.filter((node) =>
+      node.execDshSessionId === sessionId && node.startedAt && node.completedAt &&
+      TERMINAL.includes(node.status) && node.kind !== 'artifact' && node.kind !== 'thought',
+    )
+    for (const cost of costs) {
+      if (!cost || typeof cost.prompt !== 'string') continue
+      const start = Date.parse(cost.startedAt)
+      const end = Date.parse(cost.completedAt)
+      if (!(start <= end)) continue
+      const matches = candidates.filter((node) => node.prompt.trim() === cost.prompt &&
+        Date.parse(node.startedAt!) <= start && end <= Date.parse(node.completedAt!))
+      if (matches.length === 1) this.recordTurnCost(matches[0].id, cost)
+    }
   }
 
   updateNode(id: string, patch: Partial<TaskNode>, notify = true): TaskNode {
@@ -1232,16 +1296,7 @@ export class ForestStore {
     for (const node of this.data.nodes) {
       if (!TERMINAL.includes(node.status)) {
         if (node.status === 'running') {
-          node.status = 'queued'
-          node.resumeRequested = true
-          node.resumeReason = 'restart'
-          node.error = null
-          node.finishReason = null
-          node.completedAt = null
-          node.startedAt = null
-          node.durationMs = null
-          node.dshMessageId = null
-          node.needsReevaluation = false
+          Object.assign(node, continuationPatch())
           changed = true
         }
         // Queued work (including notes and paused archived trees) stays

@@ -14,6 +14,7 @@ export function boardPathFor(storeDir: string, sessionId: string): string {
 }
 
 export interface BoardChat {
+  turnId?: string
   id?: string
   title?: string
 }
@@ -99,6 +100,7 @@ function nodeBlock(node: TaskNode, chats: BoardChatMap): string[] {
  * receiving a stale prompt snapshot on every turn.
  */
 export interface TreeBoardOptions {
+  chatHint?: string
   chats?: BoardChatMap
   storeDir?: string
   helperPath?: string
@@ -127,7 +129,7 @@ export function renderTreeBoard(
     lines.push(
       'Need more than this summary? Pull only what you need:',
       `- Full node context (prompt, full result, todos, activity) via the workspace helper: \`${readContextCommand(options.storeDir, options.helperPath)}\``,
-      '- If a node lists a chat id, read that chat\'s original turns with the platform adapter when more detail is needed.',
+      options.chatHint ?? '- If a node lists a chat id, read that chat\'s original turns with the platform adapter when more detail is needed.',
       '',
     )
   }
@@ -155,6 +157,7 @@ export function renderTreeBoard(
 }
 
 export interface WriteTreeBoardsOptions {
+  chatHint?: string
   chats?: BoardChatMap
   helperPath?: string
 }
@@ -179,6 +182,7 @@ export function writeTreeBoards(
         renderTreeBoard(session, list, {
           chats,
           storeDir,
+          chatHint: options.chatHint,
           helperPath: options.helperPath,
         }),
       )

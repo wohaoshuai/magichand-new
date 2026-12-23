@@ -126,7 +126,7 @@ function isInside(root: string, target: string): boolean {
 
 /**
  * Directories a preview may read from. The app's own workspace is always
- * allowed; inside a Cohub-style sandbox the shared `/workspace` root is added
+ * allowed; inside a nested sandbox the shared `/workspace` root is added
  * because agents link files as `/workspace/<path>` even when the server runs
  * from a nested project directory. `MAGICHAND_FILE_ROOTS` can add more roots
  * (`:` separated on POSIX, `;` on Windows).

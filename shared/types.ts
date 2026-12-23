@@ -49,6 +49,12 @@ export interface TaskActivity {
   at: string
 }
 
+export interface TurnCost {
+  turnId: string
+  /** Model usage in USD, not an account balance or media-generation charge. */
+  usd: number
+}
+
 export interface TaskNode {
   id: string
   sessionId: string
@@ -76,6 +82,11 @@ export interface TaskNode {
   artifact?: NodeArtifact
   /** Reference files uploaded with this node's prompt. */
   references?: ReferenceFile[]
+  /** Model sent with this run, independent of later Runtime selections. */
+  execModel?: string
+  execBadge?: { label: string; glyph: string }
+  /** Settled turns for this node, including retries and continuations. */
+  turnCosts?: TurnCost[]
   /** DSH session this node actually runs in. Forked nodes use a separate session. */
   execDshSessionId?: string | null
   /** True when the node runs in an inherited fork session instead of the tree's main session. */
@@ -135,6 +146,8 @@ export type RuntimeMode = 'live' | 'demo'
 export type RuntimeStatus = 'starting' | 'ready' | 'offline' | 'error'
 
 export interface RuntimeInfo {
+  /** Set only by a live handshake, never inferred from persisted chats. */
+  integrationId?: string
   mode: RuntimeMode
   status: RuntimeStatus
   label: string
@@ -220,6 +233,17 @@ export interface CreateSessionRequest {
 }
 
 export interface CreateSessionResponse {
+  session: SessionRecord
+  state: ForestState
+}
+
+export interface ImportSessionRequest {
+  /** An adapter-specific chat id or URL. */
+  chat: string
+  title?: string
+}
+
+export interface ImportSessionResponse {
   session: SessionRecord
   state: ForestState
 }
