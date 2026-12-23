@@ -212,7 +212,7 @@ export function planExecution(input: {
   if (preferredReady && preferredAffinity === 'unknown') return reuse(preferredDshSessionId)
   // Explicit serial mode cannot open a replacement: avoid waiting forever
   // for a fork slot that does not exist. Keep the original main chat.
-  if (input.target && maxForkSessions === 0 && available(session.dshSessionId)) {
+  if ((input.target || input.sessionContext) && maxForkSessions === 0 && available(session.dshSessionId)) {
     return reuse(session.dshSessionId)
   }
 

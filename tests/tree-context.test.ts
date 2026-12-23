@@ -218,6 +218,17 @@ describe('session tree context', () => {
     expect(taskContext).toContain('Main follow-up')
   })
 
+  it.each([undefined, 'worker'])('keeps older parent decisions on pool reuse (sync=%s)', syncSessionId => {
+    const parent = node('parent', { outcome: 'KEEP_BLUE', execDshSessionId: session.dshSessionId })
+    const worker = node('unrelated', { execDshSessionId: 'worker', startedAt: '2026-01-02T00:00:00Z' })
+    const child = node('child', { parentId: parent.id, status: 'queued' })
+    const prompt = buildNodePrompt(child, session, [parent, worker, child], {
+      forked: true, poolReused: true, syncSessionId,
+    })
+    expect(prompt).toContain('KEEP_BLUE')
+    expect(prompt).toContain('[Reused parallel session]')
+  })
+
   it('syncs sibling changes since dispatch without replaying old outcomes or the full tree', () => {
     const previous = node('previous', { execDshSessionId: 'daily', startedAt: '2026-01-01T01:00:00Z',
       completedAt: '2026-01-01T01:10:00Z', outcome: 'Already seen' })

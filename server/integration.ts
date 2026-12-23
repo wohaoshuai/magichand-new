@@ -22,6 +22,7 @@ export interface IntegrationHost {
   storeDir: string
 }
 export interface Integration {
+  contextCapabilities?: import('./context-policy').ContextCapabilities
   initialize?(store: ForestStore): void
   routes?(router: Router, store: ForestStore): void
   snapshot?(): SessionSnapshot
