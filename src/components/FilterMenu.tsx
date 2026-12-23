@@ -155,7 +155,7 @@ export function FilterMenu({
               type="button"
               className="filter-menu__clear"
               onClick={onClear}
-              disabled={!active}
+              disabled={!active && !filter.excludeKinds}
             >
               Clear
             </button>
@@ -207,6 +207,20 @@ export function FilterMenu({
                 })}
               </div>
             </div>
+            <div className="filter-menu__chips" role="group" aria-label="Type filter mode">
+              {['Include', 'Exclude'].map(label => {
+                const exclude = label === 'Exclude'
+                const selected = !!filter.excludeKinds === exclude
+                return (
+                  <button key={label} type="button" aria-pressed={selected}
+                    className={`filter-chip${selected ? ' is-selected' : ''}`}
+                    onClick={() => onChange({ ...filter, excludeKinds: exclude })}>
+                    {selected && <CheckIcon size={10} />}
+                    {label}
+                  </button>
+                )
+              })}
+            </div>
             <div className="filter-menu__chips">
               {NODE_FILTER_KIND_OPTIONS.map((option) => {
                 const selected = filter.kinds.includes(option.id)
@@ -221,7 +235,7 @@ export function FilterMenu({
                     onClick={() => onChange(toggleNodeFilterKind(filter, option.id))}
                   >
                     <span className="filter-chip__mark" aria-hidden="true">
-                      {selected && <CheckIcon size={10} />}
+                      {selected && (filter.excludeKinds ? '−' : <CheckIcon size={10} />)}
                     </span>
                     <span className="filter-chip__label">{option.label}</span>
                     <span className="filter-chip__count">{counts.kinds[option.id]}</span>

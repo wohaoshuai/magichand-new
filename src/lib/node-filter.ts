@@ -18,6 +18,7 @@ export type NodeTimeRange = 'all' | 'today' | '1h' | '3h' | '12h' | '24h' | '7d'
 export interface NodeFilterState {
   statuses: NodeFilterStatus[]
   kinds: NodeFilterKind[]
+  excludeKinds?: boolean
   hideAgentNotes?: boolean
   timeRange: NodeTimeRange
   /**
@@ -454,8 +455,9 @@ function nodeMatchesStatusAndKind(node: TaskNode, filter: NodeFilterState): bool
   }
   const kind = nodeFilterKind(node)
   if (filter.hideAgentNotes && kind === 'agent-note') return false
-  return filter.kinds.length === 0 || filter.kinds.includes(kind) ||
-    (filter.kinds.includes('link') && isLinkResult(node))
+  if (!filter.kinds.length) return true
+  const selected = filter.kinds.includes(kind) || (filter.kinds.includes('link') && isLinkResult(node))
+  return filter.excludeKinds ? !selected : selected
 }
 
 export function nodeMatchesTimeRange(
@@ -597,11 +599,12 @@ export const KIND_PRESETS: { label: string; kinds: NodeFilterKind[] }[] = [
 ]
 
 export function matchesKindPreset(filter: NodeFilterState, kinds: NodeFilterKind[]): boolean {
-  return filter.kinds.length === kinds.length && kinds.every(kind => filter.kinds.includes(kind))
+  return !filter.excludeKinds && filter.kinds.length === kinds.length && kinds.every(kind => filter.kinds.includes(kind))
 }
 
 export function toggleKindPreset(filter: NodeFilterState, kinds: NodeFilterKind[]): NodeFilterState {
-  return { ...filter, kinds: matchesKindPreset(filter, kinds) ? [] : [...kinds] }
+  const { excludeKinds, ...rules } = filter
+  return { ...rules, kinds: matchesKindPreset(filter, kinds) ? [] : [...kinds] }
 }
 
 export function toggleNodeFilterKind(
@@ -609,7 +612,7 @@ export function toggleNodeFilterKind(
   kind: NodeFilterKind,
 ): NodeFilterState {
   return {
-    ...(kind === 'agent-note' && filter.hideAgentNotes ? toggleHideAgentNotes(filter) : filter),
+    ...(kind === 'agent-note' && !filter.excludeKinds && filter.hideAgentNotes ? toggleHideAgentNotes(filter) : filter),
     kinds: toggleSelection(filter.kinds, kind, NODE_FILTER_KIND_OPTIONS),
   }
 }
@@ -669,6 +672,7 @@ export function parseNodeFilter(value: string | null): NodeFilterState {
       statuses: parseSelection(record.statuses, NODE_FILTER_STATUS_OPTIONS),
       ...(record.hideAgentNotes === true ? { hideAgentNotes: true } : {}),
       kinds: oldHideResults ? [...HIDE_RESULTS] : selected,
+      ...(record.excludeKinds === true ? { excludeKinds: true } : {}),
       timeRange,
       ...(focusRootId ? { focusRootId } : {}),
     }
@@ -684,6 +688,7 @@ export function serializeNodeFilter(filter: NodeFilterState): string {
     hideAgentNotes: filter.hideAgentNotes,
     statuses: filter.statuses,
     kinds: filter.kinds,
+    excludeKinds: filter.excludeKinds || undefined,
     timeRange: filter.timeRange,
     ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
   })
@@ -718,8 +723,10 @@ export function setNodeFilterForProject(
 ): NodeFilterByProject {
   const scope = nodeFilterScope(sessionId)
   const next = { ...filters }
-  if (isNodeFilterActive(filter)) {
+  // Keep an empty Exclude selection in memory until the first type is picked.
+  if (isNodeFilterActive(filter) || filter.excludeKinds) {
     next[scope] = {
+      ...(filter.excludeKinds ? { excludeKinds: true } : {}),
       statuses: [...filter.statuses],
       ...(filter.hideAgentNotes ? { hideAgentNotes: true } : {}),
       kinds: [...filter.kinds],
