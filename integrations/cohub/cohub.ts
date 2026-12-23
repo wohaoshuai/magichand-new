@@ -20,7 +20,6 @@ export type CohubBridgeState = 'connected' | 'awaiting' | 'demo' | 'local'
 export interface CohubIdentity {
   bridge: CohubBridgeState
   spaceId: string | null
-  userUuid: string | null
   mapFile: string
   updatedAt: string | null
   chatCount: number
@@ -44,8 +43,9 @@ export interface TreeLineage {
   forks: TreeLineageChat[]
 }
 
-export async function fetchCohubIdentity(signal?: AbortSignal): Promise<CohubIdentity> {
-  const response = await fetch('/api/cohub', { signal, cache: 'no-store' })
+export async function fetchCohubIdentity(signal?: AbortSignal, tree?: string): Promise<CohubIdentity> {
+  const url = tree ? `/api/cohub?tree=${encodeURIComponent(tree)}` : '/api/cohub'
+  const response = await fetch(url, { signal, cache: 'no-store' })
   if (!response.ok) {
     throw new Error(`Cohub identity is unavailable (HTTP ${response.status}).`)
   }

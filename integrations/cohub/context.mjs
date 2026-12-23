@@ -5,7 +5,9 @@ export function context(store, node, readJson) {
   const rawEntry = node.execDshSessionId ? map[node.execDshSessionId] : null
   const entry = typeof rawEntry === 'string' ? { cohubId: rawEntry } : rawEntry
   const chat = entry && typeof entry.cohubId === 'string'
-    ? { ...entry, dshSessionId: node.execDshSessionId }
+    ? { cohubId: entry.cohubId, dshSessionId: node.execDshSessionId,
+        title: typeof entry.title === 'string' ? entry.title : undefined,
+        turnId: typeof entry.turnId === 'string' ? entry.turnId : undefined }
     : null
   const out = []
   out.push(

@@ -50,6 +50,7 @@ export function writeModelPreference(
   fs.writeFileSync(
     temp,
     `${JSON.stringify({ provider: preference.provider, model: preference.model }, null, 2)}\n`,
+    { mode: 0o600, flag: 'wx' },
   )
   fs.renameSync(temp, file)
 }
