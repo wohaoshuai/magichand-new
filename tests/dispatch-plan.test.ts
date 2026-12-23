@@ -368,6 +368,14 @@ describe('model-aware session routing', () => {
 })
 
 describe('context-budget rotation', () => {
+  it('keeps serial metered adapters without model routing from waiting forever', () => {
+    const task = node('next', { status: 'queued' })
+    const plan = planExecution({ node: task, session, sessionNodes: [task], maxForkSessions: 0,
+      busyDshSessionIds: new Set(), unavailableDshSessionIds: new Set(), maxContextTokens: 100,
+      sessionContext: { [session.dshSessionId]: { tokens: 101 } } })
+    expect(plan).toMatchObject({ queued: false, dshSessionId: session.dshSessionId })
+  })
+
   it('replaces an over-budget preferred chat with a fresh compact session', () => {
     const main = node('main', { status: 'running', execDshSessionId: 'session-main' })
     const next = node('next', { parentId: 'main', status: 'queued' })

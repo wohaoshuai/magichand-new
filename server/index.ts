@@ -35,6 +35,7 @@ import {
 } from './files'
 import { parseMapResult } from './map-protocol'
 import { connectIntegration, type HistoricalTurnCost } from './integration'
+import { contextPolicy } from './context-policy'
 import { MAX_REFERENCE_BYTES, referencesDir, sanitizeReferences, saveReference } from './references'
 import { SseBroadcaster } from './sse-broadcast'
 import { defaultContextHelper, readContextCommand } from './context-command'
@@ -486,6 +487,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   const resuming = node.resumeRequested === true
   const sessionNodes = store.sessionsFor(session.id)
   const snapshot = integration?.snapshot?.()
+  const policy = contextPolicy(integration, snapshot, store.state.runtime, MAX_SESSION_CONTEXT_TOKENS)
   const plan = planExecution({
     node,
     session,
@@ -493,10 +495,10 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions.keys()]),
     unavailableDshSessionIds: unavailableDshSessions,
     maxForkSessions: MAX_FORK_SESSIONS,
-    target: integration?.modelAware ? store.state.runtime : undefined,
-    sessionContext: snapshot?.sessionContext,
-    maxContextTokens: MAX_SESSION_CONTEXT_TOKENS,
-    coldSessionIdleMs: SESSION_COLD_IDLE_MS,
+    target: policy.target,
+    sessionContext: policy.sessionContext,
+    maxContextTokens: policy.maxContextTokens,
+    coldSessionIdleMs: policy.rotate ? SESSION_COLD_IDLE_MS : Infinity,
     coldSessionMinTokens: SESSION_COLD_MIN_TOKENS,
   })
   if (plan.queued) {
@@ -510,7 +512,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   const { model, provider } = store.state.runtime
   const updated = store.updateNode(node.id, {
     execDshSessionId: plan.dshSessionId,
-    execModel: integration?.modelAware ? model : undefined,
+    execModel: policy.target?.model,
     execBadge: integration?.modelBadge?.(model),
     forked: plan.forked,
   })
@@ -539,7 +541,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     boardPath: boardPathFor(STORE_DIR, session.id),
     contextCommand: readContextCommand(STORE_DIR, CONTEXT_HELPER),
     compactReset: plan.compactReset,
-    syncSessionId: integration?.incrementalSync ? plan.dshSessionId : undefined,
+    syncSessionId: policy.incrementalSync ? plan.dshSessionId : undefined,
   })
   const existingSession =
     plan.dshSessionId === session.dshSessionId ||
@@ -549,7 +551,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   // A compact reset opens a fresh chat on purpose; do not copy the oversized
   // transcript through a native turn fork.
   const forkFromSessionId =
-    plan.compactReset || existingSession ? undefined : plan.preferredDshSessionId
+    !policy.nativeFork || plan.compactReset || existingSession ? undefined : plan.preferredDshSessionId
   markActiveNode(plan.dshSessionId, node.id)
   bridge
     .prompt(plan.dshSessionId, prompt, integration?.promptParams?.({ forkFromSessionId, model, provider }))
