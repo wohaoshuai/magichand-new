@@ -176,7 +176,7 @@ export function MobileForest({
     preferredId: latestTask(visibleTasks)?.id ?? null,
     preventScroll: false,
   })
-  const filterSignature = `${filter.statuses.join(',')}|${filter.kinds.join(',')}|${filter.timeRange}|${filter.focusRootId ?? ''}|${!!filter.hideAgentNotes}`
+  const filterSignature = `${filter.statuses.join(',')}|${!!filter.excludeKinds}|${filter.kinds.join(',')}|${filter.timeRange}|${filter.focusRootId ?? ''}|${!!filter.hideAgentNotes}`
   const previousFilterRef = useRef(filterSignature)
   const [filterAnimation, setFilterAnimation] = useState<'on' | 'off' | null>(null)
   useEffect(() => {
