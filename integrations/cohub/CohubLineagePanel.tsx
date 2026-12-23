@@ -97,7 +97,8 @@ export function CohubLineageSection({ session, nodes }: CohubLineageSectionProps
     let cancelled = false
     const controller = new AbortController()
     setLoading(true)
-    fetchCohubIdentity(controller.signal)
+    setIdentity(null)
+    fetchCohubIdentity(controller.signal, session.id)
       .then((next) => {
         if (cancelled) return
         setIdentity(next)
@@ -114,7 +115,7 @@ export function CohubLineageSection({ session, nodes }: CohubLineageSectionProps
       cancelled = true
       controller.abort()
     }
-  }, [refresh, treeSignature])
+  }, [refresh, treeSignature, session.id])
 
   const lineage = useMemo(
     () => (identity ? buildTreeLineage(session, nodes, identity) : null),
