@@ -4,7 +4,6 @@ import {
   COHUB_BRIDGE_LABELS,
   cohubBridgeDot,
   fetchCohubIdentity,
-  shortId,
   type CohubIdentity,
 } from './cohub'
 import './cohub.css'
@@ -137,12 +136,6 @@ export function CohubIdentitySection({ mode }: { mode: 'live' | 'demo' }) {
                 ) : (
                   'Not detected'
                 )}
-              </dd>
-            </div>
-            <div className="runtime-cohub__wide">
-              <dt>Account</dt>
-              <dd title={identity.userUuid ?? undefined}>
-                {identity.userUuid ? shortId(identity.userUuid) : 'Not detected'}
               </dd>
             </div>
           </dl>

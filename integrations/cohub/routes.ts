@@ -18,9 +18,28 @@ export function registerRoutes(app: Router, store: ForestStore, { request: rpc, 
     return models
   }
 
-  app.get('/api/cohub', (_request, response) => {
+  app.get('/api/cohub', (request, response) => {
     response.set('Cache-Control', 'no-store')
-    response.json(readCohubIdentity(storeDir, { mode: 'live' }))
+    const identity = readCohubIdentity(storeDir, { mode: 'live' })
+    const tree = store.state.sessions.find(s => s.id === request.query.tree)
+    const allowed = new Set<string>()
+    if (tree) {
+      allowed.add(tree.dshSessionId)
+      for (const node of store.state.nodes) {
+        if (node.sessionId === tree.id && node.execDshSessionId) allowed.add(node.execDshSessionId)
+      }
+    }
+    const entries = Object.entries(identity.chats).filter(([id]) => allowed.has(id))
+    const chatIds = new Set(entries.map(([, entry]) => entry.cohubId))
+    const chats = Object.fromEntries(entries.map(([id, entry]) => {
+      const { cohubId, title, turnId, lastTurnAt, forkedFrom } = entry
+      return [id, { cohubId, title, turnId, lastTurnAt,
+        forkedFrom: forkedFrom && chatIds.has(forkedFrom.cohubId)
+          ? { cohubId: forkedFrom.cohubId, turnId: forkedFrom.turnId } : undefined,
+      }]
+    }))
+    const { bridge, spaceId, mapFile, updatedAt, chatCount, forkCount } = identity
+    response.json({ bridge, spaceId, mapFile, updatedAt, chatCount, forkCount, chats })
   })
 
   /** Cohub models available for the next turn, plus the two quick presets. */
@@ -29,8 +48,8 @@ export function registerRoutes(app: Router, store: ForestStore, { request: rpc, 
       let models: ExternalModelSummary[] = []
       try {
         models = await loadModelCatalog()
-      } catch (error) {
-        console.warn(`[magichand] could not list Cohub models: ${String(error).slice(0, 400)}`)
+      } catch {
+        console.warn('[magichand] could not list Cohub models')
       }
       if (models.length === 0) {
         models = MODEL_PRESETS.map((preset) => ({
@@ -65,8 +84,8 @@ export function registerRoutes(app: Router, store: ForestStore, { request: rpc, 
       if (!wantsPreset) {
         try {
           models = await loadModelCatalog()
-        } catch (error) {
-          console.warn(`[magichand] could not list Cohub models: ${String(error).slice(0, 400)}`)
+        } catch {
+          console.warn('[magichand] could not list Cohub models')
         }
       }
       const selection = resolveModelChoice(body, models)
@@ -96,6 +115,7 @@ export function registerRoutes(app: Router, store: ForestStore, { request: rpc, 
 
   /** Recent Cohub chats that can be forked into a new Magic Hand tree. */
   app.get('/api/cohub/sessions', async (_request, response, next) => {
+    response.set('Cache-Control', 'no-store')
     try {
       const result = await rpc<{ sessions?: ExternalChatSummary[] }>('session/listExternal', {}, 45_000)
       const sessions = Array.isArray(result?.sessions) ? result.sessions : []

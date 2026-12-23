@@ -65,7 +65,7 @@ function saveMap() {
   try {
     fs.mkdirSync(path.dirname(MAP_FILE), { recursive: true })
     const temp = `${MAP_FILE}.${process.pid}.tmp`
-    fs.writeFileSync(temp, JSON.stringify(mapping, null, 2))
+    fs.writeFileSync(temp, JSON.stringify(mapping, null, 2), { mode: 0o600, flag: 'wx' })
     fs.renameSync(temp, MAP_FILE)
   } catch (error) {
     log('failed to write map', String(error))
@@ -254,7 +254,7 @@ async function forkCohubChat(sourceCohubId, turnId, title) {
   if (forked.code !== 0 || !cohubId) {
     return {
       cohubId: null,
-      detail: (forked.stderr || forked.stdout || '').trim().slice(-300),
+      detail: 'Check the selected turn and CLI access.',
     }
   }
   log('forked cohub chat', cohubId, 'from', sourceCohubId, turnId)
@@ -284,9 +284,7 @@ async function forkCohubSession(sourceDshSessionId, title) {
 async function listExternalCohubChats() {
   const listed = await runCohub(['spaces', 'sessions', 'ls', '--json'], { timeoutMs: 45_000 })
   if (listed.code !== 0) {
-    throw new Error(
-      (listed.stderr || listed.stdout || 'could not list Cohub chats').trim().slice(-300),
-    )
+    throw new Error('Could not list Cohub chats. Check CLI access.')
   }
   const parsed = parseJson(listed.stdout)
   const sessions = Array.isArray(parsed?.sessions) ? parsed.sessions : []
@@ -305,9 +303,7 @@ async function listExternalCohubChats() {
 async function listCohubModels() {
   const listed = await runCohub(['models', 'ls', '--json'], { timeoutMs: 60_000 })
   if (listed.code !== 0) {
-    throw new Error(
-      (listed.stderr || listed.stdout || 'could not list Cohub models').trim().slice(-300),
-    )
+    throw new Error('Could not list Cohub models. Check CLI access.')
   }
   const parsed = parseJson(listed.stdout)
   const models = []
@@ -416,9 +412,7 @@ async function ensureCohubSession(dshSessionId, promptText, forkFromSessionId) {
   const parsed = parseJson(created.stdout)
   const cohubId = parsed?.session?.id || parsed?.id
   if (created.code !== 0 || !cohubId) {
-    throw new Error(
-      `could not create a Cohub chat: ${(created.stderr || created.stdout).trim().slice(-300)}`,
-    )
+    throw new Error('Could not create a Cohub chat. Check CLI access.')
   }
   mapping[dshSessionId] = { cohubId, title }
   saveMap()
@@ -897,13 +891,13 @@ async function runTurn(dshSessionId, promptText, protocolText, forkFromSessionId
         })
       }
     } else {
-      const detail = (parsed?.error?.message || stderr || stdout || '').trim().slice(-400)
+      const detail = `Cohub prompt failed (exit ${code}). Check CLI access and model availability.`
       emitEvent(dshSessionId, {
         type: 'turn/end',
         data: {
           reason: {
             kind: 'error',
-            error: { message: detail || `Cohub prompt failed (exit ${code}).` },
+            error: { message: detail },
           },
         },
       })
@@ -919,7 +913,7 @@ async function runTurn(dshSessionId, promptText, protocolText, forkFromSessionId
     if (shuttingDown) return
     emitEvent(dshSessionId, {
       type: 'turn/end',
-      data: { reason: { kind: 'error', error: { message: String(error?.message || error) } } },
+      data: { reason: { kind: 'error', error: { message: 'Cohub turn failed. Check CLI access.' } } },
     })
     emitStatus(dshSessionId, 'idle')
   }
