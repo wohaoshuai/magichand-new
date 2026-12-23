@@ -926,7 +926,9 @@ export function FocusOverlay({
                 ) : (
                   <p className="focus-empty">
                     {node.status === 'queued'
-                      ? node.resumeRequested
+                      ? node.queueAfterId
+                        ? 'Waiting for the parent task to succeed. If stopped or failed, resume or retry it first.'
+                        : node.resumeRequested
                         ? isNote
                           ? 'Continuing after restart — the agent will read this node.'
                           : 'Continuing after restart — picking up from saved progress.'

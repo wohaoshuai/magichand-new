@@ -917,16 +917,20 @@ export default function App() {
   )
 
   const handleCreate = useCallback(
-    async (prompt: string, mode: 'inherit' | 'new', references: ReferenceFile[] = []) => {
+    async (prompt: string, mode: 'inherit' | 'new' | 'queue', references: ReferenceFile[] = []) => {
       if (!state) return false
       try {
         const response = await createTask({
           prompt,
           mode,
-          sessionId: mode === 'inherit' ? activeSession?.id ?? null : null,
+          sessionId: mode !== 'new' ? activeSession?.id ?? null : null,
           ...(references.length > 0 ? { references } : {}),
         })
         locateCreatedNode(response.node, response.state.nodes)
+        if (mode === 'queue') {
+          const previous = response.state.nodes.find(item => item.id === response.node.queueAfterId)
+          showToast(previous ? `Queued after “${previous.title}”` : 'No pending task — starting now.')
+        }
         return true
       } catch (error) {
         showToast(error instanceof Error ? error.message : 'Could not create the task.')
@@ -1355,6 +1359,7 @@ export default function App() {
       </div>
 
       <Composer
+        supportsQueue={state?.runtime.supportsQueue === true}
         activeSession={activeSession}
         activeNodes={activeNodes}
         onCreate={handleCreate}

@@ -127,6 +127,7 @@ let restartRuntime: (() => void) | null = null
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
     mode,
+    supportsQueue: true,
     status: 'ready',
     label,
     error,
@@ -177,8 +178,8 @@ function scheduleQueuePump(): void {
 }
 
 /**
- * Any queued node (human notes, notes kept across a restart, or nodes queued
- * for re-evaluation) is dispatched immediately. If the inherited DSH session is
+ * Dispatch ready nodes only. Explicit Queue dependencies survive restarts
+ * and are released by the store on success. If the inherited DSH session is
  * busy, dispatchLive forks a new inherited session instead of waiting.
  */
 function pumpQueuedNodes(): void {
@@ -191,7 +192,7 @@ function pumpQueuedNodes(): void {
     for (const node of nodes) {
       const kind = node.kind ?? 'task'
       if (kind === 'thought' || kind === 'artifact') continue
-      if (node.status !== 'queued') continue
+      if (node.status !== 'queued' || node.queueAfterId) continue
       if (dispatchingNodes.has(node.id)) continue
       dispatchNode(node, session)
     }
@@ -460,7 +461,7 @@ function dispatchNode(node: TaskNode, session: SessionRecord): void {
   dispatchingNodes.add(node.id)
   if (store.state.runtime.mode === 'demo') {
     try {
-      dispatchDemo(node, session)
+      dispatchDemo(node)
     } catch (error) {
       store.setTaskError(node.id, cleanError(error))
       console.error('[magichand] task dispatch failed:', error)
@@ -599,13 +600,10 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     })
 }
 
-function dispatchDemo(node: TaskNode, session: SessionRecord): void {
+function dispatchDemo(node: TaskNode): void {
   if (!demo) return
   const inherited = node.parentId !== null
-  const previous =
-    session.id && inherited
-      ? store.sessionsFor(session.id).filter((item) => item.id !== node.id).at(-1)?.title ?? null
-      : null
+  const previous = node.parentId ? store.nodeById(node.parentId)?.title ?? null : null
   demo.run(node, inherited, previous)
 }
 
@@ -900,8 +898,10 @@ function createApp(): express.Express {
         references?: unknown
       }
       const prompt = typeof body.prompt === 'string' ? body.prompt : ''
-      const mode = body.mode === 'new' ? 'new' : body.mode === 'inherit' ? 'inherit' : null
-      if (!mode) throw new HttpError(400, 'mode must be "inherit" or "new".')
+      const mode = body.mode
+      if (mode !== 'new' && mode !== 'inherit' && mode !== 'queue') {
+        throw new HttpError(400, 'mode must be "inherit", "queue" or "new".')
+      }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : null
       if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
@@ -916,7 +916,8 @@ function createApp(): express.Express {
       const reply: CreateTaskResponse = { session, node, state: store.state }
       response.status(201).json(reply)
 
-      setImmediate(() => dispatchNode(node, session))
+      // Use the same readiness check for submissions, restarts and completions.
+      scheduleQueuePump()
     } catch (error) {
       next(error)
     }

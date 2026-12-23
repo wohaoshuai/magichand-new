@@ -14,10 +14,11 @@ import { isActiveStatus } from '../lib/format'
 import { useKeyboardInset } from '../hooks/useKeyboardViewport'
 import { ArrowUpIcon, CloseIcon, PaperclipIcon, PlusIcon } from './Icons'
 
-type PromptMode = 'inherit' | 'new'
+type PromptMode = 'inherit' | 'new' | 'queue'
 type Mode = PromptMode | 'note'
 
 interface ComposerProps {
+  supportsQueue: boolean
   activeSession: SessionRecord | undefined
   activeNodes: TaskNode[]
   onCreate: (prompt: string, mode: PromptMode, references?: ReferenceFile[]) => Promise<boolean>
@@ -34,6 +35,7 @@ interface ComposerProps {
  * expands into context controls only while the composer has focus.
  */
 export function Composer({
+  supportsQueue,
   activeSession,
   activeNodes,
   onCreate,
@@ -63,19 +65,12 @@ export function Composer({
   const canInherit = Boolean(activeSession)
   const expanded =
     focused || value.trim().length > 0 || references.length > 0 || uploading || dragging
-  const effectiveMode: Mode =
-    mode === 'note' && !activeSession
-      ? 'new'
-      : mode === 'inherit' && !activeSession
-        ? 'new'
-        : mode
+  const effectiveMode: Mode = activeSession ? mode : 'new'
   const canSubmit =
     value.trim().length > 0 &&
     !submitting &&
     !uploading &&
-    (effectiveMode === 'note'
-      ? Boolean(activeSession)
-      : !(effectiveMode === 'inherit' && !canInherit))
+    (effectiveMode !== 'queue' || supportsQueue)
 
   useEffect(() => {
     setMode(activeSession ? 'inherit' : 'new')
@@ -89,6 +84,7 @@ export function Composer({
   }, [value, expanded])
 
   const placeholder = (() => {
+    if (effectiveMode === 'queue') return busy ? 'Run after the previous task succeeds…' : 'No pending task — start now…'
     if (effectiveMode === 'note') {
       if (busy)
         return `Add a note — runs in a parallel inherited session if needed…`
@@ -110,6 +106,9 @@ export function Composer({
     activeSession?.title ?? '',
   ].join(':')
   const hint: { key: string; content: ReactNode } = (() => {
+    if (effectiveMode === 'queue') {
+      return { key: `queue:${busy}`, content: busy ? 'Wait for the last pending task to succeed' : 'No pending task — starts now' }
+    }
     if (effectiveMode === 'note') {
       return busy
         ? { key: 'note-busy', content: 'The agent reads this note in an inherited parallel session' }
@@ -261,7 +260,9 @@ export function Composer({
     if (!activeSession) return
     if (mode === 'note') {
       setMode(canInherit ? 'inherit' : 'new')
-    } else if (mode === 'inherit') {
+    } else if (mode === 'inherit' && supportsQueue) {
+      setMode('queue')
+    } else if (mode === 'queue' || mode === 'inherit') {
       setMode('new')
     } else if (canInherit) {
       setMode('inherit')
@@ -395,7 +396,8 @@ export function Composer({
                   ? `Note for the agent; switch to continuing ${activeSession?.title ?? 'the current tree'}`
                   : 'Note for the agent; switch to a new tree'
                 : effectiveMode === 'inherit'
-                  ? `Continue in ${activeSession?.title ?? 'current tree'}; switch to a new tree`
+                  ? `Continue in ${activeSession?.title ?? 'current tree'}; switch to ${supportsQueue ? 'Queue' : 'a new tree'}`
+                  : effectiveMode === 'queue' ? 'Queue; switch to a new tree'
                   : canInherit
                     ? `New tree; switch to continuing ${activeSession?.title ?? 'the current tree'}`
                     : 'New tree'
@@ -406,13 +408,16 @@ export function Composer({
                   ? 'Adds a human note; click to continue the current tree'
                   : 'Adds a human note; click to start a new tree'
                 : effectiveMode === 'inherit'
-                  ? 'Click to switch to a new tree'
+                  ? supportsQueue ? 'Click to queue after the previous task' : 'Click to switch to a new tree'
+                  : effectiveMode === 'queue' ? 'Click to switch to a new tree'
                   : canInherit
                     ? 'Click to continue the current tree'
                     : 'Creates a new DSH session'
             }
           >
-            {effectiveMode === 'note' ? (
+            {effectiveMode === 'queue' ? (
+              <span className="mode-chip__label">Queue</span>
+            ) : effectiveMode === 'note' ? (
               <>
                 <span className="mode-chip__mark" aria-hidden="true">✎</span>
                 <span className="mode-chip__label">Note</span>
@@ -463,6 +468,20 @@ export function Composer({
                 <span className="mode-tab__sub">
                   {activeSession ? activeSession.title : 'No tree'}
                 </span>
+              </button>
+              <button
+                type="button"
+                className={`mode-tab ${effectiveMode === 'queue' ? 'is-active' : ''}`}
+                aria-pressed={effectiveMode === 'queue'}
+                disabled={!canInherit || !supportsQueue}
+                onClick={() => {
+                  setMode('queue')
+                  focusInput()
+                }}
+                title={supportsQueue ? 'Wait for the last pending task in this tree to succeed, or start now if idle' : 'Restart the Magic Hand server to enable Queue'}
+              >
+                <span className="mode-tab__title">Queue</span>
+                <span className="mode-tab__sub">{!supportsQueue ? 'Restart needed' : busy ? 'After previous' : 'Start now'}</span>
               </button>
               <button
                 type="button"
