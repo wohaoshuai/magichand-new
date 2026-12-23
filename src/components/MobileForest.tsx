@@ -45,6 +45,7 @@ import { ArchiveIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon } from './Icons'
 import { NodeComposer } from './NodeComposer'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
+import { taskCostText } from './TaskCost'
 import { PerspectiveTabs } from './PerspectiveTabs'
 import { SubtreeFocusChip } from './SubtreeFocusChip'
 
@@ -196,6 +197,7 @@ export function MobileForest({
 
   const renderCard = (node: TaskNode, order = 0) => {
     const index = indexById.get(node.id) ?? 0
+    const cost = taskCostText(node, true)
     const linkArtifact = linkArtifactOf(node)
     const descendants = descendantCountById.get(node.id) ?? 0
     const folded = foldedIds.has(node.id)
@@ -218,7 +220,7 @@ export function MobileForest({
             data-task-id={node.id}
             data-node-author={node.author ?? 'human'}
             data-unread-result={hasUnreadResult(node) ? 'true' : undefined}
-            aria-label={`${node.title}${hasUnreadResult(node) ? ', unread result' : ''}, ${
+            aria-label={`${node.title}${node.execBadge ? `, ${node.execBadge.label} model` : ''}${cost ? `, estimated cost ${cost}` : ''}${hasUnreadResult(node) ? ', unread result' : ''}, ${
               linkArtifact ? 'open link' : 'open details'
             }.`}
             onClick={(event) => {
