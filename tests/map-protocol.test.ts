@@ -8,6 +8,12 @@ describe('map result protocol', () => {
     expect(parseMapResult(`${meta}\nMore text`).waitFor).toBeUndefined()
     expect(parseMapResult('需要等待，未发布。wait_for: task_a').waitFor).toBeUndefined()
   })
+  it('accepts only explicit stable publication keys on deferred turns', () => {
+    const meta = (key: string, wait = 'wait_for: task_a') => parseMapResult(`\`\`\`magic-meta\n${wait}\npublish_work: ${key}\n\`\`\``)
+    expect(meta('one-piece-wiki').publishWork).toBe('one-piece-wiki')
+    expect(meta('one-piece-wiki', '').publishWork).toBeUndefined()
+    expect(meta('https://example.org').publishWork).toBeUndefined()
+  })
   it('leaves ordinary answers unchanged', () => {
     expect(parseMapResult('The build passed.\n\n```ts\nconst x = 1\n```')).toEqual({
       text: 'The build passed.\n\n```ts\nconst x = 1\n```',

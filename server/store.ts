@@ -859,7 +859,9 @@ export class ForestStore {
     }
 
     if (node.status === 'queued') {
-      return { session, node: this.updateNode(id, { ...wording, needsReevaluation: false }) }
+      // Keep the wait barriers, but never publish a superseded request from its old checkpoint.
+      return { session, node: this.updateNode(id, { ...wording, needsReevaluation: false,
+        ...(content !== node.prompt ? { conflictQueue: undefined } : {}) }) }
     }
 
     if (node.status === 'running') {
@@ -1200,7 +1202,8 @@ export class ForestStore {
   }
 
   /** Only admit dependencies that were executing in this tree at dispatch. */
-  deferConflict(id: string, requested: string[], eligible: ReadonlySet<string>, reason: string): void {
+  deferConflict(id: string, requested: string[], eligible: ReadonlySet<string>, reason: string,
+    progress: { checkpoint?: string; publishWork?: string } = {}): void {
     const node = this.nodeById(id)
     if (!node || (node.status !== 'running' && node.status !== 'queued')) return
     const taskIds = [...new Set(requested)]
@@ -1226,9 +1229,18 @@ export class ForestStore {
       }
       stack.push(...waitingFor(other))
     }
+    // Preserve work already performed before a publish conflict, even across chat rotation.
+    const previous = node.conflictQueue
+    const history = previous?.history ?? (previous ? [{ reason: previous.reason, taskIds: previous.taskIds }] : [])
+    const summary = reason.slice(0, 360)
+    const checkpoint = progress.checkpoint?.trim().slice(0, 900)
+    const publishWork = progress.publishWork ?? previous?.publishWork
     // If every blocker finished during inspection, the next pump can retry immediately.
     this.updateNode(id, {
-      ...barriers(pending), conflictQueue: { attempts, taskIds, reason: reason.slice(0, 360) },
+      ...barriers(pending), conflictQueue: {
+        attempts, taskIds, reason: summary, publishWork,
+        history: [...history.slice(-2), { at: new Date().toISOString(), taskIds, reason: summary, checkpoint }],
+      },
       status: 'queued', result: '', outcome: undefined, error: null, finishReason: null,
       startedAt: null, completedAt: null, durationMs: null, lastResponseAt: undefined,
       dshMessageId: null, resumeRequested: undefined, resumeReason: undefined,
