@@ -63,7 +63,14 @@ export interface TaskNode {
   queueAfterId?: string
   /** Extra barriers for multi-writer conflicts; queueAfterId always holds the first. */
   queueAlsoAfter?: string[]
-  conflictQueue?: { attempts: number; reason: string; taskIds: string[] }
+  conflictQueue?: {
+    attempts: number
+    reason: string
+    taskIds: string[]
+    /** Explicit stable Work ID for retries waiting to verify/publish edited sources. */
+    publishWork?: string
+    history?: { at?: string; taskIds: string[]; reason: string; checkpoint?: string }[]
+  }
   title: string
   prompt: string
   status: TaskStatus

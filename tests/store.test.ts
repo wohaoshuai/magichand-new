@@ -47,6 +47,23 @@ function store(seed = false): ForestStore {
 }
 
 describe('Queue mode', () => {
+  it('keeps release checkpoints across deferrals and restart but drops stale content after edits', () => {
+    const f = store()
+    const { session, node: a } = f.createTask({ mode: 'new', prompt: 'Grid' })
+    const b = f.createTask({ mode: 'inherit', sessionId: session.id, prompt: 'Filter' }).node
+    const c = f.createTask({ mode: 'inherit', sessionId: session.id, prompt: 'Header' }).node
+    f.deferConflict(c.id, [a.id], new Set([a.id]), 'Layout conflict')
+    f.updateNode(a.id, { status: 'done' })
+    f.deferConflict(c.id, [b.id], new Set([b.id]), 'Not yet live', { checkpoint: 'Divider removed', publishWork: 'wiki' })
+    f.persist()
+    const restored = store()
+    expect(restored.nodeById(c.id)?.conflictQueue).toMatchObject({ publishWork: 'wiki', history: [
+      { reason: 'Layout conflict' }, { checkpoint: 'Divider removed' },
+    ] })
+    restored.updateNodeContent(c.id, { content: 'Read only' })
+    expect(restored.nodeById(c.id)?.conflictQueue).toBeUndefined()
+    expect(restored.nodeById(c.id)?.queueAfterId).toBe(b.id)
+  })
   it('defers to multiple writers, survives restart and never releases downstream early', () => {
     const f = store()
     const { session, node: a } = f.createTask({ mode: 'new', prompt: 'Remove directory' })

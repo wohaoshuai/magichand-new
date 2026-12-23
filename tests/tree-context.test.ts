@@ -72,6 +72,18 @@ describe('session tree context', () => {
       expect(text).toContain('task_previous')
     }
   })
+  it('carries prior source edits and actual blocker outcomes across chat rotation', () => {
+    const older = node('grid', { outcome: 'Grid published' })
+    const newer = node('filter', { outcome: 'Filter merged' })
+    const target = node('header', { status: 'queued', conflictQueue: {
+      attempts: 2, taskIds: ['filter'], reason: 'Pending release', publishWork: 'wiki', history: [
+        { taskIds: ['grid'], reason: 'Header busy' },
+        { taskIds: ['filter'], reason: 'Pending release', checkpoint: 'Divider removed in source only' },
+      ],
+    } })
+    const text = buildNodePrompt(target, session, [older, newer, target], { forked: true, sessionSeeded: true })
+    for (const part of ['Header busy', 'Grid published', 'Filter merged', 'Divider removed in source only', 'Work wiki', 'verify the requested change live']) expect(text).toContain(part)
+  })
   it('renders the full tree with the focus node and its position marked', () => {
     const context = buildSessionTreeContext(nodes, 'note_1', session.title)
     expect(context).toContain('Tree: "Mind map session"')

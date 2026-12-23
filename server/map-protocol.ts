@@ -30,6 +30,7 @@ export interface ParsedMapResult {
   intent?: string
   outcome?: string
   waitFor?: string[]
+  publishWork?: string
   artifacts: NodeArtifact[]
   expansions?: TreeExpansionSpec[]
   notes?: ExpandedNodeSpec[]
@@ -751,6 +752,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
   let intent: string | undefined
   let outcome: string | undefined
   let waitFor: string[] | undefined
+  let publishWork: string | undefined
   const artifacts: NodeArtifact[] = []
   const notes: ExpandedNodeSpec[] = []
   let tableCount = 0
@@ -780,7 +782,11 @@ export function parseMapResult(raw: string): ParsedMapResult {
       // Only a structured directive in the final metadata fence can defer a turn.
       if (!lines.slice(closeIndex + 1).some(line => line.trim())) {
         const wait = body.find(line => /^\s*wait_for\s*[:：]/i.test(line))
-        if (wait) waitFor = wait.replace(/^\s*wait_for\s*[:：]/i, '').trim().split(/[,，\s]+/).filter(Boolean)
+        if (wait) {
+          waitFor = wait.replace(/^\s*wait_for\s*[:：]/i, '').trim().split(/[,，\s]+/).filter(Boolean)
+          const work = body.find(line => /^\s*publish_work\s*[:：]/i.test(line))
+          publishWork = work?.match(/^\s*publish_work\s*[:：]\s*([\w][\w.-]{0,127})\s*$/i)?.[1]
+        }
       }
       index = closeIndex + 1
       continue
@@ -870,6 +876,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
   return {
     text: normalized,
     ...(waitFor ? { waitFor } : {}),
+    ...(publishWork ? { publishWork } : {}),
     ...(intent ? { intent } : {}),
     ...(outcome ? { outcome } : {}),
     artifacts,
