@@ -3,6 +3,7 @@ import { readCohubIdentity } from './cohub-identity'
 import { FAST_MODEL_ID, readModelPreference } from './model-settings'
 import { registerRoutes } from './routes'
 import { modelCatalog } from './model-catalog'
+import { resolveWork } from './work-links'
 
 export function modelBadge(model?: string) {
   return model === FAST_MODEL_ID ? { label: 'Fast', glyph: 'F' } : undefined
@@ -25,6 +26,7 @@ function snapshot(storeDir: string): SessionSnapshot {
 const create: IntegrationFactory = (host) => {
   const catalog = modelCatalog(host.request)
   return {
+    resolveWork,
     initialize(store) {
       catalog.refresh()
       for (const node of store.state.nodes) {

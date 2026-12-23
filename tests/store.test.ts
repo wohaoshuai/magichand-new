@@ -46,6 +46,46 @@ function store(seed = false): ForestStore {
   return forest
 }
 
+describe('Work link recovery', () => {
+  const block = (id: string) => `<interaction-json>\n${JSON.stringify({ version: 1, fallback: '打开作品', component: {
+    kind: 'link', target: { type: 'work', workId: id }, presentation: { name: '作品' },
+  } })}\n</interaction-json>`
+
+  it('restores ID-only links once, leaves failures and code samples intact, and retries on boot', async () => {
+    const f = store()
+    const { node } = f.createTask({ mode: 'new', prompt: 'Publish' })
+    const sample = '```text\n' + block('example') + '\n```'
+    const broken = block('a').replace('}\n</interaction-json>', '\n</interaction-json>')
+    f.updateNode(node.id, { status: 'done', result: [sample, broken, block('a'), block('b')].join('\n') })
+    const calls: string[] = []
+    await f.recoverWorkLinks(async id => {
+      calls.push(id)
+      if (id === 'b') throw Error('offline')
+      return 'https://example.org/a'
+    }, node.id)
+    expect(calls).toEqual(['a', 'b'])
+    expect(f.state.nodes.filter(n => n.parentId === node.id)).toHaveLength(1)
+    expect(f.nodeById(node.id)?.result).toContain(block('b'))
+    f.persist()
+    const restored = store()
+    await restored.recoverWorkLinks(async () => '/workspace/image.jpg')
+    await restored.recoverWorkLinks(async () => '/workspace/image.jpg')
+    expect(restored.state.nodes.filter(n => n.parentId === node.id)).toHaveLength(2)
+    expect(restored.nodeById(node.id)?.result).toBe(sample)
+  })
+
+  it('does not attach stale lookup results after a task changes', async () => {
+    const f = store()
+    const { node } = f.createTask({ mode: 'new', prompt: 'Publish' })
+    f.updateNode(node.id, { status: 'done', result: block('a') })
+    await f.recoverWorkLinks(async () => {
+      f.updateNode(node.id, { result: block('b') })
+      return 'https://example.org/a'
+    })
+    expect(f.state.nodes.filter(n => n.parentId === node.id)).toHaveLength(0)
+  })
+})
+
 describe('Queue mode', () => {
   it('keeps release checkpoints across deferrals and restart but drops stale content after edits', () => {
     const f = store()
