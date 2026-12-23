@@ -350,7 +350,7 @@ export class ForestStore {
 
   createTask(input: {
     prompt: string
-    mode: 'inherit' | 'new'
+    mode: 'inherit' | 'new' | 'queue'
     sessionId?: string | null
     references?: ReferenceFile[]
   }): { session: SessionRecord; node: TaskNode } {
@@ -361,7 +361,7 @@ export class ForestStore {
     const now = new Date().toISOString()
     let session: SessionRecord | undefined
 
-    if (input.mode === 'inherit') {
+    if (input.mode !== 'new') {
       session = this.data.sessions.find((item) => item.id === input.sessionId)
       if (!session) throw new HttpError(404, 'The selected session no longer exists.')
       if (session.archivedAt) {
@@ -385,11 +385,18 @@ export class ForestStore {
       this.data.sessions.push(session)
     }
 
-    const previous = this.latestTaskNode(session.id)
+    // Resolve atomically in submission order, not by last activity or client selection.
+    const blocker = input.mode === 'queue'
+      ? this.sessionsFor(session.id).reverse().find((item) =>
+          item.kind !== 'artifact' && item.kind !== 'thought' &&
+          (item.status === 'queued' || item.status === 'running'))
+      : undefined
+    const previous = blocker ?? this.latestTaskNode(session.id)
     const node: TaskNode = {
       id: `task_${randomUUID().slice(0, 12)}`,
       sessionId: session.id,
-      parentId: input.mode === 'inherit' ? previous?.id ?? null : null,
+      parentId: previous?.id ?? null,
+      ...(blocker ? { queueAfterId: blocker.id } : {}),
       title: deriveTaskTitle(prompt),
       prompt,
       kind: 'task',
@@ -1209,6 +1216,12 @@ export class ForestStore {
       }
     }
     this.data.nodes = [...this.data.nodes.slice(0, index), updated, ...this.data.nodes.slice(index + 1)]
+    // Release once, even if the predecessor is re-evaluated before the next pump.
+    if (updated.status === 'done' && node.status !== 'done') {
+      this.data.nodes = this.data.nodes.map((item) => item.queueAfterId === id
+        ? { ...item, queueAfterId: undefined, updatedAt: updated.updatedAt }
+        : item)
+    }
     const session = this.data.sessions.find((item) => item.id === updated.sessionId)
     if (session) session.updatedAt = updated.updatedAt
     if (notify) this.notify()
@@ -1235,7 +1248,9 @@ export class ForestStore {
       .map((node) => {
         if (node.parentId !== id) return node
         reparentedIds.push(node.id)
-        return { ...node, parentId, updatedAt: now }
+        // Removing a middle link must not let its successor jump the queue.
+        const dependency = node.queueAfterId === id ? { queueAfterId: target.queueAfterId } : {}
+        return { ...node, ...dependency, parentId, updatedAt: now }
       })
     const session = this.data.sessions.find((item) => item.id === target.sessionId)
     if (session) session.updatedAt = now

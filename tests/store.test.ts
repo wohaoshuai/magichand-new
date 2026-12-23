@@ -46,6 +46,45 @@ function store(seed = false): ForestStore {
   return forest
 }
 
+describe('Queue mode', () => {
+  it('chains by submission within one tree and releases one link per success', () => {
+    const forest = store()
+    const { node: a, session } = forest.createTask({ mode: 'new', prompt: 'A' })
+    const sessionId = session.id
+    forest.updateNode(a.id, { status: 'running' })
+    forest.createTask({ mode: 'new', prompt: 'unrelated' })
+    const b = forest.createTask({ mode: 'queue', sessionId, prompt: 'B' }).node
+    const c = forest.createTask({ mode: 'queue', sessionId, prompt: 'C' }).node
+    expect(b).toMatchObject({ queueAfterId: a.id, parentId: a.id })
+    expect(c).toMatchObject({ queueAfterId: b.id, parentId: b.id })
+    expect(forest.createTask({ mode: 'inherit', sessionId, prompt: 'Parallel' }).node.queueAfterId).toBeUndefined()
+    forest.persist()
+    const restored = store()
+    restored.setTaskError(a.id, 'retry me')
+    expect(restored.nodeById(b.id)?.queueAfterId).toBe(a.id)
+    restored.updateNode(a.id, { status: 'done' })
+    expect(restored.nodeById(b.id)?.queueAfterId).toBeUndefined()
+    expect(restored.nodeById(c.id)?.queueAfterId).toBe(b.id)
+    restored.updateNode(b.id, { status: 'done' })
+    expect(restored.nodeById(c.id)?.queueAfterId).toBeUndefined()
+  })
+
+  it('splices deleted links and starts immediately on idle trees', () => {
+    const forest = store()
+    const { node: a, session } = forest.createTask({ mode: 'new', prompt: 'A' })
+    const queue = (prompt: string) => forest.createTask({ mode: 'queue', sessionId: session.id, prompt }).node
+    const b = queue('B')
+    const c = queue('C')
+    forest.deleteNode(b.id)
+    expect(forest.nodeById(c.id)).toMatchObject({ queueAfterId: a.id, parentId: a.id })
+    forest.updateNode(a.id, { status: 'cancelled' })
+    expect(forest.nodeById(c.id)?.queueAfterId).toBe(a.id)
+    forest.updateNode(a.id, { status: 'done' })
+    forest.updateNode(c.id, { status: 'done' })
+    expect(queue('D').queueAfterId).toBeUndefined()
+  })
+})
+
 describe('ForestStore task growth', () => {
   it('starts a tree, then inherits from its latest node', () => {
     const forest = store()
