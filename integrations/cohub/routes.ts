@@ -8,15 +8,10 @@ import { normalizeCohubChatRef } from './cohub-link'
 import { readCohubIdentity } from './cohub-identity'
 import { MODEL_PRESETS, resolveModelChoice, writeModelPreference } from './model-settings'
 
-export function registerRoutes(app: Router, store: ForestStore, { request: rpc, storeDir }: IntegrationHost) {
-  let catalog: { at: number; models: ExternalModelSummary[] } | undefined
-  async function loadModelCatalog() {
-    if (catalog && Date.now() - catalog.at < 60_000) return catalog.models
-    const result = await rpc<{ models?: ExternalModelSummary[] }>('model/list', {}, 60_000)
-    const models = Array.isArray(result?.models) ? result.models : []
-    catalog = { at: Date.now(), models }
-    return models
-  }
+import { modelCatalog } from './model-catalog'
+
+export function registerRoutes(app: Router, store: ForestStore, { request: rpc, storeDir }: IntegrationHost,
+  loadModelCatalog = modelCatalog(rpc).load) {
 
   app.get('/api/cohub', (request, response) => {
     response.set('Cache-Control', 'no-store')
