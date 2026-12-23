@@ -62,6 +62,16 @@ const nestedNote = node('note_1', {
 const nodes = [root, branchThought, mainTask, nestedNote]
 
 describe('session tree context', () => {
+  it('passes concrete blocker IDs and retry guidance through all prompt paths', () => {
+    const active = node('task_header', { status: 'running', title: 'Header' })
+    const retry = node('retry', { status: 'queued', conflictQueue: { attempts: 1, reason: 'layout', taskIds: ['task_previous'] } })
+    for (const opts of [{}, { forked: true }, { forked: true, sessionSeeded: true }, { syncSessionId: 'x', compactReset: true }]) {
+      const text = buildNodePrompt(retry, session, [active, retry], { ...opts, activeNodes: [active] })
+      expect(text).toContain('(task_header)')
+      expect(text).toContain('wait_for:')
+      expect(text).toContain('task_previous')
+    }
+  })
   it('renders the full tree with the focus node and its position marked', () => {
     const context = buildSessionTreeContext(nodes, 'note_1', session.title)
     expect(context).toContain('Tree: "Mind map session"')

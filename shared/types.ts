@@ -61,6 +61,9 @@ export interface TaskNode {
   parentId: string | null
   /** One-shot dispatch barrier, removed when the predecessor succeeds. */
   queueAfterId?: string
+  /** Extra barriers for multi-writer conflicts; queueAfterId always holds the first. */
+  queueAlsoAfter?: string[]
+  conflictQueue?: { attempts: number; reason: string; taskIds: string[] }
   title: string
   prompt: string
   status: TaskStatus

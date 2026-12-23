@@ -29,6 +29,7 @@ export interface ParsedMapResult {
   text: string
   intent?: string
   outcome?: string
+  waitFor?: string[]
   artifacts: NodeArtifact[]
   expansions?: TreeExpansionSpec[]
   notes?: ExpandedNodeSpec[]
@@ -749,6 +750,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
   const output: string[] = []
   let intent: string | undefined
   let outcome: string | undefined
+  let waitFor: string[] | undefined
   const artifacts: NodeArtifact[] = []
   const notes: ExpandedNodeSpec[] = []
   let tableCount = 0
@@ -775,6 +777,11 @@ export function parseMapResult(raw: string): ParsedMapResult {
       const meta = parseMeta(body)
       intent ??= meta.intent
       outcome ??= meta.outcome
+      // Only a structured directive in the final metadata fence can defer a turn.
+      if (!lines.slice(closeIndex + 1).some(line => line.trim())) {
+        const wait = body.find(line => /^\s*wait_for\s*[:：]/i.test(line))
+        if (wait) waitFor = wait.replace(/^\s*wait_for\s*[:：]/i, '').trim().split(/[,，\s]+/).filter(Boolean)
+      }
       index = closeIndex + 1
       continue
     }
@@ -862,6 +869,7 @@ export function parseMapResult(raw: string): ParsedMapResult {
     .trim()
   return {
     text: normalized,
+    ...(waitFor ? { waitFor } : {}),
     ...(intent ? { intent } : {}),
     ...(outcome ? { outcome } : {}),
     artifacts,

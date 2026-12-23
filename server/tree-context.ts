@@ -206,7 +206,7 @@ function buildActiveTasks(activeNodes: TaskNode[]): string {
       node.status === 'running' && last
         ? ` (working: ${[last.name, last.detail].filter(Boolean).join(' · ')})`
         : ''
-    return `- [${kindLabel(node)} · ${node.status}] ${nodeLabel(node)} — ${clip(
+    return `- [${kindLabel(node)} · ${node.status}] ${nodeLabel(node)} (${node.id}) — ${clip(
       stripMarkdown(node.prompt || node.title),
       160,
     )}${progress}`
@@ -214,6 +214,7 @@ function buildActiveTasks(activeNodes: TaskNode[]): string {
   return [
     'Active tasks in this project right now (other sessions may still be running):',
     ...lines,
+    'Before acting, decide whether this request can safely run in parallel. Same Work alone is not a conflict: independent components can proceed. Check shared files, layout, generated assets and publishing. Never overwrite another edit or publish unfinished changes. If blocked, stop before writing, explain the overlap in outcome and add a line `wait_for: ID1, ID2` inside the final fenced magic-meta block, using only actual conflicting IDs listed above. This requeues the original task after all succeed. Never use wait_for for ordinary results, examples or tasks not listed.',
   ].join('\n')
 }
 
@@ -223,10 +224,7 @@ function buildParallelNotice(activeNodes: TaskNode[]): string {
     'This node was admitted while another turn in the tree was busy or its original session was unavailable. It runs in a separate inherited DSH session with the project tree context below; other tasks may still be running in parallel in the same workspace.',
   ]
   if (activeNodes.length > 0) {
-    lines.push(
-      buildActiveTasks(activeNodes),
-      'Before acting, decide whether this request can safely run in parallel with the active tasks above. If it overlaps with or depends on their work, do not make conflicting changes; briefly explain what should wait instead. Otherwise proceed normally and report the result.',
-    )
+    lines.push(buildActiveTasks(activeNodes))
   } else {
     lines.push('No other tasks are active right now; proceed normally.')
   }
@@ -431,6 +429,10 @@ export function buildNodePrompt(
   const reusedSession = options.reusedSession !== false
   const revised = (node.inputRevision ?? 0) > 0
   const referencesBlock = buildReferencesBlock(node)
+  const concurrent = options.activeNodes ?? []
+  const retry = node.conflictQueue
+    ? `[Automatic conflict retry ${node.conflictQueue.attempts}] The previous attempt deferred, not completed. Re-read the latest changes and results for ${node.conflictQueue.taskIds.join(', ')} before continuing the original request. Preserve other edits and verify the combined result. Only the current active list can block this attempt.`
+    : ''
   const handoff = options.syncSessionId
     ? handoffContext(sessionNodes, node, session.title, options.syncSessionId, Boolean(options.compactReset))
     : undefined
@@ -450,6 +452,8 @@ export function buildNodePrompt(
         `[Need another node's full result or context? Read it on demand, only if needed: ${options.contextCommand}]`,
       )
     }
+    if (concurrent.length) notes.push(buildActiveTasks(concurrent))
+    if (retry) notes.push(retry)
     notes.push(SEARCH_TIMEBOX_NOTE)
     const parts = [node.prompt]
     if (notes.length > 0) parts.push(notes.join('\n'))
@@ -458,25 +462,21 @@ export function buildNodePrompt(
   }
   if (!handoff && !resuming && !forked && !poolReused && !revised && !needsTreeContext(node, sessionNodes)) {
     const parts = [node.prompt, SEARCH_TIMEBOX_NOTE]
+    if (concurrent.length) parts.push(buildActiveTasks(concurrent))
+    if (retry) parts.push(retry)
     if (referencesBlock) parts.push(referencesBlock)
     return parts.join('\n\n')
   }
   const context = handoff ?? buildSessionTreeContext(sessionNodes, node.id, session.title)
   const blocks: string[] = []
   if (resuming) blocks.push(buildResumeBlock(node, reusedSession))
-  if (handoff) {
-    if (options.activeNodes?.length) {
-      blocks.push(buildActiveTasks(options.activeNodes),
-        'Check for conflicts before acting. Do not make overlapping changes; explain what should wait.')
-    }
-    if (poolReused) blocks.push(buildPoolReuseNotice())
-  } else if (resuming) {
-    if (forked || poolReused) blocks.push(buildActiveTasks(options.activeNodes ?? []))
-    if (poolReused) blocks.push(buildPoolReuseNotice())
-  } else if (parallelDispatch) {
-    blocks.push(buildParallelNotice(options.activeNodes ?? []))
-    if (poolReused) blocks.push(buildPoolReuseNotice())
+  if (retry) blocks.push(retry)
+  if (!handoff && !resuming && parallelDispatch) {
+    blocks.push(buildParallelNotice(concurrent))
+  } else if (concurrent.length || (resuming && forked && !handoff)) {
+    blocks.push(buildActiveTasks(concurrent))
   }
+  if (poolReused) blocks.push(buildPoolReuseNotice())
   if (options.compactReset) {
     blocks.push(
       'Fresh compact session: the earlier raw conversation history was intentionally not inherited due to model routing or context limits. Use the handoff and live board below; read full node results on demand when needed.',

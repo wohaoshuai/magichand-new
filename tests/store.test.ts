@@ -47,6 +47,50 @@ function store(seed = false): ForestStore {
 }
 
 describe('Queue mode', () => {
+  it('defers to multiple writers, survives restart and never releases downstream early', () => {
+    const f = store()
+    const { session, node: a } = f.createTask({ mode: 'new', prompt: 'Remove directory' })
+    const sessionId = session.id
+    const b = f.createTask({ mode: 'inherit', sessionId, prompt: 'Mobile layout' }).node
+    const c = f.createTask({ mode: 'inherit', sessionId, prompt: 'Header' }).node
+    const d = f.createTask({ mode: 'queue', sessionId, prompt: 'Publish' }).node
+    for (const item of [a,b,c]) f.updateNode(item.id, { status: 'running' })
+    f.recordTurnCost(c.id, { turnId: 'inspection', usd: 0.12 })
+    f.deferConflict(c.id, [a.id, b.id, a.id], new Set([a.id,b.id]), 'Header overlap')
+    f.persist()
+    const r = store()
+    expect(r.nodeById(c.id)).toMatchObject({ status: 'queued', parentId: b.id, queueAfterId: a.id,
+      queueAlsoAfter: [b.id], turnCosts: [{ turnId: 'inspection', usd: 0.12 }] })
+    r.updateNode(b.id, { status: 'done' })
+    r.setTaskError(a.id, 'failed')
+    expect(r.nodeById(c.id)?.queueAfterId).toBe(a.id)
+    r.updateNode(a.id, { status: 'done' })
+    expect(r.nodeById(c.id)?.queueAfterId).toBeUndefined()
+    expect(r.nodeById(d.id)?.queueAfterId).toBe(c.id)
+  })
+
+  it('handles races, stale IDs, cross-tree targets, cycles and bounded retries', () => {
+    const f = store()
+    const { node: a, session } = f.createTask({ mode: 'new', prompt: 'A' })
+    const make = () => f.createTask({ mode: 'inherit', sessionId: session.id, prompt: 'B' }).node
+    const foreign = f.createTask({ mode: 'new', prompt: 'X' }).node
+    for (const [key, eligible] of [[foreign.id, [foreign.id]], [a.id, []], ['missing', ['missing']]] as const) {
+      const target = make()
+      f.deferConflict(target.id, [key], new Set<string>(eligible), 'bad')
+      expect(f.nodeById(target.id)?.status).toBe('error')
+    }
+    const b = make()
+    f.deferConflict(b.id, [a.id], new Set([a.id]), 'header')
+    f.deferConflict(a.id, [b.id], new Set([b.id]), 'cycle')
+    expect(f.nodeById(a.id)?.status).toBe('error')
+    f.updateNode(a.id, { status: 'done' })
+    const c = make()
+    for (let i = 1; i <= 4; i++) {
+      f.deferConflict(c.id, [a.id], new Set([a.id]), 'already finished')
+      expect(f.nodeById(c.id)?.queueAfterId).toBeUndefined()
+      expect(f.nodeById(c.id)?.status).toBe(i > 3 ? 'error' : 'queued')
+    }
+  })
   it('chains by submission within one tree and releases one link per success', () => {
     const forest = store()
     const { node: a, session } = forest.createTask({ mode: 'new', prompt: 'A' })

@@ -110,6 +110,7 @@ let integration: Awaited<ReturnType<typeof connectIntegration>>
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
+const conflictCandidates = new Map<string, Set<string>>()
 /**
  * DSH sessions whose task was stopped locally while the SDK turn was still in
  * flight. The SDK profile cannot abort a single turn, so these sessions stay
@@ -201,6 +202,11 @@ function pumpQueuedNodes(): void {
 
 function completeWithResult(node: TaskNode, raw: string, finishReason: string): void {
   const parsed = parseMapResult(raw ?? '')
+  if (parsed.waitFor) {
+    store.deferConflict(node.id, parsed.waitFor, conflictCandidates.get(node.id) ?? new Set(),
+      parsed.outcome || parsed.text || 'Concurrent edits')
+    return // Not a completed result: no artifacts, expansions or dependent releases.
+  }
   const result =
     parsed.text ||
     parsed.outcome ||
@@ -286,7 +292,10 @@ function activeNode(sessionId: string): TaskNode | undefined {
 }
 
 function finishActive(sessionId: string, nodeId: string): void {
-  if (activeByDshSession.get(sessionId) === nodeId) activeByDshSession.delete(sessionId)
+  if (activeByDshSession.get(sessionId) === nodeId) {
+    activeByDshSession.delete(sessionId)
+    conflictCandidates.delete(nodeId)
+  }
 }
 
 function markActiveNode(sessionId: string, nodeId: string): void {
@@ -532,11 +541,14 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     ...snapshot,
     helperPath: CONTEXT_HELPER,
   })
+  // Include in-flight prompt RPCs but never later submissions or waiting dependents.
+  const admitted = new Set(activeByDshSession.values())
+  const concurrent = plan.activeNodes.filter(item => admitted.has(item.id))
   const prompt = buildNodePrompt(updated, session, sessionNodes, {
     forked: plan.forked,
     sessionSeeded: seededForkSession,
     poolReused: plan.poolReused,
-    activeNodes: plan.activeNodes,
+    activeNodes: concurrent,
     resume: resuming,
     reusedSession: resuming ? reusedInterruptedSession : undefined,
     boardPath: boardPathFor(STORE_DIR, session.id),
@@ -553,6 +565,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   // transcript through a native turn fork.
   const forkFromSessionId =
     !policy.nativeFork || plan.compactReset || existingSession ? undefined : plan.preferredDshSessionId
+  conflictCandidates.set(node.id, new Set(concurrent.map(item => item.id)))
   markActiveNode(plan.dshSessionId, node.id)
   bridge
     .prompt(plan.dshSessionId, prompt, integration?.promptParams?.({ forkFromSessionId, model, provider }))
@@ -730,6 +743,7 @@ async function bootstrap(): Promise<void> {
       }
     }
     activeByDshSession.clear()
+    conflictCandidates.clear()
     detachedDshSessions.clear()
   }
 
@@ -1097,7 +1111,7 @@ function createApp(): express.Express {
       if (existing && existing.status === 'running') {
         for (const [dshSessionId, nodeId] of activeByDshSession) {
           if (nodeId === node.id) {
-            activeByDshSession.delete(dshSessionId)
+            finishActive(dshSessionId, node.id)
             detachedDshSessions.set(dshSessionId, node.id)
           }
         }
