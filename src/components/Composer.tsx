@@ -23,6 +23,8 @@ interface ComposerProps {
   onCreate: (prompt: string, mode: PromptMode, references?: ReferenceFile[]) => Promise<boolean>
   onCreateNote: (content: string, references?: ReferenceFile[]) => Promise<boolean>
   onCreateEmptyTree: () => Promise<boolean>
+  matchChat?: (text: string) => string | undefined
+  onImportChat: (link: string) => void
   onUploadReference: (file: File) => Promise<ReferenceFile>
   onOpenReference: (reference: ReferenceFile) => void
 }
@@ -37,6 +39,8 @@ export function Composer({
   onCreate,
   onCreateNote,
   onCreateEmptyTree,
+  matchChat,
+  onImportChat,
   onUploadReference,
   onOpenReference,
 }: ComposerProps) {
@@ -54,6 +58,8 @@ export function Composer({
   const keyboardInset = useKeyboardInset()
 
   const busy = activeNodes.some((node) => isActiveStatus(node.status))
+  // Imported trees start empty but already own a forked chat, so their first
+  // task can continue in that chat right away.
   const canInherit = Boolean(activeSession)
   const expanded =
     focused || value.trim().length > 0 || references.length > 0 || uploading || dragging
@@ -205,11 +211,21 @@ export function Composer({
     setReferences((current) => current.filter((ref) => ref.id !== id))
   }
 
+  // Pasting a supported chat URL into the composer opens the prefilled import
+  // confirmation instead of adding the URL as task text. Pasted files become
+  // reference attachments.
   const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(event.clipboardData.files ?? [])
-    if (files.length === 0) return
+    if (files.length > 0) {
+      event.preventDefault()
+      void addFiles(files)
+      return
+    }
+    const text = event.clipboardData.getData('text/plain')
+    const candidate = matchChat?.(text)
+    if (!candidate) return
     event.preventDefault()
-    void addFiles(files)
+    onImportChat(candidate)
   }
 
   const onDragOver = (event: DragEvent<HTMLFormElement>) => {

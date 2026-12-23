@@ -36,7 +36,7 @@ export function buildNodeContext(input: {
       : null,
     chat:
       node.execDshSessionId && chatEntry?.id
-        ? { dshSessionId: node.execDshSessionId, id: chatEntry.id, title: chatEntry.title }
+        ? { dshSessionId: node.execDshSessionId, id: chatEntry.id, title: chatEntry.title, turnId: chatEntry.turnId }
         : null,
     boardPath: boardPathFor(input.storeDir, node.sessionId),
     contextCommand: readContextCommand(input.storeDir, input.helperPath, node.id),

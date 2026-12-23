@@ -1,14 +1,12 @@
 import { useEffect } from 'react'
 import { useModalDismiss } from '../hooks/useModalDismiss'
 import type { ForestState } from '../../shared/types'
-import {
-  BROWSER_TIME_ZONE,
-  listFilterTimeZones,
-} from '../lib/node-filter'
+import { TimeZonePicker } from './TimeZonePicker'
 import type { CardSizeRange } from '../lib/card-size'
 import type { Theme, ThemePreference } from '../lib/theme'
 import { BloomDensityControl } from './BloomDensityControl'
 import { CardSizeControl } from './CardSizeControl'
+import type { WebIntegration } from '../integration'
 import { CloseIcon } from './Icons'
 import { RuntimeRestartSection } from './RuntimeRestartSection'
 import { TextSizeControl } from './TextSizeControl'
@@ -16,8 +14,10 @@ import { ThemeToggle } from './ThemeToggle'
 import '../analytics.css'
 
 interface RuntimePopoverProps {
+  RuntimeSlot?: WebIntegration['Runtime']
   state: ForestState
   connection: 'connecting' | 'connected' | 'reconnecting'
+  selectedSessionId: string | null
   onClose: () => void
   onOpenAnalytics: () => void
   textScale: number
@@ -50,6 +50,8 @@ function shortenHome(value: string): string {
 export function RuntimePopover({
   state,
   connection,
+  RuntimeSlot,
+  selectedSessionId,
   onClose,
   onOpenAnalytics,
   textScale,
@@ -75,11 +77,6 @@ export function RuntimePopover({
   onTimeZoneChange,
 }: RuntimePopoverProps) {
   const { runtime } = state
-  const timeZones = listFilterTimeZones()
-  const zoneOptions =
-    timeZonePreference !== BROWSER_TIME_ZONE && !timeZones.includes(timeZonePreference)
-      ? [timeZonePreference, ...timeZones]
-      : timeZones
   const live = runtime.mode === 'live'
   const { closing, requestClose } = useModalDismiss(onClose)
 
@@ -156,6 +153,8 @@ export function RuntimePopover({
           )}
         </dl>
 
+        {RuntimeSlot && <RuntimeSlot state={state} selectedSessionId={selectedSessionId} />}
+
         <div className="runtime-analytics">
           <div>
             <div className="eyebrow">USAGE</div>
@@ -179,19 +178,7 @@ export function RuntimePopover({
               Used for time filters such as Today.
             </p>
           </div>
-          <select
-            className="runtime-timezone__select"
-            value={timeZonePreference}
-            onChange={(event) => onTimeZoneChange(event.target.value)}
-            aria-label="Time zone for time filters"
-          >
-            <option value={BROWSER_TIME_ZONE}>Browser default ({timeZone})</option>
-            {zoneOptions.map((zone) => (
-              <option key={zone} value={zone}>
-                {zone}
-              </option>
-            ))}
-          </select>
+          <TimeZonePicker value={timeZonePreference} resolved={timeZone} onChange={onTimeZoneChange} />
         </div>
 
         <div className="runtime-theme">

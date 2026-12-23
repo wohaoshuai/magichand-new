@@ -14,6 +14,7 @@ import { hasUnreadResult } from '../lib/read-state'
 import { PlusIcon, SubtreeIcon } from './Icons'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
+import { taskCostText } from './TaskCost'
 import '../task-card-bloom.css'
 
 export interface RelaxTarget {
@@ -97,6 +98,7 @@ export function TaskCard({
   const artIndex = index
   const kind = node.kind ?? 'task'
   const headline = cardTitle(node)
+  const cost = taskCostText(node, true)
   const unread = hasUnreadResult(node)
   const linkArtifact = linkArtifactOf(node)
 
@@ -169,7 +171,7 @@ export function TaskCard({
                   ? 'Bot-printed note'
                   : 'Human note'
                 : 'Task'
-        }${unread ? ', unread result' : ''}, ${
+        }${node.execBadge ? `, ${node.execBadge.label} model` : ''}${cost ? `, estimated cost ${cost}` : ''}${unread ? ', unread result' : ''}, ${
           linkArtifact ? 'open link' : 'open details'
         }.`}
         aria-busy={node.status === 'running'}

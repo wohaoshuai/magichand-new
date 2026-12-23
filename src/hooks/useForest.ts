@@ -4,11 +4,13 @@ import type {
   CreateNodeResponse,
   CreateNoteRequest,
   CreateNoteResponse,
-  CreateSessionResponse,
   CreateTaskRequest,
+  CreateSessionResponse,
   CreateTaskResponse,
   DeleteNodeResponse,
   ForestState,
+  ImportSessionRequest,
+  ImportSessionResponse,
   ReferenceFile,
   SessionUpdateResponse,
   UpdateNodeResponse,
@@ -89,6 +91,21 @@ export function useForest() {
       source.close()
     }
   }, [])
+
+  const importSession = useCallback(
+    async (request: ImportSessionRequest): Promise<ImportSessionResponse> => {
+      const response = await fetch('/api/sessions/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(request),
+      })
+      if (!response.ok) throw new Error(await readError(response))
+      const body = (await response.json()) as ImportSessionResponse
+      setState((previous) => newer(previous, body.state))
+      return body
+    },
+    [],
+  )
 
   const createSession = useCallback(async (title?: string): Promise<CreateSessionResponse> => {
     const response = await fetch('/api/sessions', {
@@ -282,6 +299,7 @@ export function useForest() {
     state,
     connection,
     loadError,
+    importSession,
     createSession,
     uploadReference,
     createTask,

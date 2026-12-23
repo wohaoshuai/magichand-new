@@ -119,6 +119,10 @@ export class DshBridge {
     return this.ready && this.child !== null && !this.closing
   }
 
+  get peerName(): string {
+    return this.serverName
+  }
+
   private handleLine(line: string): void {
     let message: any
     try {
@@ -220,23 +224,17 @@ export class DshBridge {
   async prompt(
     sessionId: string,
     prompt: string,
-    options: { forkFromSessionId?: string } = {},
+    extensions: Record<string, unknown> = {},
   ): Promise<{ messageId: string }> {
-    const result = await this.request<{ messageId: string }>('session/prompt', {
+    return this.request('session/prompt', {
+      ...extensions,
       sessionId,
       contentBlocks: [{ type: 'text', text: prompt }],
-      // Only the Cohub bridge understands this hint; the real DSH SDK does not
-      // receive unknown params. It lets a newly forked Cohub chat inherit the
-      // parent chat's conversation through a native session fork.
-      ...(this.serverName === 'cohub-bridge' && options.forkFromSessionId
-        ? { forkFromSessionId: options.forkFromSessionId }
-        : {}),
     })
-    return result
   }
 
-  async resume(sessionId: string): Promise<void> {
-    await this.request('session/resume', { sessionId }, 45_000)
+  async resume(sessionId: string): Promise<unknown> {
+    return this.request('session/resume', { sessionId }, 45_000)
   }
 
   decideApproval(id: string, decision: 'allowed-once' | 'rejected' | 'cancelled'): boolean {

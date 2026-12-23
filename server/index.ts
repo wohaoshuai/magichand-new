@@ -34,6 +34,7 @@ import {
   resolveWorkspaceFile,
 } from './files'
 import { parseMapResult } from './map-protocol'
+import { connectIntegration, type HistoricalTurnCost } from './integration'
 import { MAX_REFERENCE_BYTES, referencesDir, sanitizeReferences, saveReference } from './references'
 import { SseBroadcaster } from './sse-broadcast'
 import { defaultContextHelper, readContextCommand } from './context-command'
@@ -81,22 +82,39 @@ const MAX_FORK_SESSIONS = (() => {
   const raw = Number.parseInt(process.env.MAGICHAND_MAX_FORK_SESSIONS ?? '3', 10)
   return Number.isFinite(raw) && raw >= 0 ? raw : 3
 })()
+// Keep each executor chat small enough that prompt-cache misses stay cheap.
+// 0 / invalid disables a limit. Over-budget chats are replaced by a fresh
+// compact session (not a native fork of the huge transcript).
+const MAX_SESSION_CONTEXT_TOKENS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_MAX_SESSION_CONTEXT_TOKENS ?? '120000', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : Number.POSITIVE_INFINITY
+})()
+// A large chat that has been idle beyond the provider cache window costs a
+// full cache miss/upload on its next turn; rotate it proactively.
+const SESSION_COLD_IDLE_MS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_SESSION_COLD_IDLE_MS ?? '3600000', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : Number.POSITIVE_INFINITY
+})()
+const SESSION_COLD_MIN_TOKENS = (() => {
+  const raw = Number.parseInt(process.env.MAGICHAND_SESSION_COLD_MIN_TOKENS ?? '40000', 10)
+  return Number.isFinite(raw) && raw > 0 ? raw : 40000
+})()
 
 let accessGate: AccessGate
 let store: ForestStore
 const sseClients = new SseBroadcaster(
   () => `event: state\ndata: ${JSON.stringify(store.state)}\n\n`,
 )
+let integration: Awaited<ReturnType<typeof connectIntegration>>
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
 /**
  * DSH sessions whose task was stopped locally while the SDK turn was still in
  * flight. The SDK profile cannot abort a single turn, so these sessions stay
- * marked busy (resuming forks a fresh inherited session) and all late events
- * are ignored until the old turn ends or the agent becomes idle.
+ * marked busy. Retain ownership solely to attribute a late cost, never output.
  */
-const detachedDshSessions = new Set<string>()
+const detachedDshSessions = new Map<string, string>()
 const unavailableDshSessions = new Set<string>()
 const dispatchingNodes = new Set<string>()
 let queuePumpScheduled = false
@@ -132,6 +150,7 @@ function scheduleBoardSync(): void {
     boardSyncTimer = null
     if (!store) return
     writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+      ...integration?.snapshot?.(),
       helperPath: CONTEXT_HELPER,
     })
   }, 150)
@@ -304,8 +323,12 @@ function handleTurnEnd(sessionId: string, node: TaskNode, reason: any): void {
 
 function handleDshEvent(sessionId: string, event: any): void {
   const type = String(event?.type ?? '')
-  if (detachedDshSessions.has(sessionId)) {
-    if (type === 'turn/end') detachedDshSessions.delete(sessionId)
+  const detachedId = detachedDshSessions.get(sessionId)
+  if (detachedId) {
+    if (type === 'turn/end') {
+      detachedDshSessions.delete(sessionId)
+      store.recordTurnCost(detachedId, event.data?.cost)
+    }
     return
   }
   const node = activeNode(sessionId)
@@ -374,8 +397,8 @@ function handleDshEvent(sessionId: string, event: any): void {
       break
     }
     case 'turn/end': {
-      const current = store.nodeById(node.id) ?? node
-      handleTurnEnd(sessionId, current, data?.reason)
+      store.recordTurnCost(node.id, data.cost)
+      handleTurnEnd(sessionId, store.nodeById(node.id) ?? node, data?.reason)
       break
     }
     case 'session/title': {
@@ -462,13 +485,19 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   }
   const resuming = node.resumeRequested === true
   const sessionNodes = store.sessionsFor(session.id)
+  const snapshot = integration?.snapshot?.()
   const plan = planExecution({
     node,
     session,
     sessionNodes,
-    busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions]),
+    busyDshSessionIds: new Set([...activeByDshSession.keys(), ...detachedDshSessions.keys()]),
     unavailableDshSessionIds: unavailableDshSessions,
     maxForkSessions: MAX_FORK_SESSIONS,
+    target: integration?.modelAware ? store.state.runtime : undefined,
+    sessionContext: snapshot?.sessionContext,
+    maxContextTokens: MAX_SESSION_CONTEXT_TOKENS,
+    coldSessionIdleMs: SESSION_COLD_IDLE_MS,
+    coldSessionMinTokens: SESSION_COLD_MIN_TOKENS,
   })
   if (plan.queued) {
     // Every parallel slot in this tree is busy. Leave the node queued; a
@@ -477,16 +506,18 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     dispatchingNodes.delete(node.id)
     return
   }
+  // Snapshot only once a slot is available, not at queue time or on a later UI read.
+  const { model, provider } = store.state.runtime
   const updated = store.updateNode(node.id, {
     execDshSessionId: plan.dshSessionId,
+    execModel: integration?.modelAware ? model : undefined,
+    execBadge: integration?.modelBadge?.(model),
     forked: plan.forked,
   })
   const reusedInterruptedSession =
     resuming && Boolean(node.execDshSessionId) && plan.dshSessionId === node.execDshSessionId
-  // A fork session that already executed an earlier node carries the tree
-  // context in its own conversation; only a brand-new fork or a pooled reuse
-  // from another branch needs the full outline, parallel notice and recent
-  // results injection.
+  // Native DSH keeps its existing seeded-fork protocol; adapters can also
+  // deliver a bounded handoff on returns to either a fork or the main chat.
   const seededForkSession =
     plan.forked &&
     !plan.poolReused &&
@@ -495,6 +526,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     )
   // Make sure the shared board exists before the agent is pointed at it.
   writeTreeBoards(STORE_DIR, [session], store.state.nodes, {
+    ...snapshot,
     helperPath: CONTEXT_HELPER,
   })
   const prompt = buildNodePrompt(updated, session, sessionNodes, {
@@ -506,16 +538,21 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     reusedSession: resuming ? reusedInterruptedSession : undefined,
     boardPath: boardPathFor(STORE_DIR, session.id),
     contextCommand: readContextCommand(STORE_DIR, CONTEXT_HELPER),
+    compactReset: plan.compactReset,
+    syncSessionId: integration?.incrementalSync ? plan.dshSessionId : undefined,
   })
   const existingSession =
     plan.dshSessionId === session.dshSessionId ||
     sessionNodes.some(
       (item) => item.id !== node.id && item.execDshSessionId === plan.dshSessionId,
     )
-  const forkFromSessionId = existingSession ? undefined : plan.preferredDshSessionId
+  // A compact reset opens a fresh chat on purpose; do not copy the oversized
+  // transcript through a native turn fork.
+  const forkFromSessionId =
+    plan.compactReset || existingSession ? undefined : plan.preferredDshSessionId
   markActiveNode(plan.dshSessionId, node.id)
   bridge
-    .prompt(plan.dshSessionId, prompt, { forkFromSessionId })
+    .prompt(plan.dshSessionId, prompt, integration?.promptParams?.({ forkFromSessionId, model, provider }))
     .then((receipt) => {
       // Stop may have detached this run while the prompt RPC was in flight.
       if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
@@ -624,8 +661,21 @@ async function bootstrap(): Promise<void> {
     return
   }
 
-  store = new ForestStore(path.join(STORE_DIR, 'state.live.json'), runtimeBase('live', 'Local DSH'))
+  try {
+    integration = await connectIntegration(bridge.peerName, {
+      request: bridge.request.bind(bridge), storeDir: STORE_DIR,
+    })
+  } catch (error) {
+    bridge.close()
+    throw error
+  }
+  store = new ForestStore(path.join(STORE_DIR, 'state.live.json'), {
+    ...runtimeBase('live', 'Local DSH'),
+    integrationId: integration?.id,
+  })
+  integration?.initialize?.(store)
   writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
+    ...integration?.snapshot?.(),
     helperPath: CONTEXT_HELPER,
   })
   store.subscribe(broadcast)
@@ -666,9 +716,11 @@ async function bootstrap(): Promise<void> {
     store.removeApproval(id)
   }
   bridge.onExit = (error: Error) => {
+    integration = undefined
     store.setRuntime({
       status: 'error',
       label: 'DSH offline',
+      integrationId: undefined,
       error: cleanError(error),
     })
     for (const nodeId of new Set(activeByDshSession.values())) {
@@ -693,9 +745,12 @@ async function bootstrap(): Promise<void> {
   for (const node of store.state.nodes) {
     if (node.execDshSessionId) resumableDshSessions.add(node.execDshSessionId)
   }
+  const history = new Map<string, HistoricalTurnCost[]>()
   for (const dshSessionId of resumableDshSessions) {
     try {
-      await bridge.resume(dshSessionId)
+      const result = await bridge.resume(dshSessionId)
+      const costs = integration?.history?.(result) ?? []
+      if (costs.length) history.set(dshSessionId, costs)
     } catch (error) {
       unavailableDshSessions.add(dshSessionId)
       console.warn(
@@ -703,6 +758,8 @@ async function bootstrap(): Promise<void> {
       )
     }
   }
+  // Cost notifications wake the scheduler; wait until every session is classified.
+  for (const [id, costs] of history) store.restoreTurnCosts(id, costs)
   scheduleQueuePump()
 }
 
@@ -750,6 +807,19 @@ function createApp(): express.Express {
     response.json(store.state)
   })
 
+  if (integration?.routes) {
+    const router = express.Router()
+    router.use((_request, _response, next) => {
+      if (!bridge?.isReady || store.state.runtime.mode !== 'live' || !integration) {
+        next('router')
+        return
+      }
+      next()
+    })
+    integration.routes(router, store)
+    app.use(router)
+  }
+
   /** Read one node's full context (result, prompt, todos, chat id) on demand. */
   app.get('/api/nodes/:id/context', (request, response, next) => {
     try {
@@ -757,6 +827,7 @@ function createApp(): express.Express {
         state: store.state,
         nodeId: request.params.id,
         storeDir: STORE_DIR,
+        chats: integration?.snapshot?.().chats,
         helperPath: CONTEXT_HELPER,
       })
       if (!context) throw new HttpError(404, 'Node not found.')
@@ -1024,7 +1095,7 @@ function createApp(): express.Express {
         for (const [dshSessionId, nodeId] of activeByDshSession) {
           if (nodeId === node.id) {
             activeByDshSession.delete(dshSessionId)
-            detachedDshSessions.add(dshSessionId)
+            detachedDshSessions.set(dshSessionId, node.id)
           }
         }
       }
