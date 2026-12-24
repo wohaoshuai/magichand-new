@@ -2,6 +2,7 @@ import { useCallback, useRef, type CSSProperties, type PointerEvent } from 'reac
 import type { TaskNode } from '../../shared/types'
 import { useSpringValue } from '../hooks/useSpringValue'
 import { useBloomEntrance } from '../hooks/useBloomEntrance'
+import { useNearViewport } from '../hooks/useNearViewport'
 import {
   SPRING_GROW,
   SPRING_GROW_DOWN,
@@ -50,6 +51,7 @@ interface TaskCardProps {
   quickEnter?: boolean
   /** True when a direct locate opens the tree: show the card at rest, never blank. */
   skipEntrance?: boolean
+  deferSummary?: boolean
   /** Fold control (if any) rendered inside the card anchor so it zooms with the card. */
   fold?: {
     folded: boolean
@@ -88,8 +90,11 @@ export function TaskCard({
   current = false,
   quickEnter = false,
   skipEntrance = false,
+  deferSummary = false,
   fold,
 }: TaskCardProps) {
+  const anchorRef = useRef<HTMLDivElement>(null)
+  const near = useNearViewport(anchorRef, deferSummary)
   const bloomRef = useRef<HTMLDivElement>(null)
   // Bloom progress is written straight to the inner wrapper by the hook; React
   // only re-renders this card for hover growth, not on every entrance frame.
@@ -148,6 +153,7 @@ export function TaskCard({
     <div
       className={`task-anchor ${adding ? 'is-adding' : ''}`}
       style={style}
+      ref={anchorRef}
       data-task-anchor={node.id}
       data-current-node={current ? 'true' : undefined}
     >
@@ -192,14 +198,16 @@ export function TaskCard({
       >
         <span className="task-card__plate">
           <TaskArt node={node} index={artIndex} variant="card" />
-          <TaskSummary
-            node={node}
-            index={artIndex}
-            width={width}
-            height={height}
-            scale={textScale}
-            current={current}
-          />
+          {(near || hovered || adding) && (
+            <TaskSummary
+              node={node}
+              index={artIndex}
+              width={width}
+              height={height}
+              scale={textScale}
+              current={current}
+            />
+          )}
         </span>
         {unread && (
           <span className="unread-badge" title="Result not read yet" aria-hidden="true">
