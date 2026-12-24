@@ -77,6 +77,8 @@ const EMPTY_COUNTS = new Map<string, number>()
 const STILL_RELAX: RelaxTarget = { dx: 0, dy: 0, grow: 1 }
 /** Keep hover avoidance local on very large trees instead of moving every card. */
 const MAX_HOVER_NEIGHBORS = 24
+// Bound simultaneous springs and compositor layers independently of filter size.
+const LARGE_TREE_SIZE = 200
 const NODE_STAGGER_MS = 14
 const NODE_STAGGER_MAX_STEPS = 10
 /** Links reappear once gliding cards have essentially settled. */
@@ -117,6 +119,7 @@ const MemoTaskCard = memo(
     previous.current === next.current &&
     previous.quickEnter === next.quickEnter &&
     previous.skipEntrance === next.skipEntrance &&
+    previous.deferSummary === next.deferSummary &&
     previous.fold?.folded === next.fold?.folded &&
     previous.fold?.count === next.fold?.count &&
     previous.fold?.pinned === next.fold?.pinned &&
@@ -170,6 +173,7 @@ function BloomLayerComponent({
   const layoutCacheRef = useRef<BloomLayoutCache | null>(null)
   if (layoutCacheRef.current === null) layoutCacheRef.current = createBloomLayoutCache()
   const newNodeIds = useNewNodeIds(nodes)
+  const largeTree = nodes.length >= LARGE_TREE_SIZE
 
   const foldHiddenIds = useMemo(
     () =>
@@ -180,7 +184,7 @@ function BloomLayerComponent({
   )
 
   /**
-   * Filtered Flow view keeps every card mounted: active/new cards slide into
+   * Small trees keep every card mounted: active/new cards slide into
    * the compact layout while the rest shrink away in place. Keeping the hidden
    * cards in the DOM means toggling the filter back on can expand them smoothly
    * without replaying their original entrance bloom.
@@ -197,7 +201,7 @@ function BloomLayerComponent({
       ? cache.get(filteredNodes, density, cardSize)
       : null
     const mountedNodes = filterActive
-      ? nodes
+      ? (largeTree ? filteredNodes : nodes)
       : nodes.filter((node) => !foldHiddenIds.has(node.id))
     const visibleSet = filterIds ?? new Set(mountedNodes.map((node) => node.id))
     const origin = { x: sessionX + sessionPillWidth + 2, y: sessionY }
@@ -217,7 +221,15 @@ function BloomLayerComponent({
       })
     }
 
-    const visibleNodes = nodes.filter((node) => visibleSet.has(node.id))
+    const visibleNodes = filterActive ? filteredNodes : mountedNodes
+    const nodeById = new Map(nodes.map((node) => [node.id, node]))
+    // Settled cards and links have no stagger, so neither ranking sort is needed.
+    if (largeTree) {
+      return {
+        filterIds, mountedNodes, visibleSet, visibleNodes, nodeById, origin,
+        slots, fullLayout, ranks: {}, fullRanks: {},
+      }
+    }
     const positions: Record<string, Point> = {}
     for (const node of visibleNodes) {
       const slot = slots.get(node.id)
@@ -235,7 +247,6 @@ function BloomLayerComponent({
       }
     }
     const fullRanks = rankNodesByDistance(mountedNodes, fullPositions, origin)
-    const nodeById = new Map(nodes.map((node) => [node.id, node]))
 
     return {
       filterIds,
@@ -256,6 +267,7 @@ function BloomLayerComponent({
     filter,
     filterNow,
     filterTimeZone,
+    largeTree,
     nodes,
     scale,
     sessionPillWidth,
@@ -275,6 +287,19 @@ function BloomLayerComponent({
     const svg = linksSvgRef.current
     if (!linkRevealMountedRef.current) {
       linkRevealMountedRef.current = true
+      previousLinkLayoutKeyRef.current = linkLayoutKey
+      return
+    }
+    if (largeTree) {
+      // Crossing the threshold mid-glide must not leave the SVG transparent.
+      if (linkRevealTimerRef.current !== null) {
+        window.clearTimeout(linkRevealTimerRef.current)
+        linkRevealTimerRef.current = null
+        if (svg) {
+          svg.style.transition = ''
+          svg.style.opacity = ''
+        }
+      }
       previousLinkLayoutKeyRef.current = linkLayoutKey
       return
     }
@@ -302,7 +327,7 @@ function BloomLayerComponent({
       }, LINK_REVEAL_DURATION_MS + 40)
     }, LINK_REVEAL_DELAY_MS)
     linkRevealTimerRef.current = reveal
-  }, [linkLayoutKey])
+  }, [linkLayoutKey, largeTree])
 
   const invisibleIds = useMemo(() => {
     if (!bloomGeometry.filterIds) return foldHiddenIds
@@ -328,7 +353,8 @@ function BloomLayerComponent({
         ;(active as HTMLElement).blur()
       }
       wrapper.querySelectorAll<HTMLButtonElement>('button').forEach((button) => {
-        button.tabIndex = hidden ? -1 : 0
+        const tabIndex = hidden ? -1 : 0
+        if (button.tabIndex !== tabIndex) button.tabIndex = tabIndex
       })
     }
   }, [invisibleIds])
@@ -347,6 +373,12 @@ function BloomLayerComponent({
   // Cards whose layout slot moved (filter toggle, text scale) glide from their
   // previous position. Hidden cards animate in place through CSS transitions.
   useLayoutEffect(() => {
+    if (largeTree) {
+      for (const animation of nodeAnimations.current.values()) animation.cancel()
+      nodeAnimations.current.clear()
+      previousSlots.current.clear()
+      return
+    }
     const next = new Map<string, Point>()
     const reduced = prefersReducedMotion()
     for (const node of bloomGeometry.mountedNodes) {
@@ -387,7 +419,7 @@ function BloomLayerComponent({
       nodeAnimations.current.delete(id)
     }
     previousSlots.current = next
-  }, [bloomGeometry])
+  }, [bloomGeometry, largeTree])
 
   useEffect(
     () => () => {
@@ -582,7 +614,7 @@ function BloomLayerComponent({
                 rank={bloomGeometry.fullRanks[node.id] ?? 0}
                 tone={linkToneFor(node, hoveredVisible ? hoveredId : null, ancestors)}
                 quickEnter={newNodeIds.has(node.id)}
-                skipEntrance={skipEntrance}
+                skipEntrance={largeTree || skipEntrance}
               />
             </g>
           )
@@ -671,7 +703,8 @@ function BloomLayerComponent({
               adding={addingId === node.id}
               current={node.id === currentId}
               quickEnter={newNodeIds.has(node.id)}
-              skipEntrance={skipEntrance}
+              skipEntrance={largeTree || skipEntrance}
+              deferSummary={largeTree}
               fold={
                 descendants > 0
                   ? {
