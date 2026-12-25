@@ -25,6 +25,8 @@ graph maps to one Magic Hand tree through the existing `/api/sessions`, `/api/ta
 | `components/DrawFocusOverlay.tsx` | Focus detail dialog and focus rail (`styles/focus.css`) |
 | `boards.ts`, `graph-agent.ts` | Prompt-editable graph board model, validation/localStorage, `magic-graph` prompt/parse, and the client that edits a graph through the existing Magic Hand Agent API |
 | `components/DrawGraphComposer.tsx` | Bottom Magic Hand-style prompt composer: graph switcher, new graph (`+`), reset built-in, Agent status and graph prompt input (`styles/graph-composer.css`) |
+| `node-runs.ts`, `use-node-runs.ts` | Board↔Tree binding model, node RUN prompt builder/task API, live SSE/poll task snapshots and progress helpers |
+| `components/DrawTreeBindModal.tsx`, `components/DrawNodeMenu.tsx` | Tree binding/selection modal and matching glass right-click node menu (`styles/node-run.css`) |
 | `layer-scene.ts` | Pure tree layout/camera helpers for expanded layers |
 | `draw.css`, `styles/*.css` | `draw.css` imports per-surface partials; edit only your surface partial |
 | `bootstrap.tsx`, `draw.html` | Dedicated Vite HTML entry for `/draw` — not imported by the main app bundle |
@@ -256,12 +258,24 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
 > guide (`npm run draw:crud -- ...` and `batch`), validation rules, data policy and the
 > reproducible `npm run draw:crud:bench` benchmark.
 
-Graphs are edited in the browser with the `编辑图表` prompt composer; boards live in
+Graphs are edited in the browser with the `编辑图表` prompt composer; user boards live in
 `localStorage` and are never bundled into the repository.
 
 - `data/default-document.ts` defines only the generic empty starting board (`title`, `phases`,
   one empty `graphs.flow`). There are no seeded user graphs, tables, workflows, or optimization
-  lists in the repo.
+  lists in the default document.
+- `data/ui-kit-summary.ts` contains the curated **built-in project boards** `UIkit · 设计、体验与
+  进展` (id `builtin_uikit_summary`) documenting the UIkit design language and UILab progress, and
+  `UILab · P0–P2 Todo 建议` (id `builtin_uilab_todo`) with suggested P0–P2 UILab todos and
+  acceptance criteria. `data/draw-architecture.ts` contains the third curated board
+  `Draw · 总览、架构与进展` (id `builtin_draw_architecture`) summarising Draw's overall
+  architecture, capabilities and recent work. `readDrawBoardsStore()` appends each board once to a
+  browser store when its id is missing, without removing or overwriting existing user boards; the
+  newest injected
+  board opens on first load, after which the stored active choice is honored. Once injected each
+  behaves like any other board (can be archived, prompt-edited, and its stored copy is preserved;
+  it is not re-injected or reset). Fresh/corrupt stores start with the newest built-in board
+  active plus one empty `新图表` board.
 - User boards are created/edited by the prompt agent and stored in
   `localStorage['magichand.draw-boards.v1']`; existing user boards are preserved across reloads.
 - `node.graph` (string) points to another graph id in the same board; the card becomes a workflow
@@ -276,9 +290,19 @@ Graphs are edited in the browser with the `编辑图表` prompt composer; boards
   rendered as detail lists in the focus dialog on leaf cards; empty lists are omitted. Info cards
   prefer plain `points` bullet lists.
 
+## Tree binding & node RUN
+
+- **Bind any graph board to a Magic Hand tree**: click the bottom-left tree pill (or run an unbound node) to open the binding modal, choose any active tree and confirm. The binding (`boundTreeId` / `boundTreeName`) is saved with the board in `localStorage`; after binding the tree name stays visible in the bottom-left pill (with a live count while nodes are running). Click the pill to change or unbind the tree.
+- **Run any node**: right-click a card to open the glass context menu and click **Run task**, or press **⌘Enter / Ctrl+Enter** while a card is focused, hovered, or open in Focus detail (Cmd+R is avoided because browsers reserve it for reload). The first RUN on an unbound board opens the binding modal; confirming **绑定并运行** creates the task immediately. The task is created with `POST /api/tasks` (`mode: inherit`, `sessionId: boundTreeId`) in the bound tree using a prompt built from the node's title, summary, points and contract fields.
+- **Live progress on the card**: while the task is queued/running the card shows a `WAIT` / `RUN n%` chip, a live scan layer and bottom progress bar, and replaces the footer with the latest task activity (or queued/running status). Todo ratios drive determinate progress; tasks without todos use an indeterminate bar. Completion shows `DONE` with the outcome, errors show `ERR` with the error, and stopped tasks show `STOP`. Progress comes from the shared `/api/events?delta=1` stream with `/api/state` polling as fallback, and the last state is persisted per node so it survives reloads. One board can run multiple nodes concurrently; each node keeps its own task state.
+
 ## User data policy
 
-Draw graphs, boards, tables and workflow content are **user data**. Never commit them, never copy
-them into fixtures/tests/README examples, and keep them in browser `localStorage` or other
-git-ignored local storage. `.gitignore` blocks `draw/data/graphs/` and other graph/table data
-paths as a safety net; `draw/data/default-document.ts` must stay generic and empty.
+Draw graphs, boards, tables and workflow content created by users are **user data**. Never commit
+them, never copy them into fixtures/tests/README examples, and keep them in browser
+`localStorage` or other git-ignored local storage. `.gitignore` blocks `draw/data/graphs/` and
+other graph/table data paths as a safety net; `draw/data/default-document.ts` must stay generic
+and empty. The only graph content in the repo is the curated built-in project documentation
+boards in `draw/data/ui-kit-summary.ts` and `draw/data/draw-architecture.ts`; keep them project
+documentation only and never put user-created content into them (tests and fixtures must
+continue to use synthetic graphs).

@@ -6,8 +6,9 @@ It replaces reading `README.md` + `ARCHITECTURE.md` + `types.ts` + `boards.ts` f
 > **User data policy:** draw graphs/boards are user data. Operate only on local/untracked
 > files (e.g. `.tmp/...`, `.magichand/...`, or files the user explicitly provides). Never commit
 > user graph content, never copy it into tests/README, and keep `draw/data/default-document.ts`
-> generic and empty. The repo only ships an empty starting document; the app stores boards in
-> browser `localStorage['magichand.draw-boards.v1']`.
+> generic and empty. The repo ships an empty starting document plus curated built-in project
+> boards (`draw/data/ui-kit-summary.ts` and `draw/data/draw-architecture.ts`, each injected once
+> when missing); the app stores user boards in browser `localStorage['magichand.draw-boards.v1']`.
 
 ## One command for CRUD
 
@@ -123,6 +124,9 @@ DrawBoardsStore { version: 1, boards: DrawBoard[], activeBoardId: string }
   workflow card that expands that child graph. Leaf cards preferably use `points` bullets;
   `inputs/outputs/...` are optional contract fields shown in Focus detail.
 - `archivedAt` hides a board from the active switcher; at least one active board must remain.
+- Board metadata may also include `boundTreeId` / `boundTreeName` (the Magic Hand tree bound for
+  node RUN) and `runs` (per-node `{ taskId, status, ... }` keyed by `graphId:nodeId`). CRUD and
+  validation preserve these fields as metadata; they are not part of `DrawDocument`.
 
 ## Fast workflow
 

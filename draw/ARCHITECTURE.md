@@ -15,6 +15,7 @@ a pure helper or graph data file.
 | Focus detail overlay | `components/DrawFocusOverlay.tsx` | `styles/focus.css` | detail content, focus morph, copy/prev/next |
 | Graph prompt editing (boards + Agent composer) | `components/DrawGraphComposer.tsx`, `boards.ts`, `graph-agent.ts` | `styles/graph-composer.css` | graph board model/validation, prompt parse, graph prompt UI |
 | Archived graph boards | `components/DrawArchivePanel.tsx`, `boards.ts` | `styles/archive.css`, `styles/topbar.css` | archive/restore boards, hidden from switcher/composer |
+| Tree binding + node RUN | `node-runs.ts`, `use-node-runs.ts`, `components/DrawTreeBindModal.tsx`, `components/DrawNodeMenu.tsx` | `styles/node-run.css` | board↔tree binding, right-click menu, Cmd/Ctrl+Enter, live task progress on cards |
 | Tree expansion / layer labels | `expansion.ts`, `tree-layout.ts`, `layer-scene.ts` | `stage.css`, `overlays.css` | multi-branch expansion tree, tree links, band labels, camera |
 | Tree camera math, remembered scale | `tree-layout.ts`, `layer-scene.ts`, `scale.ts`, `focus.ts` | — | camera focus curves, fit/focus geometry, persisted zoom scale |
 | Graph model & derived data | `types.ts`, `graph-model.ts` | — | node schema, runtime `loadDocument`, derived contract/item graphs |
@@ -86,6 +87,16 @@ phases[], graphs }`; each graph is `{ title, subtitle?, nodes[], edges[] }`.
 - Node ids must be unique within a graph, edges must reference existing node ids, and `col`/`row`
   are non-negative grid coordinates (missing ones are auto-placed).
 - Tests must build synthetic graphs locally instead of importing bundled user data.
+- `data/ui-kit-summary.ts` and `data/draw-architecture.ts` hold the curated built-in
+  project-documentation boards (UIkit summary, UILab P0–P2 todo suggestions, Draw architecture &
+  progress), each injected once into browser stores when its id is missing; keep them project
+  documentation only and keep `data/default-document.ts` empty.
+- A board may bind one Magic Hand tree (`boundTreeId`, `boundTreeName`) and persist per-node run
+  snapshots (`runs`, keyed by `graphId:nodeId` with the Magic Hand `taskId`). These are board
+  metadata, not graph content: keep them preserved through normalization/agent edits, and keep
+  node RUN prompts free of `magic-graph` edit instructions. Live task state comes from the shared
+  `/api/events?delta=1` stream plus `/api/state` fallback; a bound tree runs independent tasks per
+  node, without touching the Magic Hand forest view.
 - Agent file CRUD goes through [`AGENTS.md`](AGENTS.md) and `npm run draw:crud -- ...`; the CLI
   operates only on explicit local/untracked JSON paths and reuses the board normalization rules
   in `boards.ts` for validation (`validate --fix`).

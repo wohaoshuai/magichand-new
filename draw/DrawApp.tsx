@@ -13,6 +13,8 @@ import { DrawFocusOverlay } from './components/DrawFocusOverlay'
 import { DrawGraphComposer } from './components/DrawGraphComposer'
 import { DrawTopBar } from './components/DrawTopBar'
 import { GraphLayer } from './components/DrawGraphLayer'
+import { DrawTreeBindModal } from './components/DrawTreeBindModal'
+import { DrawNodeMenu } from './components/DrawNodeMenu'
 import {
   FOCUS_TRANSITION_MS,
   fitLayerScene,
@@ -64,15 +66,29 @@ import {
   activeDrawBoards,
   archiveDrawBoard,
   archivedDrawBoards,
+  bindDrawBoardTree,
   createEmptyDrawBoard,
   persistDrawBoardsStore,
   readDrawBoardsStore,
   restoreDrawBoard,
+  setBoardNodeRun,
+  unbindDrawBoardTree,
   updateBoardSessionId,
   type DrawBoard,
 } from './boards'
 import { DrawArchivePanel } from './components/DrawArchivePanel'
 import { ensureGraphSession } from './graph-agent'
+import {
+  buildNodeRunPrompt,
+  createDrawNodeRunTask,
+  drawNodeRunFromTask,
+  isDrawRunActive,
+  nodeRunKey,
+  splitNodeRunKey,
+  type DrawNodeRun,
+  type DrawTreeBinding,
+} from './node-runs'
+import { useDrawRunTracker } from './use-node-runs'
 import { buildExpansionLayout, type ExpansionTreeLayout } from './tree-layout'
 import type {
   CardDisplayMode,
@@ -174,6 +190,11 @@ export default function DrawApp() {
   const focusRevealFrame = useRef<number | null>(null)
   const enterTimer = useRef<number | null>(null)
   const sizeRef = useRef('')
+  const hoveredTargetRef = useRef<{
+    expansionId: string
+    graphId: string
+    nodeId: string
+  } | null>(null)
   // Every expanded branch is a node in this expansion tree. Multiple leaves can
   // stay open at once; the active branch path drives the top-bar breadcrumb and
   // focus detail resolution.
@@ -181,6 +202,22 @@ export default function DrawApp() {
   const [activeBoardId, setActiveBoardId] = useState(initialBoardsStore.activeBoardId)
   const [composerOpen, setComposerOpen] = useState(false)
   const [archivePanelOpen, setArchivePanelOpen] = useState(false)
+  const [contextMenu, setContextMenu] = useState<{
+    boardId: string
+    graphId: string
+    expansionId: string
+    nodeId: string
+    x: number
+    y: number
+  } | null>(null)
+  const [bindModal, setBindModal] = useState<{
+    mode: 'run' | 'manage'
+    boardId: string
+    graphId?: string
+    nodeId?: string
+  } | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeTimer = useRef<number | null>(null)
   const [expansions, setExpansions] = useState<ExpansionMap>(() =>
     createRootExpansion(
       initialBoard.startGraph,
@@ -252,10 +289,54 @@ export default function DrawApp() {
     activeBoards.find((board) => board.id === activeBoardId) ?? activeBoards[0] ?? boards[0]
   const activeBoardIdRef = useRef(activeBoard.id)
   activeBoardIdRef.current = activeBoard.id
+  const activeBoardRef = useRef(activeBoard)
+  activeBoardRef.current = activeBoard
+  const activeModelRef = useRef(activeModel)
+  activeModelRef.current = activeModel
+  const selectedIdRef = useRef(selectedId)
+  selectedIdRef.current = selectedId
+  const boardsRef = useRef(boards)
+  boardsRef.current = boards
+
+  const trackedRunTaskIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const board of boards) {
+      for (const run of Object.values(board.runs ?? {})) {
+        if (run.taskId) ids.add(run.taskId)
+      }
+    }
+    return [...ids]
+  }, [boards])
+  const { snapshots: runSnapshots, ingestTask } = useDrawRunTracker(trackedRunTaskIds)
+  const runSnapshotsRef = useRef(runSnapshots)
+  runSnapshotsRef.current = runSnapshots
+  const nodeRunsByGraph = useMemo(() => {
+    const byGraph: Record<string, Record<string, DrawNodeRun>> = {}
+    for (const [key, stored] of Object.entries(activeBoard.runs ?? {})) {
+      const parts = splitNodeRunKey(key)
+      if (!parts || !activeBoard.graphs[parts.graphId]) continue
+      const live = runSnapshots[stored.taskId] ?? stored
+      const graphRuns = (byGraph[parts.graphId] ??= {})
+      graphRuns[parts.nodeId] = live
+    }
+    return byGraph
+  }, [activeBoard.runs, activeBoard.graphs, runSnapshots])
+  const activeRunCount = useMemo(() => {
+    let count = 0
+    for (const stored of Object.values(activeBoard.runs ?? {})) {
+      const live = runSnapshots[stored.taskId] ?? stored
+      if (isDrawRunActive(live.status)) count += 1
+    }
+    return count
+  }, [activeBoard.runs, runSnapshots])
   const composerOpenRef = useRef(composerOpen)
   composerOpenRef.current = composerOpen
   const archivePanelOpenRef = useRef(archivePanelOpen)
   archivePanelOpenRef.current = archivePanelOpen
+  const bindModalOpenRef = useRef(Boolean(bindModal))
+  bindModalOpenRef.current = Boolean(bindModal)
+  const contextMenuOpenRef = useRef(Boolean(contextMenu))
+  contextMenuOpenRef.current = Boolean(contextMenu)
   const expandedCardsByPanel = useMemo(
     () => expandedAnchorIdsByPanel(expansions),
     [expansions],
@@ -658,6 +739,61 @@ export default function DrawApp() {
     persistDrawBoardsStore({ version: 1, boards, activeBoardId: activeBoard.id })
   }, [boards, activeBoard.id])
 
+  const showNotice = useCallback((message: string) => {
+    if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
+    setNotice(message)
+    noticeTimer.current = window.setTimeout(() => {
+      noticeTimer.current = null
+      setNotice(null)
+    }, 4200)
+  }, [])
+
+  // Persist only meaningful transitions (queued/running/done/error/stop) so
+  // high-frequency activity frames stay in memory without writing localStorage.
+  useEffect(() => {
+    setBoards((current) => {
+      let changed = false
+      const next = current.map((board) => {
+        if (!board.runs) return board
+        let runs: Record<string, DrawNodeRun> | null = null
+        for (const [key, stored] of Object.entries(board.runs)) {
+          const live = runSnapshots[stored.taskId]
+          if (!live) continue
+          if (
+            live.status === stored.status &&
+            live.outcome === stored.outcome &&
+            live.error === stored.error &&
+            live.todosDone === stored.todosDone &&
+            live.todosTotal === stored.todosTotal &&
+            (live.completedAt ?? null) === (stored.completedAt ?? null)
+          ) {
+            continue
+          }
+          runs ??= { ...board.runs }
+          runs[key] = live
+        }
+        if (!runs) return board
+        changed = true
+        return { ...board, runs }
+      })
+      return changed ? next : current
+    })
+  }, [runSnapshots])
+
+  // A right-click menu is transient: dismiss it on scroll, resize or Escape
+  // (Escape itself is handled by the menu component) so no stale card action
+  // stays floating after the canvas moves.
+  useEffect(() => {
+    if (!contextMenu) return
+    const close = () => setContextMenu(null)
+    window.addEventListener('wheel', close, { passive: true })
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('wheel', close)
+      window.removeEventListener('resize', close)
+    }
+  }, [contextMenu])
+
   useEffect(() => {
     document.title = `Magic Hand — Draw · ${activeBoard.title}`
   }, [activeBoard.title])
@@ -731,6 +867,7 @@ export default function DrawApp() {
       if (panSyncTimer.current !== null) window.clearTimeout(panSyncTimer.current)
       if (clickResetTimer.current !== null) window.clearTimeout(clickResetTimer.current)
       if (panInertiaFrame.current !== null) cancelAnimationFrame(panInertiaFrame.current)
+      if (noticeTimer.current !== null) window.clearTimeout(noticeTimer.current)
       for (const frame of focusRafs.current) cancelAnimationFrame(frame)
     }
   }, [])
@@ -900,6 +1037,8 @@ export default function DrawApp() {
       viewRef.current = targetView
       setView(targetView)
     }
+    setContextMenu(null)
+    hoveredTargetRef.current = null
     setExpansions(nextExpansions)
     setActiveId(nextActiveId)
     markEntering(options.enteringIds ?? null)
@@ -1077,7 +1216,13 @@ export default function DrawApp() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (archivePanelOpenRef.current) return
+      if (
+        archivePanelOpenRef.current ||
+        bindModalOpenRef.current ||
+        contextMenuOpenRef.current
+      ) {
+        return
+      }
       const target = event.target instanceof HTMLElement ? event.target : null
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
       if (
@@ -1453,6 +1598,8 @@ export default function DrawApp() {
 
   /** Load a board document into the renderer and restart from its root graph. */
   const syncBoardToCanvas = (board: DrawBoard) => {
+    setContextMenu(null)
+    hoveredTargetRef.current = null
     loadDocument(board)
     const rootModel = resolveModel(board.startGraph) ?? startModel
     const nextExpansions = createRootExpansion(board.startGraph, rootModel.title)
@@ -1573,6 +1720,98 @@ export default function DrawApp() {
     )
   }
 
+  const startNodeRunWithBoard = async (board: DrawBoard, graphId: string, nodeId: string) => {
+    const node = board.graphs[graphId]?.nodes.find((item) => item.id === nodeId)
+    if (!node) {
+      showNotice('找不到这个节点。')
+      return
+    }
+    const treeId = board.boundTreeId
+    if (!treeId) {
+      setContextMenu(null)
+      setBindModal({
+        mode: 'run',
+        boardId: board.id,
+        graphId,
+        nodeId,
+      })
+      return
+    }
+    const key = nodeRunKey(graphId, nodeId)
+    const stored = board.runs?.[key]
+    const live = stored ? runSnapshotsRef.current[stored.taskId] ?? stored : undefined
+    if (live && isDrawRunActive(live.status)) {
+      showNotice(`「${node.title}」正在运行中…`)
+      return
+    }
+    try {
+      const prompt = buildNodeRunPrompt(board, graphId, node)
+      const task = await createDrawNodeRunTask(treeId, prompt)
+      const record = drawNodeRunFromTask(task, {
+        startedAt: new Date().toISOString(),
+      })
+      ingestTask(task)
+      setBoards((current) =>
+        current.map((item) =>
+          item.id === board.id ? setBoardNodeRun(item, key, record) : item,
+        ),
+      )
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      showNotice(`启动 RUN 失败：${message}`)
+    }
+  }
+
+  const requestRunNode = (boardId: string, graphId: string, nodeId: string) => {
+    const board = boardsRef.current.find((item) => item.id === boardId)
+    if (!board) return
+    setContextMenu(null)
+    if (!board.boundTreeId) {
+      setBindModal({
+        mode: 'run',
+        boardId: board.id,
+        graphId,
+        nodeId,
+      })
+      return
+    }
+    void startNodeRunWithBoard(board, graphId, nodeId)
+  }
+
+  const closeBindModal = useCallback(() => setBindModal(null), [])
+  const closeContextMenu = useCallback(() => setContextMenu(null), [])
+
+  const handleTreeConfirm = (tree: DrawTreeBinding) => {
+    const modal = bindModal
+    if (!modal) return
+    const board = boardsRef.current.find((item) => item.id === modal.boardId)
+    if (!board) {
+      setBindModal(null)
+      return
+    }
+    const bound = bindDrawBoardTree(board, tree)
+    setBoards((current) =>
+      current.map((item) => (item.id === board.id ? bindDrawBoardTree(item, tree) : item)),
+    )
+    setBindModal(null)
+    showNotice(`已绑定 Tree：${tree.name}`)
+    if (modal.mode === 'run' && modal.graphId && modal.nodeId) {
+      void startNodeRunWithBoard(bound, modal.graphId, modal.nodeId)
+    }
+  }
+
+  const handleTreeUnbind = () => {
+    const modal = bindModal
+    if (!modal) return
+    setBoards((current) =>
+      current.map((item) =>
+        item.id === modal.boardId ? unbindDrawBoardTree(item) : item,
+      ),
+    )
+    setBindModal(null)
+    showNotice('已解除 Tree 绑定')
+  }
+
   // Memoized TopBar/Composer/GraphLayer receive ref-backed action wrappers so
   // hover/camera state changes don't recreate every callback and force those
   // subtrees to re-render.
@@ -1588,6 +1827,7 @@ export default function DrawApp() {
     stepDensity,
     changeCardMode,
     changeExpandMode,
+    requestRunNode,
   })
   actionsRef.current = {
     selectBoard,
@@ -1601,6 +1841,7 @@ export default function DrawApp() {
     stepDensity,
     changeCardMode,
     changeExpandMode,
+    requestRunNode,
   }
   const stableSelectBoard = useCallback(
     (boardId: string) => actionsRef.current.selectBoard(boardId),
@@ -1669,10 +1910,166 @@ export default function DrawApp() {
       handleCardFocusRef.current(expansionId, node),
     [],
   )
+  const handleCardHoverRef = useRef<(expansionId: string, nodeId: string | null) => void>(
+    () => {},
+  )
+  handleCardHoverRef.current = (expansionId, nodeId) => {
+    if (!nodeId) {
+      if (hoveredTargetRef.current?.expansionId === expansionId) {
+        hoveredTargetRef.current = null
+      }
+      return
+    }
+    const expansion = expansionsRef.current[expansionId]
+    if (!expansion) return
+    hoveredTargetRef.current = {
+      expansionId,
+      graphId: expansion.graphId,
+      nodeId,
+    }
+  }
+  const stableCardHover = useCallback(
+    (expansionId: string, nodeId: string | null) =>
+      handleCardHoverRef.current(expansionId, nodeId),
+    [],
+  )
+  const handleCardContextMenuRef = useRef(
+    (expansionId: string, node: DrawNode, x: number, y: number) => {
+      const expansion = expansionsRef.current[expansionId]
+      if (!expansion) return
+      const board = activeBoardRef.current
+      if (!board.graphs[expansion.graphId]?.nodes.some((item) => item.id === node.id)) return
+      lastCardRef.current = { expansionId, id: node.id }
+      hoveredTargetRef.current = { expansionId, graphId: expansion.graphId, nodeId: node.id }
+      setContextMenu({
+        boardId: board.id,
+        graphId: expansion.graphId,
+        expansionId,
+        nodeId: node.id,
+        x,
+        y,
+      })
+    },
+  )
+  const stableCardContextMenu = useCallback(
+    (expansionId: string, node: DrawNode, x: number, y: number) =>
+      handleCardContextMenuRef.current(expansionId, node, x, y),
+    [],
+  )
+
+  // Cmd/Ctrl + Enter runs the focused/hovered draw node (or the node open in
+  // the detail overlay). Cmd+R is intentionally not used because browsers
+  // reserve it for reload. If the board has no bound tree, the binding modal opens.
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return
+      if (event.key !== 'Enter' || event.repeat) return
+      if (
+        archivePanelOpenRef.current ||
+        bindModalOpenRef.current ||
+        contextMenuOpenRef.current
+      ) {
+        return
+      }
+      const targetEl = event.target instanceof HTMLElement ? event.target : null
+      const activeEl = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      if (
+        targetEl?.closest(
+          'input, textarea, select, [contenteditable="true"], [role="textbox"]',
+        ) ||
+        activeEl?.closest(
+          '.draw-graph-composer-wrap, input, textarea, select, [contenteditable="true"]',
+        )
+      ) {
+        return
+      }
+      const board = activeBoardRef.current
+      if (!board) return
+      const request = (graphId: string, nodeId: string) => {
+        event.preventDefault()
+        event.stopPropagation()
+        actionsRef.current.requestRunNode(board.id, graphId, nodeId)
+      }
+
+      if (selectedIdRef.current) {
+        const model = activeModelRef.current
+        if (model.nodeById.has(selectedIdRef.current)) {
+          request(model.id, selectedIdRef.current)
+          return
+        }
+      }
+
+      const resolveCard = (card: HTMLElement) => {
+        const nodeId = card.dataset.nodeId
+        const expansionId =
+          card.closest<HTMLElement>('.draw-layer')?.dataset.expansionId ?? ''
+        if (!nodeId || !expansionId) return null
+        const expansion = expansionsRef.current[expansionId]
+        if (!expansion) return null
+        if (!board.graphs[expansion.graphId]?.nodes.some((item) => item.id === nodeId)) {
+          return null
+        }
+        return { graphId: expansion.graphId, nodeId }
+      }
+
+      const focusedCard = activeEl?.closest<HTMLElement>('.draw-card') ?? null
+      if (focusedCard) {
+        const target = resolveCard(focusedCard)
+        if (target) {
+          request(target.graphId, target.nodeId)
+          return
+        }
+      }
+
+      const hovered = hoveredTargetRef.current
+      if (hovered) {
+        const expansion = expansionsRef.current[hovered.expansionId]
+        if (
+          expansion &&
+          board.graphs[expansion.graphId]?.nodes.some((item) => item.id === hovered.nodeId)
+        ) {
+          request(expansion.graphId, hovered.nodeId)
+          return
+        }
+      }
+
+      const last = lastCardRef.current
+      if (last) {
+        const expansion = expansionsRef.current[last.expansionId]
+        if (
+          expansion &&
+          board.graphs[expansion.graphId]?.nodes.some((item) => item.id === last.id)
+        ) {
+          request(expansion.graphId, last.id)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown, true)
+    return () => window.removeEventListener('keydown', onKeyDown, true)
+  }, [])
+
+  const contextMenuNode =
+    contextMenu && contextMenu.boardId === activeBoard.id
+      ? activeBoard.graphs[contextMenu.graphId]?.nodes.find(
+          (item) => item.id === contextMenu.nodeId,
+        ) ?? null
+      : null
+  const contextMenuRun = contextMenu
+    ? nodeRunsByGraph[contextMenu.graphId]?.[contextMenu.nodeId]
+    : undefined
+  const bindModalBoard = bindModal
+    ? boards.find((board) => board.id === bindModal.boardId) ?? null
+    : null
+  const bindPendingNodeTitle =
+    bindModal?.graphId && bindModal?.nodeId && bindModalBoard
+      ? bindModalBoard.graphs[bindModal.graphId]?.nodes.find(
+          (item) => item.id === bindModal.nodeId,
+        )?.title
+      : undefined
 
   return (
     <div
-      className={`draw-app${panning ? ' is-panning' : ''}${selectedNode ? ' is-focus-open' : ''}${selectedNode && focusPhase === 'closing' ? ' is-focus-closing' : ''}`}
+      className={`draw-app${panning ? ' is-panning' : ''}${selectedNode ? ' is-focus-open' : ''}${selectedNode && focusPhase === 'closing' ? ' is-focus-closing' : ''}${composerOpen ? ' is-composer-open' : ''}`}
     >
       <DrawTopBar
         stack={stack}
@@ -1749,8 +2146,11 @@ export default function DrawApp() {
               interactive
               density={density}
               cardMode={cardMode}
+              nodeRuns={nodeRunsByGraph[band.graphId]}
               onCardClick={stableCardClick}
               onCardFocus={stableCardFocus}
+              onCardHover={stableCardHover}
+              onCardContextMenu={stableCardContextMenu}
             />
           )
         })}
@@ -1781,6 +2181,37 @@ export default function DrawApp() {
 
       </div>
 
+      {activeBoard.boundTreeId && (
+        <button
+          type="button"
+          className={`draw-tree-badge${activeRunCount > 0 ? ' is-running' : ''}`}
+          data-bound-tree-id={activeBoard.boundTreeId}
+          onClick={() => {
+            setContextMenu(null)
+            setBindModal({ mode: 'manage', boardId: activeBoard.id })
+          }}
+          aria-label={`已绑定 Tree：${activeBoard.boundTreeName || '未命名 Tree'}，点击更换绑定`}
+          title={`已绑定 Tree：${activeBoard.boundTreeName || '未命名 Tree'} · 点击更换绑定`}
+        >
+          <svg className="draw-tree-badge__icon" viewBox="0 0 16 16" aria-hidden="true">
+            <path d="M8 14V8.4M8 8.4 4.4 4.8M8 8.4l3.6-3.6M8 8.4V4.2" />
+            <circle cx="8" cy="3.2" r="1.3" />
+            <circle cx="3.8" cy="4.1" r="1.3" />
+            <circle cx="12.2" cy="4.1" r="1.3" />
+          </svg>
+          <span className="draw-tree-badge__label">TREE</span>
+          <span className="draw-tree-badge__name">
+            {activeBoard.boundTreeName || '未命名 Tree'}
+          </span>
+          {activeRunCount > 0 && (
+            <span className="draw-tree-badge__live" aria-hidden="true">
+              <i />
+              {activeRunCount}
+            </span>
+          )}
+        </button>
+      )}
+
       <DrawGraphComposer
         open={composerOpen}
         boards={activeBoards}
@@ -1796,6 +2227,39 @@ export default function DrawApp() {
           boards={archivedBoards}
           onClose={closeArchivePanel}
           onRestore={stableRestoreBoard}
+        />
+      )}
+
+      {notice && (
+        <div className="draw-toast" role="status" aria-live="polite">
+          {notice}
+        </div>
+      )}
+
+      {contextMenu && contextMenuNode && contextMenu.boardId === activeBoard.id && (
+        <DrawNodeMenu
+          node={contextMenuNode}
+          run={contextMenuRun}
+          boundTreeName={activeBoard.boundTreeName}
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onRun={() => {
+            const menu = contextMenu
+            setContextMenu(null)
+            actionsRef.current.requestRunNode(menu.boardId, menu.graphId, menu.nodeId)
+          }}
+          onClose={closeContextMenu}
+        />
+      )}
+
+      {bindModal && bindModalBoard && (
+        <DrawTreeBindModal
+          board={bindModalBoard}
+          mode={bindModal.mode}
+          pendingNodeTitle={bindPendingNodeTitle}
+          onConfirm={handleTreeConfirm}
+          onClose={closeBindModal}
+          onUnbind={bindModalBoard.boundTreeId ? handleTreeUnbind : undefined}
         />
       )}
 

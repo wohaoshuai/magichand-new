@@ -9,6 +9,8 @@ import {
   readDrawBoardsStore,
   restoreDrawBoard,
 } from '../draw/boards'
+import { UILAB_TODO_BOARD_ID, UIKIT_SUMMARY_BOARD_ID } from '../draw/data/ui-kit-summary'
+import { DRAW_ARCHITECTURE_BOARD_ID } from '../draw/data/draw-architecture'
 import type { DrawBoard } from '../draw/boards'
 
 function storageFor(initial?: string) {
@@ -76,9 +78,14 @@ describe('draw board archive model', () => {
     persistDrawBoardsStore({ version: 1, boards: [archived, active], activeBoardId: 'active' })
 
     const restored = readDrawBoardsStore()
-    expect(restored.boards).toHaveLength(2)
-    expect(restored.activeBoardId).toBe('active')
-    expect(activeDrawBoards(restored.boards).map((board) => board.id)).toEqual(['active'])
+    expect(restored.boards).toHaveLength(5)
+    expect(restored.activeBoardId).toBe(DRAW_ARCHITECTURE_BOARD_ID)
+    expect(activeDrawBoards(restored.boards).map((board) => board.id)).toEqual([
+      'active',
+      UIKIT_SUMMARY_BOARD_ID,
+      UILAB_TODO_BOARD_ID,
+      DRAW_ARCHITECTURE_BOARD_ID,
+    ])
     expect(archivedDrawBoards(restored.boards).map((board) => board.id)).toEqual(['archived'])
     expect(archivedDrawBoards(restored.boards)[0].archivedAt).toBe('2026-03-04T00:00:00.000Z')
   })
@@ -86,8 +93,15 @@ describe('draw board archive model', () => {
   it('falls back to an active board when the stored active board is archived', () => {
     const archived = archiveDrawBoard(namedBoard('Archived', 'archived'), '2026-03-04T00:00:00.000Z')
     const active = namedBoard('Active', 'active')
+    const builtIn = namedBoard('UIkit', UIKIT_SUMMARY_BOARD_ID)
+    const todoBuiltIn = namedBoard('UILab Todo', UILAB_TODO_BOARD_ID)
+    const drawBuiltIn = namedBoard('Draw Architecture', DRAW_ARCHITECTURE_BOARD_ID)
     const { localStorage } = storageFor(
-      JSON.stringify({ version: 1, boards: [archived, active], activeBoardId: 'archived' }),
+      JSON.stringify({
+        version: 1,
+        boards: [archived, active, builtIn, todoBuiltIn, drawBuiltIn],
+        activeBoardId: 'archived',
+      }),
     )
     vi.stubGlobal('window', { localStorage })
     const restored = readDrawBoardsStore()
@@ -97,14 +111,33 @@ describe('draw board archive model', () => {
   it('restores one board when every stored board was archived', () => {
     const a = archiveDrawBoard(namedBoard('A', 'a'), '2026-01-01T00:00:00.000Z')
     const b = archiveDrawBoard(namedBoard('B', 'b'), '2026-01-02T00:00:00.000Z')
+    const builtIn = archiveDrawBoard(
+      namedBoard('UIkit', UIKIT_SUMMARY_BOARD_ID),
+      '2026-01-03T00:00:00.000Z',
+    )
+    const todoBuiltIn = archiveDrawBoard(
+      namedBoard('UILab Todo', UILAB_TODO_BOARD_ID),
+      '2026-01-03T00:00:00.000Z',
+    )
+    const drawBuiltIn = archiveDrawBoard(
+      namedBoard('Draw Architecture', DRAW_ARCHITECTURE_BOARD_ID),
+      '2026-01-03T00:00:00.000Z',
+    )
     const { localStorage } = storageFor(
-      JSON.stringify({ version: 1, boards: [a, b], activeBoardId: 'b' }),
+      JSON.stringify({
+        version: 1,
+        boards: [a, b, builtIn, todoBuiltIn, drawBuiltIn],
+        activeBoardId: 'b',
+      }),
     )
     vi.stubGlobal('window', { localStorage })
     const restored = readDrawBoardsStore()
     expect(restored.activeBoardId).toBe('a')
     expect(restored.boards[0].archivedAt).toBeUndefined()
     expect(restored.boards[1].archivedAt).toBe('2026-01-02T00:00:00.000Z')
+    expect(restored.boards[2].archivedAt).toBe('2026-01-03T00:00:00.000Z')
+    expect(restored.boards[3].archivedAt).toBe('2026-01-03T00:00:00.000Z')
+    expect(restored.boards[4].archivedAt).toBe('2026-01-03T00:00:00.000Z')
     expect(activeDrawBoards(restored.boards).map((board) => board.id)).toEqual(['a'])
   })
 })

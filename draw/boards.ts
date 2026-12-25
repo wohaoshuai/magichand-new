@@ -2,6 +2,17 @@
 
 import type { DrawDocument, DrawEdge, DrawGraphDef, DrawNode, DrawPhase } from './types'
 import { defaultDrawDocument } from './data/default-document'
+import {
+  UILAB_TODO_BOARD_ID,
+  UIKIT_SUMMARY_BOARD_ID,
+  uiKitSummaryDocument,
+  uiLabTodoDocument,
+} from './data/ui-kit-summary'
+import {
+  DRAW_ARCHITECTURE_BOARD_ID,
+  drawArchitectureDocument,
+} from './data/draw-architecture'
+import type { DrawNodeRun } from './node-runs'
 
 export interface DrawBoardAgentNote {
   prompt: string
@@ -16,6 +27,11 @@ export interface DrawBoard extends DrawDocument {
   revision: number
   /** Magic Hand tree (session) that edits this graph, created lazily. */
   sessionId?: string
+  /** Magic Hand tree bound to this board for node RUN tasks. */
+  boundTreeId?: string
+  boundTreeName?: string
+  /** Latest per-node RUN state, keyed by `${graphId}:${nodeId}`. */
+  runs?: Record<string, DrawNodeRun>
   lastAgent?: DrawBoardAgentNote
   /** Set when the graph is archived; archived boards keep all content. */
   archivedAt?: string
@@ -323,12 +339,49 @@ export function normalizeGraphDocument(raw: unknown, fallback: DrawDocument): Dr
   }
 }
 
+function createBuiltInBoard(id: string, source: DrawDocument): DrawBoard {
+  const now = nowIso()
+  const document: DrawDocument =
+    typeof structuredClone === 'function'
+      ? structuredClone(source)
+      : JSON.parse(JSON.stringify(source)) as DrawDocument
+  return {
+    ...document,
+    id,
+    createdAt: now,
+    updatedAt: now,
+    revision: 1,
+  }
+}
+
+/** Built-in curated board: project documentation injected once if missing. */
+export function createBuiltInUiKitBoard(): DrawBoard {
+  return createBuiltInBoard(UIKIT_SUMMARY_BOARD_ID, uiKitSummaryDocument)
+}
+
+/** Built-in curated board: suggested P0–P2 UILab todos, injected once if missing. */
+export function createBuiltInUiLabTodoBoard(): DrawBoard {
+  return createBuiltInBoard(UILAB_TODO_BOARD_ID, uiLabTodoDocument)
+}
+
+/** Built-in curated board: Draw architecture, capabilities and recent work. */
+export function createBuiltInDrawArchitectureBoard(): DrawBoard {
+  return createBuiltInBoard(DRAW_ARCHITECTURE_BOARD_ID, drawArchitectureDocument)
+}
+
+const BUILT_IN_BOARD_FACTORIES = [
+  createBuiltInUiKitBoard,
+  createBuiltInUiLabTodoBoard,
+  createBuiltInDrawArchitectureBoard,
+]
+
 function seededBoardsStore(): DrawBoardsStore {
   const board = createEmptyDrawBoard([])
+  const builtIns = BUILT_IN_BOARD_FACTORIES.map((createBuiltIn) => createBuiltIn())
   return {
     version: 1,
-    boards: [board],
-    activeBoardId: board.id,
+    boards: [board, ...builtIns],
+    activeBoardId: builtIns[builtIns.length - 1].id,
   }
 }
 
@@ -390,6 +443,48 @@ export function restoreDrawBoard(board: DrawBoard): DrawBoard {
   return rest
 }
 
+const RUN_STATUSES = new Set(['queued', 'running', 'done', 'error', 'cancelled'])
+
+function sanitizeNodeRuns(raw: unknown): Record<string, DrawNodeRun> | undefined {
+  if (!isRecord(raw)) return undefined
+  const runs: Record<string, DrawNodeRun> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= 1000) break
+    if (!/^[^:]+:.+$/.test(key) || !isRecord(value)) continue
+    const taskId = asText(value.taskId, 80)
+    if (!taskId) continue
+    const rawStatus = asText(value.status, 20)
+    if (!RUN_STATUSES.has(rawStatus)) continue
+    const startedAt = asText(value.startedAt, 40) || nowIso()
+    const updatedAt = asText(value.updatedAt, 40) || startedAt
+    const todosDoneRaw = Number(value.todosDone)
+    const todosTotalRaw = Number(value.todosTotal)
+    const todosDone =
+      Number.isFinite(todosDoneRaw) && todosDoneRaw >= 0 ? Math.floor(todosDoneRaw) : 0
+    const todosTotal =
+      Number.isFinite(todosTotalRaw) && todosTotalRaw >= 0 ? Math.floor(todosTotalRaw) : 0
+    const detail = asOptionalText(value.detail, 400)
+    const error = asOptionalText(value.error, 600)
+    const outcome = asOptionalText(value.outcome, 400)
+    const completedAt = asText(value.completedAt, 40)
+    runs[key] = {
+      taskId,
+      status: rawStatus as DrawNodeRun['status'],
+      ...(detail ? { detail } : {}),
+      todosDone,
+      todosTotal,
+      startedAt,
+      updatedAt,
+      ...(completedAt ? { completedAt } : { completedAt: null }),
+      ...(error ? { error } : {}),
+      ...(outcome ? { outcome } : {}),
+    }
+    count += 1
+  }
+  return count > 0 ? runs : undefined
+}
+
 function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocument): DrawBoard | null {
   const document = normalizeGraphDocument(raw, fallback)
   if (!document) return null
@@ -408,6 +503,12 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
       }
     : undefined
   const archivedAt = asText(raw.archivedAt, 40)
+  const boundTreeId =
+    typeof raw.boundTreeId === 'string' && raw.boundTreeId.trim()
+      ? raw.boundTreeId.trim().slice(0, 80)
+      : undefined
+  const boundTreeName = boundTreeId ? asText(raw.boundTreeName, 120) || '未命名 Tree' : undefined
+  const runs = sanitizeNodeRuns(raw.runs)
   return {
     ...document,
     id,
@@ -417,6 +518,9 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
     ...(typeof raw.sessionId === 'string' && raw.sessionId.trim()
       ? { sessionId: raw.sessionId.trim().slice(0, 80) }
       : {}),
+    ...(boundTreeId ? { boundTreeId } : {}),
+    ...(boundTreeName ? { boundTreeName } : {}),
+    ...(runs ? { runs } : {}),
     ...(lastAgent ? { lastAgent } : {}),
     ...(archivedAt ? { archivedAt } : {}),
   }
@@ -441,6 +545,16 @@ export function readDrawBoardsStore(): DrawBoardsStore {
       }
     }
     if (boards.length === 0) boards.push(createEmptyDrawBoard([]))
+    let injectedBuiltInId: string | null = null
+    for (const createBuiltIn of BUILT_IN_BOARD_FACTORIES) {
+      const builtIn = createBuiltIn()
+      if (boards.some((board) => board.id === builtIn.id)) continue
+      // Inject each curated project board once and show the newest one
+      // immediately so newly added docs are visible on first load; subsequent
+      // loads honor the user's own active board choice.
+      boards.push(builtIn)
+      injectedBuiltInId = builtIn.id
+    }
     const activeRequested = typeof source.activeBoardId === 'string' ? source.activeBoardId : ''
     const activeBoards = boards.filter((board) => !board.archivedAt)
     // Defensive: never restore a store with every board archived, otherwise the
@@ -450,7 +564,11 @@ export function readDrawBoardsStore(): DrawBoardsStore {
       activeBoards.push(boards[0])
     }
     const activeBoardId =
-      activeBoards.find((board) => board.id === activeRequested)?.id ?? activeBoards[0].id
+      (injectedBuiltInId && activeBoards.some((board) => board.id === injectedBuiltInId)
+        ? injectedBuiltInId
+        : null)
+      ?? activeBoards.find((board) => board.id === activeRequested)?.id
+      ?? activeBoards[0].id
     return { version: 1, boards, activeBoardId }
   } catch {
     return seededBoardsStore()
@@ -491,6 +609,41 @@ export function applyGraphAgentDocument(
 
 export function updateBoardSessionId(board: DrawBoard, sessionId: string): DrawBoard {
   return { ...board, sessionId }
+}
+
+/** Bind this draw board to a Magic Hand tree for node RUN tasks. */
+export function bindDrawBoardTree(
+  board: DrawBoard,
+  tree: { id: string; name: string },
+): DrawBoard {
+  const id = tree.id.trim().slice(0, 80)
+  if (!id) return board
+  return {
+    ...board,
+    boundTreeId: id,
+    boundTreeName: (tree.name.trim() || '未命名 Tree').slice(0, 120),
+    updatedAt: nowIso(),
+  }
+}
+
+/** Remove the board's tree binding without touching graph or run history. */
+export function unbindDrawBoardTree(board: DrawBoard): DrawBoard {
+  if (!board.boundTreeId && !board.boundTreeName) return board
+  const { boundTreeId: _boundTreeId, boundTreeName: _boundTreeName, ...rest } = board
+  return { ...rest, updatedAt: nowIso() }
+}
+
+/** Store the latest run record for one node (`${graphId}:${nodeId}`). */
+export function setBoardNodeRun(
+  board: DrawBoard,
+  key: string,
+  run: DrawNodeRun,
+): DrawBoard {
+  return {
+    ...board,
+    runs: { ...(board.runs ?? {}), [key]: run },
+    updatedAt: nowIso(),
+  }
 }
 
 /* ---------- Agent reply parsing ---------- */

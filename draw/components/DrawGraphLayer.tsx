@@ -1,6 +1,7 @@
 import { memo, useCallback, useMemo, useState, type CSSProperties } from 'react'
 import { edgePathBetween, graphGeometry } from '../graph-model'
 import type { CardDisplayMode, DrawNode, GraphModel, Rect, Vec2 } from '../types'
+import type { DrawNodeRun } from '../node-runs'
 import { DrawCard } from './DrawCard'
 
 const ROOT_LAYER_ID = '__root__'
@@ -24,8 +25,17 @@ export interface GraphLayerProps {
   offsetY?: number
   /** Cards in this graph whose child expansion is open. */
   expandedIds?: ReadonlySet<string>
+  /** Latest RUN snapshots keyed by node id for this graph. */
+  nodeRuns?: Record<string, DrawNodeRun>
   onCardClick?: (expansionId: string, node: DrawNode, rect: Rect) => void
   onCardFocus?: (expansionId: string, node: DrawNode) => void
+  onCardHover?: (expansionId: string, nodeId: string | null) => void
+  onCardContextMenu?: (
+    expansionId: string,
+    node: DrawNode,
+    x: number,
+    y: number,
+  ) => void
 }
 
 /** A single positioned graph layer: SVG edges plus its card buttons. */
@@ -43,8 +53,11 @@ export const GraphLayer = memo(function GraphLayer({
   offsetX = 0,
   offsetY = 0,
   expandedIds,
+  nodeRuns,
   onCardClick,
   onCardFocus,
+  onCardHover,
+  onCardContextMenu,
 }: GraphLayerProps) {
   // Hover is local to this layer: moving across cards only re-renders this
   // layer's edges/cards, never the whole app (top bar, composer, other layers).
@@ -80,10 +93,21 @@ export const GraphLayer = memo(function GraphLayer({
     (node: DrawNode, rect: Rect) => onCardClick?.(layerId, node, rect),
     [layerId, onCardClick],
   )
-  const handleCardHover = useCallback((id: string | null) => setHoveredId(id), [])
+  const handleCardHover = useCallback(
+    (id: string | null) => {
+      setHoveredId(id)
+      onCardHover?.(layerId, id)
+    },
+    [layerId, onCardHover],
+  )
   const handleCardFocus = useCallback(
     (node: DrawNode) => onCardFocus?.(layerId, node),
     [layerId, onCardFocus],
+  )
+  const handleCardContextMenu = useCallback(
+    (node: DrawNode, x: number, y: number) =>
+      onCardContextMenu?.(layerId, node, x, y),
+    [layerId, onCardContextMenu],
   )
   return (
     <div
@@ -145,9 +169,11 @@ export const GraphLayer = memo(function GraphLayer({
             density={density}
             cardMode={cardMode}
             geometry={geometry}
+            run={nodeRuns?.[node.id]}
             onCardClick={handleCardClick}
             onCardHover={handleCardHover}
             onCardFocus={handleCardFocus}
+            onCardContextMenu={handleCardContextMenu}
           />
         ))}
       </div>
@@ -176,7 +202,10 @@ export const GraphLayer = memo(function GraphLayer({
     (previous.offsetX ?? 0) === (next.offsetX ?? 0) &&
     (previous.offsetY ?? 0) === (next.offsetY ?? 0) &&
     previous.expandedIds === next.expandedIds &&
+    previous.nodeRuns === next.nodeRuns &&
     previous.onCardClick === next.onCardClick &&
-    previous.onCardFocus === next.onCardFocus
+    previous.onCardFocus === next.onCardFocus &&
+    previous.onCardHover === next.onCardHover &&
+    previous.onCardContextMenu === next.onCardContextMenu
   )
 })

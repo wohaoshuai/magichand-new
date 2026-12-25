@@ -13,6 +13,16 @@ import {
   readDrawBoardsStore,
 } from '../draw/boards'
 import { defaultDrawDocument } from '../draw/data/default-document'
+import {
+  UILAB_TODO_BOARD_ID,
+  UIKIT_SUMMARY_BOARD_ID,
+  uiKitSummaryDocument,
+  uiLabTodoDocument,
+} from '../draw/data/ui-kit-summary'
+import {
+  DRAW_ARCHITECTURE_BOARD_ID,
+  drawArchitectureDocument,
+} from '../draw/data/draw-architecture'
 import type { DrawBoard } from '../draw/boards'
 
 const minimalDoc = {
@@ -53,6 +63,12 @@ afterEach(() => {
 describe('draw board model', () => {
   it('creates empty boards without any bundled user graph content', () => {
     expect(Object.values(defaultDrawDocument.graphs).every((g) => g.nodes.length === 0)).toBe(true)
+    expect(Object.values(uiKitSummaryDocument.graphs).some((g) => g.nodes.length > 0)).toBe(true)
+    expect(normalizeGraphDocument(uiKitSummaryDocument, defaultDrawDocument)).not.toBeNull()
+    expect(Object.values(uiLabTodoDocument.graphs).some((g) => g.nodes.length > 0)).toBe(true)
+    expect(normalizeGraphDocument(uiLabTodoDocument, defaultDrawDocument)).not.toBeNull()
+    expect(Object.values(drawArchitectureDocument.graphs).some((g) => g.nodes.length > 0)).toBe(true)
+    expect(normalizeGraphDocument(drawArchitectureDocument, defaultDrawDocument)).not.toBeNull()
     const empty = createEmptyDrawBoard([])
     expect(empty.title).toBe('新图表')
     expect(empty.graphs[empty.startGraph].nodes).toEqual([])
@@ -222,16 +238,32 @@ outcome: 新增 B 卡片
 })
 
 describe('draw board persistence', () => {
-  it('seeds a single empty board for first-time browsers', () => {
+  it('seeds the curated boards plus an empty board for first-time browsers', () => {
     const { localStorage } = storageFor()
     vi.stubGlobal('window', { localStorage })
     const fresh = readDrawBoardsStore()
-    expect(fresh.boards).toHaveLength(1)
-    expect(fresh.boards[0].graphs[fresh.boards[0].startGraph].nodes).toEqual([])
-    expect(fresh.activeBoardId).toBe(fresh.boards[0].id)
+    expect(fresh.boards).toHaveLength(4)
+    const empty = fresh.boards[0]
+    expect(empty.graphs[empty.startGraph].nodes).toEqual([])
+    const builtIn = fresh.boards.find((board) => board.id === UIKIT_SUMMARY_BOARD_ID)
+    expect(builtIn).toBeDefined()
+    expect(builtIn?.title).toContain('UIkit')
+    expect(builtIn?.graphs.overview.nodes.length).toBeGreaterThan(3)
+    expect(builtIn?.graphs.overview.nodes.some((item) => item.graph === 'component-library')).toBe(true)
+    const todoBoard = fresh.boards.find((board) => board.id === UILAB_TODO_BOARD_ID)
+    expect(todoBoard).toBeDefined()
+    expect(todoBoard?.title).toContain('P0–P2')
+    expect(todoBoard?.graphs.overview.nodes.map((item) => item.graph)).toEqual(['p0', 'p1', 'p2'])
+    expect(todoBoard?.graphs.p0.nodes.length).toBeGreaterThanOrEqual(3)
+    const drawBoard = fresh.boards.find((board) => board.id === DRAW_ARCHITECTURE_BOARD_ID)
+    expect(drawBoard).toBeDefined()
+    expect(drawBoard?.title).toContain('Draw')
+    expect(drawBoard?.graphs.overview.nodes.length).toBeGreaterThanOrEqual(6)
+    expect(drawBoard?.graphs.overview.nodes.some((item) => item.graph === 'model-layout')).toBe(true)
+    expect(fresh.activeBoardId).toBe(DRAW_ARCHITECTURE_BOARD_ID)
   })
 
-  it('preserves existing user boards from localStorage without injecting seeded data', () => {
+  it('preserves existing user boards and injects the UIkit board once without duplicates', () => {
     const userBoard: DrawBoard = {
       ...createEmptyDrawBoard([]),
       id: 'user-board',
@@ -255,19 +287,45 @@ describe('draw board persistence', () => {
     const { localStorage } = storageFor(serialized)
     vi.stubGlobal('window', { localStorage })
     const restored = readDrawBoardsStore()
-    expect(restored.boards).toHaveLength(1)
-    expect(restored.boards[0].id).toBe('user-board')
+    expect(restored.boards.map((board) => board.id)).toEqual([
+      'user-board',
+      UIKIT_SUMMARY_BOARD_ID,
+      UILAB_TODO_BOARD_ID,
+      DRAW_ARCHITECTURE_BOARD_ID,
+    ])
     expect(restored.boards[0].title).toBe('My private chart')
     expect(restored.boards[0].graphs.flow.nodes).toHaveLength(1)
-    expect(restored.activeBoardId).toBe('user-board')
+    // The newest injected curated board opens once on first post-migration load.
+    expect(restored.activeBoardId).toBe(DRAW_ARCHITECTURE_BOARD_ID)
+
+    // After the user switches back, reloading does not duplicate the curated
+    // boards and preserves their chosen active board.
+    const switched = { ...restored, activeBoardId: 'user-board' }
+    localStorage.setItem(DRAW_BOARDS_STORAGE_KEY, JSON.stringify(switched))
+    const reloaded = readDrawBoardsStore()
+    expect(reloaded.boards.filter((board) => board.id === UIKIT_SUMMARY_BOARD_ID)).toHaveLength(1)
+    expect(reloaded.boards.filter((board) => board.id === UILAB_TODO_BOARD_ID)).toHaveLength(1)
+    expect(reloaded.boards.filter((board) => board.id === DRAW_ARCHITECTURE_BOARD_ID)).toHaveLength(1)
+    expect(reloaded.boards).toHaveLength(4)
+    expect(reloaded.activeBoardId).toBe('user-board')
   })
 
   it('falls back to an empty board when storage is corrupt', () => {
     const { localStorage } = storageFor('{not json')
     vi.stubGlobal('window', { localStorage })
     const restored = readDrawBoardsStore()
-    expect(restored.boards).toHaveLength(1)
-    expect(restored.boards[0].graphs[restored.boards[0].startGraph].nodes).toEqual([])
+    expect(restored.boards).toHaveLength(4)
+    expect(restored.boards.some((board) => board.id === UIKIT_SUMMARY_BOARD_ID)).toBe(true)
+    expect(restored.boards.some((board) => board.id === UILAB_TODO_BOARD_ID)).toBe(true)
+    expect(restored.boards.some((board) => board.id === DRAW_ARCHITECTURE_BOARD_ID)).toBe(true)
+    const empty = restored.boards.find(
+      (board) =>
+        board.id !== UIKIT_SUMMARY_BOARD_ID &&
+        board.id !== UILAB_TODO_BOARD_ID &&
+        board.id !== DRAW_ARCHITECTURE_BOARD_ID,
+    )
+    expect(empty?.graphs[empty.startGraph].nodes).toEqual([])
+    expect(restored.activeBoardId).toBe(DRAW_ARCHITECTURE_BOARD_ID)
   })
 
   it('persists boards and round-trips them', () => {
@@ -281,6 +339,9 @@ describe('draw board persistence', () => {
     expect(store.has(DRAW_BOARDS_STORAGE_KEY)).toBe(true)
     const restored = readDrawBoardsStore()
     expect(restored.boards[0].graphs[restored.boards[0].startGraph].nodes[0].title).toBe('N1')
+    expect(restored.boards.some((board) => board.id === UIKIT_SUMMARY_BOARD_ID)).toBe(true)
+    expect(restored.boards.some((board) => board.id === UILAB_TODO_BOARD_ID)).toBe(true)
+    expect(restored.boards.some((board) => board.id === DRAW_ARCHITECTURE_BOARD_ID)).toBe(true)
   })
 })
 
