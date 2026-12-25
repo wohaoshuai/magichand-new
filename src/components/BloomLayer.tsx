@@ -216,10 +216,10 @@ function BloomLayerComponent({
   )
 
   /**
-   * Small trees keep every card mounted: active/new cards slide into
-   * the compact layout while the rest shrink away in place. Keeping the hidden
-   * cards in the DOM means toggling the filter back on can expand them smoothly
-   * without replaying their original entrance bloom.
+   * Filtered Flow view keeps every card mounted: active/new cards slide into
+   * the compact layout while the rest fade away in place. Keeping the hidden
+   * cards in the DOM means focusing a subtree or toggling a filter back on can
+   * expand them smoothly without replaying their original entrance bloom.
    */
   const bloomGeometry = useMemo<BloomGeometry>(() => {
     const filterActive = isNodeFilterActive(filter)
@@ -233,7 +233,7 @@ function BloomLayerComponent({
       ? cache.get(filteredNodes, density, cardSize)
       : null
     const mountedNodes = filterActive
-      ? (largeTree ? filteredNodes : nodes)
+      ? nodes
       : nodes.filter((node) => !foldHiddenIds.has(node.id))
     const visibleSet = filterIds ?? new Set(mountedNodes.map((node) => node.id))
     const origin = { x: sessionX + sessionPillWidth + 2, y: sessionY }
@@ -292,7 +292,6 @@ function BloomLayerComponent({
     filter,
     filterNow,
     filterTimeZone,
-    largeTree,
     nodes,
     scale,
     sessionPillWidth,
@@ -320,19 +319,6 @@ function BloomLayerComponent({
       previousLinkLayoutKeyRef.current = linkLayoutKey
       return
     }
-    if (largeTree) {
-      // Crossing the threshold mid-glide must not leave the SVG transparent.
-      if (linkRevealTimerRef.current !== null) {
-        window.clearTimeout(linkRevealTimerRef.current)
-        linkRevealTimerRef.current = null
-        if (svg) {
-          svg.style.transition = ''
-          svg.style.opacity = ''
-        }
-      }
-      previousLinkLayoutKeyRef.current = linkLayoutKey
-      return
-    }
     if (previousLinkLayoutKeyRef.current === linkLayoutKey) return
     previousLinkLayoutKeyRef.current = linkLayoutKey
     if (!svg) return
@@ -357,7 +343,7 @@ function BloomLayerComponent({
       }, LINK_REVEAL_DURATION_MS + 40)
     }, LINK_REVEAL_DELAY_MS)
     linkRevealTimerRef.current = reveal
-  }, [linkLayoutKey, largeTree])
+  }, [linkLayoutKey])
 
   const invisibleIds = useMemo(() => {
     if (!bloomGeometry.filterIds) return foldHiddenIds
@@ -424,12 +410,6 @@ function BloomLayerComponent({
   // Cards whose layout slot moved (filter toggle, text scale) glide from their
   // previous position. Hidden cards animate in place through CSS transitions.
   useLayoutEffect(() => {
-    if (largeTree) {
-      for (const animation of nodeAnimations.current.values()) animation.cancel()
-      nodeAnimations.current.clear()
-      previousSlots.current.clear()
-      return
-    }
     const next = new Map<string, Point>()
     const reduced = prefersReducedMotion()
     for (const node of bloomGeometry.mountedNodes) {
@@ -470,7 +450,7 @@ function BloomLayerComponent({
       nodeAnimations.current.delete(id)
     }
     previousSlots.current = next
-  }, [bloomGeometry, largeTree])
+  }, [bloomGeometry])
 
   useEffect(
     () => () => {
