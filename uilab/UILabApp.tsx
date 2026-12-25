@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { modifyUiLabWithAgent } from './agent'
 import { loadUiCatalog } from './catalog'
+import { hasStoredUiLabBoards, startUiLabBoardSync } from './board-sync'
 import {
   activeUiBoard,
   addCatalogItemToBoard,
@@ -54,6 +55,8 @@ interface ToastState {
 
 export default function UILabApp() {
   const catalog = useMemo(() => loadUiCatalog(), [])
+  // Capture before the persistence effect below seeds localStorage on a fresh browser.
+  const [hadLocalUiLabBoards] = useState(() => hasStoredUiLabBoards())
   const [store, setStore] = useState(() => readUiLabStore(catalog))
   const [theme, setTheme] = useState<UiTheme>(() => readInitialTheme())
   const [scale, setScale] = useState<number>(() => readInitialUiScale())
@@ -113,6 +116,15 @@ export default function UILabApp() {
     storeRef.current = nextStore
     setStore(nextStore)
   }, [])
+
+  // Persist boards to the server filesystem (localStorage stays the cache),
+  // hydrate from it, and poll for changes made on other devices.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    return startUiLabBoardSync(catalog, hadLocalUiLabBoards, (nextStore) => {
+      commitStore(nextStore)
+    })
+  }, [catalog, commitStore, hadLocalUiLabBoards])
 
   const recordBoardEdit = useCallback((previous: UiLabBoard, next: UiLabBoard) => {
     if (previous === next) return

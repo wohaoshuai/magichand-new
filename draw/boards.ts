@@ -2,6 +2,7 @@
 
 import type { DrawDocument, DrawEdge, DrawGraphDef, DrawNode, DrawPhase } from './types'
 import { defaultDrawDocument } from './data/default-document'
+import { DRAW_BOARDS_CHANGE_EVENT } from '../src/lib/board-store-sync'
 import {
   UILAB_TODO_BOARD_ID,
   UIKIT_SUMMARY_BOARD_ID,
@@ -444,14 +445,14 @@ export function archivedDrawBoards(boards: DrawBoard[]): DrawBoard[] {
 
 /** Mark a board as archived without touching its graph content. */
 export function archiveDrawBoard(board: DrawBoard, at: string = nowIso()): DrawBoard {
-  return { ...board, archivedAt: at }
+  return { ...board, archivedAt: at, updatedAt: nowIso() }
 }
 
 /** Restore an archived board to the active switcher. */
 export function restoreDrawBoard(board: DrawBoard): DrawBoard {
   if (!board.archivedAt) return board
   const { archivedAt: _archivedAt, ...rest } = board
-  return rest
+  return { ...rest, updatedAt: nowIso() }
 }
 
 const RUN_STATUSES = new Set(['queued', 'running', 'done', 'error', 'cancelled'])
@@ -556,59 +557,109 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
   }
 }
 
+/** Normalize any parsed/local/server store into a safe DrawBoardsStore. */
+export function normalizeDrawBoardsStore(parsed: unknown): DrawBoardsStore {
+  const source = isRecord(parsed) ? parsed : {}
+  const boards: DrawBoard[] = []
+  const seen = new Set<string>()
+  if (Array.isArray(source.boards)) {
+    for (const entry of source.boards) {
+      if (!isRecord(entry)) continue
+      const board = sanitizeBoardMetadata(entry, defaultDrawDocument)
+      if (!board || seen.has(board.id)) continue
+      seen.add(board.id)
+      boards.push(board)
+    }
+  }
+  if (boards.length === 0) boards.push(createEmptyDrawBoard([]))
+  let injectedBuiltInId: string | null = null
+  for (const createBuiltIn of BUILT_IN_BOARD_FACTORIES) {
+    const builtIn = createBuiltIn()
+    if (boards.some((board) => board.id === builtIn.id)) continue
+    // Inject each curated project board once and show the newest one
+    // immediately so newly added docs are visible on first load; subsequent
+    // loads honor the user's own active board choice.
+    boards.push(builtIn)
+    injectedBuiltInId = builtIn.id
+  }
+  const activeRequested = typeof source.activeBoardId === 'string' ? source.activeBoardId : ''
+  const activeBoards = boards.filter((board) => !board.archivedAt)
+  // Defensive: never restore a store with every board archived, otherwise the
+  // canvas would have no active graph. Bring the first board back instead.
+  if (activeBoards.length === 0) {
+    boards[0] = restoreDrawBoard(boards[0])
+    activeBoards.push(boards[0])
+  }
+  const activeBoardId =
+    (injectedBuiltInId && activeBoards.some((board) => board.id === injectedBuiltInId)
+      ? injectedBuiltInId
+      : null)
+    ?? activeBoards.find((board) => board.id === activeRequested)?.id
+    ?? activeBoards[0].id
+  return { version: 1, boards, activeBoardId }
+}
+
 export function readDrawBoardsStore(): DrawBoardsStore {
   if (typeof window === 'undefined') return seededBoardsStore()
   try {
     const raw = window.localStorage.getItem(DRAW_BOARDS_STORAGE_KEY)
     if (!raw) return seededBoardsStore()
-    const parsed: unknown = JSON.parse(raw)
-    const source = isRecord(parsed) ? parsed : {}
-    const boards: DrawBoard[] = []
-    const seen = new Set<string>()
-    if (Array.isArray(source.boards)) {
-      for (const entry of source.boards) {
-        if (!isRecord(entry)) continue
-        const board = sanitizeBoardMetadata(entry, defaultDrawDocument)
-        if (!board || seen.has(board.id)) continue
-        seen.add(board.id)
-        boards.push(board)
-      }
-    }
-    if (boards.length === 0) boards.push(createEmptyDrawBoard([]))
-    let injectedBuiltInId: string | null = null
-    for (const createBuiltIn of BUILT_IN_BOARD_FACTORIES) {
-      const builtIn = createBuiltIn()
-      if (boards.some((board) => board.id === builtIn.id)) continue
-      // Inject each curated project board once and show the newest one
-      // immediately so newly added docs are visible on first load; subsequent
-      // loads honor the user's own active board choice.
-      boards.push(builtIn)
-      injectedBuiltInId = builtIn.id
-    }
-    const activeRequested = typeof source.activeBoardId === 'string' ? source.activeBoardId : ''
-    const activeBoards = boards.filter((board) => !board.archivedAt)
-    // Defensive: never restore a store with every board archived, otherwise the
-    // canvas would have no active graph. Bring the first board back instead.
-    if (activeBoards.length === 0) {
-      boards[0] = restoreDrawBoard(boards[0])
-      activeBoards.push(boards[0])
-    }
-    const activeBoardId =
-      (injectedBuiltInId && activeBoards.some((board) => board.id === injectedBuiltInId)
-        ? injectedBuiltInId
-        : null)
-      ?? activeBoards.find((board) => board.id === activeRequested)?.id
-      ?? activeBoards[0].id
-    return { version: 1, boards, activeBoardId }
+    return normalizeDrawBoardsStore(JSON.parse(raw))
   } catch {
     return seededBoardsStore()
   }
+}
+
+function drawBoardFreshness(board: DrawBoard): string {
+  return `${board.updatedAt || ''}\u0000${String(board.revision).padStart(6, '0')}`
+}
+
+/**
+ * Merge local + server board lists per board id. Newer `updatedAt` wins
+ * (Draw bumps it on edits even when revision stays at 1); revision is the
+ * tie-breaker, and identical metadata prefers local content. The active
+ * board stays local when it still exists.
+ */
+export function mergeDrawBoardsStores(
+  local: DrawBoardsStore,
+  remote: DrawBoardsStore,
+): DrawBoardsStore {
+  const remoteById = new Map(remote.boards.map((board) => [board.id, board]))
+  const localIds = new Set(local.boards.map((board) => board.id))
+  const boards: DrawBoard[] = []
+  for (const localBoard of local.boards) {
+    const remoteBoard = remoteById.get(localBoard.id)
+    if (!remoteBoard) {
+      boards.push(localBoard)
+      continue
+    }
+    const localKey = drawBoardFreshness(localBoard)
+    const remoteKey = drawBoardFreshness(remoteBoard)
+    if (localKey === remoteKey) {
+      boards.push(JSON.stringify(localBoard) === JSON.stringify(remoteBoard) ? remoteBoard : localBoard)
+    } else {
+      boards.push(localKey > remoteKey ? localBoard : remoteBoard)
+    }
+  }
+  for (const remoteBoard of remote.boards) {
+    if (!localIds.has(remoteBoard.id)) boards.push(remoteBoard)
+  }
+  if (boards.length === 0) return remote
+  const activeBoardId = boards.some((board) => board.id === local.activeBoardId)
+    ? local.activeBoardId
+    : boards.some((board) => board.id === remote.activeBoardId)
+      ? remote.activeBoardId
+      : (boards.find((board) => !board.archivedAt)?.id ?? boards[0].id)
+  return { version: 1, boards, activeBoardId }
 }
 
 export function persistDrawBoardsStore(store: DrawBoardsStore): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(DRAW_BOARDS_STORAGE_KEY, JSON.stringify(store))
+    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+      window.dispatchEvent(new Event(DRAW_BOARDS_CHANGE_EVENT))
+    }
   } catch {
     // Storage can be full or disabled; the in-memory board still works.
   }

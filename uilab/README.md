@@ -64,8 +64,12 @@ refreshed from the external repo.
 
 ## Boards, canvas & local data
 
-- Boards are user data: `localStorage['magichand.uilab-boards.v1']`. Nothing in the repo ships
-  seeded user boards beyond the catalog-derived showcase board.
+- Boards are user data: persisted on the server filesystem at `.magichand/uilab-boards.json`
+  (`GET/PUT /api/uilab/boards`, revisioned optimistic concurrency), with
+  `localStorage['magichand.uilab-boards.v1']` as instant cache/offline fallback. The first browser
+  uploads existing local boards when the file is missing; devices poll the revision every ~2s,
+  merge per board on conflicts and adopt remote changes live (`activeBoardId` stays per-device).
+  Nothing in the repo ships seeded user boards beyond the catalog-derived showcase board.
 - The board dropdown creates (`新建 Board`), switches and deletes boards (at least one board is
   always kept). New boards start empty and show compact add/Agent actions.
 - **Settings** (`Scale`, `View`, `Theme`):

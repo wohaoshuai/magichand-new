@@ -11,6 +11,7 @@ import type {
   UiLabBoard,
   UiLabStore,
 } from './types'
+import { UILAB_BOARDS_CHANGE_EVENT } from '../src/lib/board-store-sync'
 
 export const UILAB_STORE_KEY = 'magichand.uilab-boards.v1'
 export const MAX_BOARDS = 20
@@ -266,9 +267,51 @@ export function persistUiLabStore(store: UiLabStore): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(UILAB_STORE_KEY, JSON.stringify(store))
+    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+      window.dispatchEvent(new Event(UILAB_BOARDS_CHANGE_EVENT))
+    }
   } catch {
     // Storage can be full or disabled; the in-memory board still works.
   }
+}
+
+function uiBoardFreshness(board: UiLabBoard): string {
+  return `${board.updatedAt || ''}\u0000${String(board.revision).padStart(6, '0')}`
+}
+
+/**
+ * Merge local + server UILab board lists per board id (newer updatedAt wins,
+ * revision breaks ties, identical metadata prefers local content). The active
+ * board stays local while it still exists.
+ */
+export function mergeUiLabStores(local: UiLabStore, remote: UiLabStore): UiLabStore {
+  const remoteById = new Map(remote.boards.map((board) => [board.id, board]))
+  const localIds = new Set(local.boards.map((board) => board.id))
+  const boards: UiLabBoard[] = []
+  for (const localBoard of local.boards) {
+    const remoteBoard = remoteById.get(localBoard.id)
+    if (!remoteBoard) {
+      boards.push(localBoard)
+      continue
+    }
+    const localKey = uiBoardFreshness(localBoard)
+    const remoteKey = uiBoardFreshness(remoteBoard)
+    if (localKey === remoteKey) {
+      boards.push(JSON.stringify(localBoard) === JSON.stringify(remoteBoard) ? remoteBoard : localBoard)
+    } else {
+      boards.push(localKey > remoteKey ? localBoard : remoteBoard)
+    }
+  }
+  for (const remoteBoard of remote.boards) {
+    if (!localIds.has(remoteBoard.id)) boards.push(remoteBoard)
+  }
+  if (boards.length === 0) return remote
+  const activeBoardId = boards.some((board) => board.id === local.activeBoardId)
+    ? local.activeBoardId
+    : boards.some((board) => board.id === remote.activeBoardId)
+      ? remote.activeBoardId
+      : boards[0].id
+  return { version: 1, boards, activeBoardId }
 }
 
 export function activeUiBoard(store: UiLabStore): UiLabBoard {

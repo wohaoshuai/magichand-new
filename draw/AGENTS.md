@@ -8,7 +8,9 @@ It replaces reading `README.md` + `ARCHITECTURE.md` + `types.ts` + `boards.ts` f
 > user graph content, never copy it into tests/README, and keep `draw/data/default-document.ts`
 > generic and empty. The repo ships an empty starting document plus curated built-in project
 > boards (`draw/data/ui-kit-summary.ts` and `draw/data/draw-architecture.ts`, each injected once
-> when missing); the app stores user boards in browser `localStorage['magichand.draw-boards.v1']`.
+> when missing); user boards are persisted in the git-ignored server file
+> `.magichand/draw-boards.json` (API `/api/draw/boards`) with browser
+> `localStorage['magichand.draw-boards.v1']` as cache/fallback.
 
 ## One command for CRUD
 

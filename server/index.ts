@@ -53,6 +53,7 @@ import { SseBroadcaster, SseDeltaBroadcaster } from './sse-broadcast'
 import { slimStateForClient } from './client-state'
 import { defaultContextHelper, readContextCommand } from './context-command'
 import { buildNodeContext } from './node-context'
+import { registerBoardStoreRoutes } from './board-routes'
 import {
   buildRuntime,
   isSupervisorManaged,
@@ -1007,7 +1008,17 @@ async function bootstrap(): Promise<void> {
 function createApp(): express.Express {
   const app = express()
   app.disable('x-powered-by')
-  app.use(express.json({ limit: '256kb' }))
+  // Board stores can be several hundred KB (previews, long graph histories);
+  // keep the small limit everywhere else.
+  const smallJson = express.json({ limit: '256kb' })
+  const boardJson = express.json({ limit: '8mb' })
+  app.use((request, response, next) => {
+    if (/^\/api\/(?:draw|uilab)\/boards\/?$/.test(request.path)) {
+      boardJson(request, response, next)
+      return
+    }
+    smallJson(request, response, next)
+  })
   app.use(express.urlencoded({ extended: false, limit: '16kb' }))
   const frameAncestors = (process.env.MAGICHAND_FRAME_ANCESTORS ?? '').trim()
   app.use((_request, response, next) => {
@@ -1035,6 +1046,10 @@ function createApp(): express.Express {
     }
     next()
   })
+
+  // File-backed persistence for product boards (/draw and /UILab); the browser
+  // keeps localStorage as cache/fallback and syncs through these routes.
+  registerBoardStoreRoutes(app, STORE_DIR)
 
   app.get('/api/health', (_request, response) => {
     response.json({
