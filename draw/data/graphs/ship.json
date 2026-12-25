@@ -1,0 +1,167 @@
+{
+  "title": "Ship & Track",
+  "subtitle": "元数据与 Schema → 保存与追踪同步 → 质量门禁与 AISO",
+  "nodes": [
+    {
+      "id": "metadata",
+      "order": 1,
+      "kicker": "METADATA",
+      "phase": "ship",
+      "title": "元数据与 Schema",
+      "summary": "生成 intent-matched meta title/description，以及 Article + FAQPage JSON-LD（机器可读、不进正文）。",
+      "col": 0,
+      "row": 0,
+      "inputs": [
+        "最终正文",
+        "关键词",
+        "已验证 FAQ 对",
+        "hero image / author / URL"
+      ],
+      "outputs": [
+        "meta_title",
+        "meta_description",
+        "schemas.article",
+        "schemas.faq"
+      ],
+      "reads": [
+        "最终正文与 FAQ"
+      ],
+      "writes": [
+        "机器可读 metadata（不写入正文）"
+      ],
+      "apis": [],
+      "forbidden": [
+        "正文放原始 JSON-LD / schema block",
+        "伪造 author / review / rating",
+        "无 FAQ 仍生成 FAQPage"
+      ],
+      "rules": [
+        "meta title/description 唯一、具体、匹配意图、不 clickbait",
+        "Article schema 基于最终可见内容；FAQPage 仅用已验证 FAQ",
+        "slug 去掉年份与装饰数字"
+      ],
+      "gates": [
+        "meta 完整且意图匹配",
+        "schema 与可见内容一致",
+        "正文无 raw schema"
+      ],
+      "failures": [
+        "无已验证 FAQ → 省略 FAQPage",
+        "schema 无效 → 修复后再保存"
+      ]
+    },
+    {
+      "id": "save",
+      "order": 2,
+      "kicker": "SAVE",
+      "phase": "ship",
+      "title": "保存与追踪同步",
+      "summary": "写 articles/<slug>.md 与 investigation 调研，验证 tracked keywords，同步 tracker；失败回滚。",
+      "col": 1,
+      "row": 0,
+      "inputs": [
+        "最终文章 markdown",
+        "调研笔记",
+        "结构化 metadata"
+      ],
+      "outputs": [
+        "articles/<slug>.md",
+        "investigation/<slug>-research.md",
+        "generated_articles 记录",
+        "keyword-tracker / articles.md 更新"
+      ],
+      "reads": [
+        "keyword-tracker.md",
+        "articles.md"
+      ],
+      "writes": [
+        "articles/<slug>.md",
+        "investigation/<slug>-research.md",
+        "generated_articles（通过应用）",
+        "knowledge_base/keyword-tracker.md（服务端回写）",
+        "knowledge_base/articles.md（服务端回写）"
+      ],
+      "apis": [
+        "应用保存 / tracker reconciliation 接口"
+      ],
+      "forbidden": [
+        "直接改 DB",
+        "篡改 keyword tracker 覆盖 / 日期",
+        "未经批准发布"
+      ],
+      "rules": [
+        "所有请求的 tracked 关键词短语必须逐字出现在最终正文",
+        "保存后验证 tracker 同步；strict 失败回滚文章",
+        "保留 added_at、coverage、用户编辑与已有文章"
+      ],
+      "gates": [
+        "文件已保存",
+        "tracked keywords 覆盖通过",
+        "tracker 同步成功",
+        "articles.md 行为 written"
+      ],
+      "failures": [
+        "tracker 缺失 / 缺 tracked phrase / 持久化失败 → 回滚并报错，不假成功"
+      ]
+    },
+    {
+      "id": "qa",
+      "order": 3,
+      "kicker": "QA GATE",
+      "phase": "ship",
+      "title": "质量门禁与 AISO",
+      "summary": "核对上下文、证据、内容、持久化门禁；可选 AISO 评分；未过门禁不算完成。",
+      "col": 2,
+      "row": 0,
+      "inputs": [
+        "文章",
+        "调研",
+        "tracker 结果",
+        "门禁清单"
+      ],
+      "outputs": [
+        "gates_passed",
+        "limitations",
+        "可选 AISO 评分 / 摘要"
+      ],
+      "reads": [
+        "全部项目产物"
+      ],
+      "writes": [
+        "QA 结果与限制记录"
+      ],
+      "apis": [
+        "AISO 分析（可选）"
+      ],
+      "forbidden": [
+        "缺必需元素仍标 completed",
+        "把 AISO 分数当成唯一质量门禁"
+      ],
+      "rules": [
+        "逐项核对：文档存在、证据、标题、结构、表格、FAQ、链接、图片、schema、追踪",
+        "失败项必须修复并重跑；无法修复则 blocked",
+        "AISO 是辅助 QA 信号，不替代硬门禁"
+      ],
+      "gates": [
+        "所有适用门禁通过",
+        "limitations 已写清",
+        "ok / stage 真实"
+      ],
+      "failures": [
+        "门禁失败 → 回到对应步骤修复，不标完成"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "metadata",
+      "to": "save",
+      "label": "article + schema"
+    },
+    {
+      "from": "save",
+      "to": "qa",
+      "label": "saved + tracked"
+    }
+  ]
+}

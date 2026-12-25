@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -312,7 +313,7 @@ function SessionPill({
   )
 }
 
-export function ForestCanvas({
+export const ForestCanvas = memo(function ForestCanvas({
   state,
   selectedSessionId,
   onSelectSession,
@@ -354,6 +355,8 @@ export function ForestCanvas({
   const dragRef = useRef<DragState | null>(null)
   const panMotionRef = useRef<PanMotion | null>(null)
   const panRafRef = useRef<number | null>(null)
+  const wheelPanTimerRef = useRef<number | null>(null)
+  const movingRef = useRef(false)
   const limitsRef = useRef({
     panLimitX: 0,
     panLimitY: 0,
@@ -580,6 +583,37 @@ export function ForestCanvas({
   )
   limitsRef.current = { panLimitX, panLimitY, panMaxX, panMaxY }
 
+  // Paint containment keeps hover/pan invalidation inside the map, but the
+  // content can legitimately have negative local coordinates (forest session
+  // pills and trees centered around their session origin). Expand the
+  // contained box on every side and keep the visual origin unchanged by
+  // wrapping the content in an offset layer.
+  const WORLD_CONTENT_MARGIN = 480
+  const worldLead = useMemo(() => {
+    let minX = 0
+    let minY = 0
+    let lowestSessionY = 0
+    for (let index = 0; index < state.sessions.length; index += 1) {
+      const y = sessionPillY(index, scale)
+      lowestSessionY = Math.min(lowestSessionY, y)
+      minY = Math.min(minY, y)
+    }
+    if (inTree) {
+      minX = Math.min(minX, flowLayout.bounds.minX * scale)
+      minY = Math.min(minY, lowestSessionY + flowLayout.bounds.minY * scale)
+      if (perspectiveLayout) {
+        for (const card of perspectiveLayout.cards) {
+          minX = Math.min(minX, card.x)
+          minY = Math.min(minY, card.y)
+        }
+      }
+    }
+    return {
+      x: Math.ceil(Math.max(0, -minX)) + WORLD_CONTENT_MARGIN,
+      y: Math.ceil(Math.max(0, -minY)) + WORLD_CONTENT_MARGIN,
+    }
+  }, [flowLayout.bounds.minX, flowLayout.bounds.minY, inTree, perspectiveLayout, scale, state.sessions])
+
   const applyPan = useCallback((next: { x: number; y: number }) => {
     panRef.current = next
     const node = worldPanRef.current
@@ -589,16 +623,30 @@ export function ForestCanvas({
   }, [])
 
   const setGrabbing = useCallback((active: boolean) => {
-    canvasRef.current?.classList.toggle('is-panning', active)
+    if (movingRef.current === active) return
+    movingRef.current = active
+    const canvas = canvasRef.current
+    if (!canvas) return
+    canvas.classList.toggle('is-panning', active)
+    canvas.dispatchEvent(
+      new CustomEvent('magichand:canvas-pan', { detail: { active } }),
+    )
   }, [])
 
-  const cancelPanMotion = useCallback(() => {
+  const cancelWheelPanTimer = useCallback(() => {
+    if (wheelPanTimerRef.current !== null) {
+      window.clearTimeout(wheelPanTimerRef.current)
+      wheelPanTimerRef.current = null
+    }
+  }, [])
+
+  const cancelPanMotion = useCallback((keepMoving = false) => {
     if (panRafRef.current !== null) {
       cancelAnimationFrame(panRafRef.current)
       panRafRef.current = null
     }
     panMotionRef.current = null
-    setGrabbing(false)
+    if (!keepMoving) setGrabbing(false)
   }, [setGrabbing])
 
   const finishPanMotion = useCallback(() => {
@@ -851,9 +899,27 @@ export function ForestCanvas({
     const node = canvasRef.current
     if (!node) return
     const onWheel = (event: WheelEvent) => {
+      const target = event.target instanceof Element ? event.target : null
+      // Scroll inside an inline composer stays native; do not steal it for pan.
+      if (
+        target?.closest(
+          'textarea, input, select, [contenteditable="true"], .node-composer, .task-add-pop',
+        )
+      ) {
+        return
+      }
       event.preventDefault()
-      cancelPanMotion()
+      // An active pointer drag owns the camera; ignore concurrent wheel deltas
+      // instead of letting the two gesture handlers fight over panRef.
+      if (dragRef.current?.active) return
+      cancelPanMotion(true)
       setCameraAnimating(false)
+      cancelWheelPanTimer()
+      setGrabbing(true)
+      wheelPanTimerRef.current = window.setTimeout(() => {
+        wheelPanTimerRef.current = null
+        setGrabbing(false)
+      }, 140)
       const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? viewport.height : 1
       const dx = (event.deltaX || 0) * factor
       const dy = (event.deltaY || 0) * factor
@@ -865,8 +931,11 @@ export function ForestCanvas({
       })
     }
     node.addEventListener('wheel', onWheel, { passive: false })
-    return () => node.removeEventListener('wheel', onWheel)
-  }, [applyPan, cancelPanMotion, viewport.height])
+    return () => {
+      node.removeEventListener('wheel', onWheel)
+      cancelWheelPanTimer()
+    }
+  }, [applyPan, cancelPanMotion, cancelWheelPanTimer, setGrabbing, viewport.height])
 
   // Focus-from-activity: move the camera to the node's layout position and
   // pulse a highlight on its card, without opening the detail overlay.
@@ -976,6 +1045,7 @@ export function ForestCanvas({
     return () => {
       if (locateTimerRef.current) window.clearTimeout(locateTimerRef.current)
       if (clickResetTimerRef.current) window.clearTimeout(clickResetTimerRef.current)
+      if (wheelPanTimerRef.current !== null) window.clearTimeout(wheelPanTimerRef.current)
       if (panRafRef.current !== null) cancelAnimationFrame(panRafRef.current)
       panMotionRef.current = null
       dragRef.current = null
@@ -1007,17 +1077,18 @@ export function ForestCanvas({
     ) {
       return
     }
-    // On touch and pen the whole map is draggable, including cards and pills;
-    // a tap still clicks normally because capture waits for movement.
-    if (
-      pointerType === 'mouse' &&
-      target?.closest(
-        'button, a, label, .task-card, .perspective-root-pill, .perspective-group-pill, .empty-world-note',
+    // Touch and pen can drag anywhere including cards and pills. With a mouse
+    // cards are draggable too: panning only engages after the slop threshold,
+    // so a plain click still opens the card while a drag pans the map. Other
+    // controls (add/focus/fold buttons, pills, links) keep their own gestures.
+    if (pointerType === 'mouse') {
+      const control = target?.closest(
+        'button, a, label, .perspective-root-pill, .perspective-group-pill, .empty-world-note',
       )
-    ) {
-      return
+      if (control && !control.closest('.task-card')) return
     }
 
+    cancelWheelPanTimer()
     cancelPanMotion()
     setCameraAnimating(false)
     if (clickResetTimerRef.current !== null) {
@@ -1111,7 +1182,7 @@ export function ForestCanvas({
     }
     if (!current.active) return
 
-    setGrabbing(false)
+    // Keep the moving class on through touch inertia; finishPanMotion clears it.
     // Swallow the click that follows a drag, then re-enable clicks for any
     // gesture that ended without producing one.
     if (clickResetTimerRef.current !== null) {
@@ -1192,11 +1263,22 @@ export function ForestCanvas({
             ref={worldPanRef}
             className={`world-pan ${cameraAnimating ? 'is-locating' : ''}`}
             style={{
-              width: worldWidth,
-              height: worldHeight,
+              left: -worldLead.x,
+              top: -worldLead.y,
+              width: worldWidth + worldLead.x + WORLD_CONTENT_MARGIN,
+              height: worldHeight + worldLead.y + WORLD_CONTENT_MARGIN,
               transform: `translate3d(${panRef.current.x}px, ${panRef.current.y}px, 0)`,
             }}
           >
+            <div
+              className="world-content"
+              style={{
+                left: worldLead.x,
+                top: worldLead.y,
+                width: worldWidth,
+                height: worldHeight,
+              }}
+            >
             {!inTree && (
               <svg
                 className="node-links node-links--root"
@@ -1313,6 +1395,7 @@ export function ForestCanvas({
                     />
                   )
                 })}
+            </div>
           </div>
         </div>
 
@@ -1349,3 +1432,4 @@ export function ForestCanvas({
     </>
   )
 }
+)

@@ -50,6 +50,7 @@ npm run start:supervised  # 常驻守护：崩溃/退出后自动重启，日志
 
 - **一棵树 = 一个 DSH session**。树胶囊显示节点数、最新状态、todo 进度和最新节点摘要；点击后展开整棵树。
 - **一个节点 = 一次 task / thought / human note / result**。卡片展示模型提炼的 intent / outcome 摘要、状态、todo 进度；悬停只做卡片抬升和邻接避让，不弹出额外内容层；prompt 原文放在 Focus 里。
+- **DSH 原生过程细节**：从 DSH 的 `assistant/message` 中提取 `reasoning` 块，作为同一步工具调用的 `why`；`tool/result` 的结果/错误摘要回填到对应工具活动行；中间 assistant 文本步骤、思考和工具结果会在 Focus / Activity 中显示（DSH SDK 只推送 committed `session.event`，不提供 token 级流式输出）。
 - **Working 计时与最新反应**：运行中的 task 在卡片、手机卡片/索引、树胶囊、Activity 行和 Focus 里实时显示已工作时长（如 `2m 14s`）和距最近一次响应的时间（如 `last response 8s ago`）；assistant message、tool call、todo 更新都会刷新最近响应时间，悬停/Focus 可看到具体时钟时间。
 - **从任意节点 ＋ 添加子节点**：悬停卡片右下角的 `＋`（手机上每张卡片都有）会在该节点下方打开一个小输入框。`Enter` 或 **Thought** 添加自由想法节点（`kind: thought`，本地即时保存、不调用模型）；`⌘/Ctrl+Enter` 或 **Ask agent** 把它作为 agent note 交给模型处理。Focus 面板里也有 **Add child** 按钮。
 - **自由 mind map**：thought 节点可以连续添加、形成分支，树忙时也能加；之后在 Focus 里点 **Ask agent about this node**，或在下一次任务/note 触发时，agent 会看到整棵树的 outline 和该节点位置（祖先、兄弟、子节点、thought）。
@@ -67,7 +68,7 @@ npm run start:supervised  # 常驻守护：崩溃/退出后自动重启，日志
 - **Archive / Restore 任意树**：森林索引的树胶囊、树切换菜单、手机端索引行和当前树标题旁都可以直接把任意一棵树归档。归档不删除节点，归档后的树从森林、Activity、Mindmap 和统计中隐藏；正在运行的 turn 会在后台跑完，排队中的节点暂停。顶栏 **Archived**（手机端在森林索引里）可查看已归档树并随时 **Restore**，排队节点会恢复调度。
 - **重命名树**：森林索引的树胶囊、树切换菜单、手机端索引行、当前树标题旁和 Archived 列表都可以打开重命名对话框（`PATCH /api/sessions/:id`）；只修改树标签，保留节点、DSH session 和上下文，最长 120 字符并自动去除 Markdown。
 - **Focus**：点击卡片从原矩形弹到 `940×559` 阅读面板，画布 `blur(34px) / opacity(.4)`。prompt 和 result 现在用 GFM Markdown 渲染（粗体、列表、代码、链接、表格）；note 的 prompt/response 分栏标识。Focus 不再带插画背景，改为全宽纸面阅读列。Esc / 背景 / ✕ 关闭。
-- **文件链接预览**：Markdown 里的本地文件链接（如 `/workspace/...`、`docs/guide.md`）点击后在应用内打开预览面板，不再落到 SPA 首页；支持 Markdown、CSV/TSV 表格、文本/代码、图片、PDF 和目录列表，带 Raw / Download 入口，外部链接仍在新标签页打开。CSV/TSV 会按表头以可搜索、可排序、分页的表格展示（最多解析前 20 MB 并提示截断）；目录浏览支持返回上级文件夹和按文件名过滤。服务端只读取允许的根目录（默认 `MAGICHAND_WORKDIR`，嵌套在 `/workspace` 下时自动加入 `/workspace`，可用 `MAGICHAND_FILE_ROOTS` 追加），拒绝越界路径与逃逸符号链接。
+- **文件链接预览**：Markdown 里的本地文件链接（如 `/workspace/...`、`docs/guide.md`）点击后在应用内打开预览面板，不再落到 SPA 首页；支持 Markdown、HTML（沙箱 iframe 静态渲染，支持到 8 MB 的自包含报告；脚本/iframe 被移除，相对 CSS/图片会重写到受保护的 raw 文件接口）、CSV/TSV 表格、文本/代码、图片、PDF 和目录列表，带 Raw / Download 入口，外部链接仍在新标签页打开。CSV/TSV 会按表头以可搜索、可排序、分页的表格展示（最多解析前 20 MB 并提示截断）；目录浏览支持返回上级文件夹和按文件名过滤。服务端只读取允许的根目录（默认 `MAGICHAND_WORKDIR`，嵌套在 `/workspace` 下时自动加入 `/workspace`，可用 `MAGICHAND_FILE_ROOTS` 追加），拒绝越界路径与逃逸符号链接。
 - **排版与整体缩放**：字号与主题入口集中在 Runtime 面板：APPEARANCE 区域可在 System / Day / Night 之间切换（跟随系统或固定日/夜配色），TEXT SIZE 提供带滑杆的调节，支持 70%–200% 缩放并保存在 localStorage。缩放会同时放大字号以及对应界面：卡片、画布节点间距/连线、session 胶囊、Focus 面板与 rail、输入框、菜单和手机列表（大字时自动单列）；卡面和 Focus 保留低对比纸面色及状态层。
 - 顶栏 **Activity** 显示全森林 in-flight 数量；活动面板跨树列出正在运行 / 排队的任务和最近结果，点击任一任务切换到对应树。
 - 滚轮与拖动画布可平移；桌面树在 ≤900px 时退化为手机列表（和参考页一样，不在手机上画树）。

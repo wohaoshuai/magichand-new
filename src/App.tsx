@@ -24,6 +24,7 @@ import { useLiveClock } from './hooks/useLiveClock'
 import { useMediaQuery } from './hooks/useMediaQuery'
 import { useTextScale } from './hooks/useTextScale'
 import { useTheme } from './hooks/useTheme'
+import { usePerformanceMode } from './hooks/usePerformanceMode'
 import { partitionForest } from './lib/archive'
 import type { CompletionAlert, CompletionItem } from './lib/completions'
 import { cardTitle, countTasks } from './lib/format'
@@ -32,7 +33,7 @@ import {
   FILTER_TIME_ZONE_STORAGE_KEY,
   countNodeFilters,
   filterNodes,
-  isNodeTimeFilterActive,
+  isNodeFilterActive,
   leavesFilterAfterRead,
   matchesNodeFilter,
   nodeFilterForProject,
@@ -160,6 +161,7 @@ export default function App() {
     createNote,
     createNode,
     updateNodeContent,
+    hydrateNode,
     markNodeRead,
     deleteNode,
     retryNode,
@@ -196,6 +198,7 @@ export default function App() {
     setMaxHeight: setCardMaxHeight,
   } = useCardSize()
   const { theme, themePreference, setThemePreference } = useTheme()
+  const { performanceMode, setPerformanceMode } = usePerformanceMode()
   const [selectedSessionId, setSelectedSessionId] = useState<string | null | undefined>(undefined)
   const initialized = useRef(false)
   const [runtimeOpen, setRuntimeOpen] = useState(false)
@@ -224,13 +227,15 @@ export default function App() {
     () => resolveFilterTimeZone(filterTimeZonePreference),
     [filterTimeZonePreference],
   )
-  const timeFilterActive = isNodeTimeFilterActive(nodeFilter)
-  const liveFilterNow = useLiveClock(timeFilterActive, 30_000)
-  const filterNow = timeFilterActive ? liveFilterNow : Date.now()
+  // One shared 30s clock keeps time-filter counts correct without making
+  // deterministic filter/derived values recompute on every unrelated render.
+  const filterNow = useLiveClock(true, 30_000)
   const [foldedBySession, setFoldedBySession] = useState<Record<string, string[]>>(
     readFoldedBySession,
   )
   const [focus, setFocus] = useState<FocusState | null>(null)
+  const focusRef = useRef<FocusState | null>(null)
+  focusRef.current = focus
   const [focusClosing, setFocusClosing] = useState(false)
   // Node whose card should regain keyboard focus once the detail overlay closes.
   const pendingFocusRestoreRef = useRef<string | null>(null)
@@ -242,11 +247,65 @@ export default function App() {
   const toastTimer = useRef<number | null>(null)
   const markingReadRef = useRef<Set<string>>(new Set())
 
+  // Any text entry (composer, inline editor, search field) pauses working-card
+  // motion while typing so live animations never compete with keystrokes.
+  useEffect(() => {
+    if (typeof document === 'undefined') return
+    const isTextEntry = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false
+      if (target.isContentEditable) return true
+      if (target.tagName === 'TEXTAREA') return true
+      if (target.tagName !== 'INPUT') return false
+      const type = (target as HTMLInputElement).type
+      return ![
+        'button',
+        'checkbox',
+        'color',
+        'file',
+        'hidden',
+        'image',
+        'radio',
+        'range',
+        'reset',
+        'submit',
+      ].includes(type)
+    }
+    const onFocusIn = (event: FocusEvent) => {
+      if (isTextEntry(event.target)) {
+        document.documentElement.classList.add('is-text-entry-focused')
+      }
+    }
+    const onFocusOut = (event: FocusEvent) => {
+      if (!isTextEntry(event.relatedTarget)) {
+        document.documentElement.classList.remove('is-text-entry-focused')
+      }
+    }
+    document.addEventListener('focusin', onFocusIn)
+    document.addEventListener('focusout', onFocusOut)
+    return () => {
+      document.removeEventListener('focusin', onFocusIn)
+      document.removeEventListener('focusout', onFocusOut)
+      document.documentElement.classList.remove('is-text-entry-focused')
+    }
+  }, [])
+
   const showToast = useCallback((message: string) => {
     setToast(message)
     if (toastTimer.current) window.clearTimeout(toastTimer.current)
     toastTimer.current = window.setTimeout(() => setToast(null), 5_000)
   }, [])
+
+  const handlePerformanceModeChange = useCallback(
+    (enabled: boolean) => {
+      setPerformanceMode(enabled)
+      showToast(
+        enabled
+          ? 'Performance mode on — animations, blur, hover and live timers paused.'
+          : 'Performance mode off.',
+      )
+    },
+    [setPerformanceMode, showToast],
+  )
 
   const setPerspective = useCallback((next: PerspectiveId) => {
     setPerspectiveState(next)
@@ -419,13 +478,21 @@ export default function App() {
         : undefined,
     [selectedSessionId, visibleState?.sessions],
   )
-  const activeNodes = useMemo(
-    () =>
-      selectedSessionId
-        ? (visibleState?.nodes.filter((node) => node.sessionId === selectedSessionId) ?? [])
-        : [],
-    [selectedSessionId, visibleState?.nodes],
-  )
+  const activeNodesRef = useRef<TaskNode[]>([])
+  const activeNodes = useMemo(() => {
+    const next = selectedSessionId
+      ? (visibleState?.nodes.filter((node) => node.sessionId === selectedSessionId) ?? [])
+      : []
+    const previous = activeNodesRef.current
+    if (
+      previous.length === next.length &&
+      next.every((node, index) => node === previous[index])
+    ) {
+      return previous
+    }
+    activeNodesRef.current = next
+    return next
+  }, [selectedSessionId, visibleState?.nodes])
   // The filter dropdown summarizes the current tree, or the whole forest when
   // the forest index is selected. When a subtree root is focused, the scope is
   // that branch only so counts and filters match the tree on screen.
@@ -446,10 +513,23 @@ export default function App() {
     if (activeNodes.some((node) => node.id === rootId)) return
     updateNodeFilterForProject(selectedSessionId, setFilterFocusRoot(currentFilter, null))
   }, [activeNodes, nodeFiltersByProject, selectedSessionId, updateNodeFilterForProject])
-  const filterOptions = { now: filterNow, timeZone: filterTimeZone }
-  const filterCounts = countNodeFilters(filterScopeNodes, filterOptions)
-  const matchingNodes = filterNodes(filterScopeNodes, nodeFilter, filterOptions)
+  const filterOptions = useMemo(
+    () => ({ now: filterNow, timeZone: filterTimeZone }),
+    [filterNow, filterTimeZone],
+  )
+  const filterCounts = useMemo(
+    () => countNodeFilters(filterScopeNodes, filterOptions),
+    [filterOptions, filterScopeNodes],
+  )
+  const matchingNodes = useMemo(() => {
+    if (!isNodeFilterActive(nodeFilter)) return filterScopeNodes
+    return filterNodes(filterScopeNodes, nodeFilter, filterOptions)
+  }, [filterOptions, filterScopeNodes, nodeFilter])
   const filterVisibleCount = matchingNodes.length
+  const history = useMemo(
+    () => nodeHistory(selectedSessionId ? matchingNodes : [], historyCursor),
+    [historyCursor, matchingNodes, selectedSessionId],
+  )
   const taskCounts = useMemo(() => countTasks(visibleState?.nodes ?? []), [visibleState?.nodes])
   const activeFoldedIds = useMemo(
     () =>
@@ -460,16 +540,40 @@ export default function App() {
     [activeNodes, foldedBySession, selectedSessionId],
   )
 
-  const focusNode = focus
-    ? visibleState?.nodes.find((node) => node.id === focus.nodeId)
-    : undefined
-  const focusSession = focusNode
-    ? visibleState?.sessions.find((session) => session.id === focusNode.sessionId)
-    : undefined
-  const focusNodes = focusNode
-    ? visibleState?.nodes.filter((node) => node.sessionId === focusNode.sessionId) ?? []
-    : []
-  const focusIndex = focusNodes.findIndex((node) => node.id === focusNode?.id)
+  const focusNode = useMemo(
+    () =>
+      focus ? visibleState?.nodes.find((node) => node.id === focus.nodeId) : undefined,
+    [focus, visibleState?.nodes],
+  )
+  const focusSession = useMemo(
+    () =>
+      focusNode
+        ? visibleState?.sessions.find((session) => session.id === focusNode.sessionId)
+        : undefined,
+    [focusNode, visibleState?.sessions],
+  )
+  const focusNodes = useMemo(
+    () =>
+      focusNode
+        ? visibleState?.nodes.filter((node) => node.sessionId === focusNode.sessionId) ?? []
+        : [],
+    [focusNode, visibleState?.nodes],
+  )
+  const focusIndex = useMemo(
+    () => focusNodes.findIndex((node) => node.id === focusNode?.id),
+    [focusNode?.id, focusNodes],
+  )
+  const focusArtifacts = useMemo(
+    () =>
+      focusNode
+        ? focusNodes.flatMap((item) =>
+            item.parentId === focusNode.id && item.kind === 'artifact' && item.artifact
+              ? [item.artifact]
+              : [],
+          )
+        : [],
+    [focusNode, focusNodes],
+  )
   const focusChildCount = useMemo(
     () => (focusNode ? focusNodes.filter((item) => item.parentId === focusNode.id).length : 0),
     [focusNode, focusNodes],
@@ -563,8 +667,9 @@ export default function App() {
         origin: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
         restoreFocus,
       })
+      if (node.activityTruncated) void hydrateNode(node.id)
     },
-    [selectSession],
+    [selectSession, hydrateNode],
   )
 
   /** Link result nodes open their target directly; everything else opens Focus. */
@@ -916,20 +1021,50 @@ export default function App() {
     [showToast, uploadReference],
   )
 
+  const handleFocusClosingStart = useCallback(() => {
+    setFocusClosing(true)
+  }, [])
+
+  const handleFocusClosed = useCallback(() => {
+    pendingFocusRestoreRef.current = focusRef.current?.restoreFocus
+      ? focusRef.current.nodeId
+      : null
+    setFocus(null)
+    setFocusClosing(false)
+  }, [])
+
+  const handleOpenReference = useCallback((reference: ReferenceFile) => {
+    setFilePreviewPath(reference.path)
+  }, [])
+
   const handleCreate = useCallback(
     async (prompt: string, mode: 'inherit' | 'new' | 'queue', references: ReferenceFile[] = []) => {
       if (!state) return false
       try {
-        const response = await createTask({
-          prompt,
-          mode,
-          sessionId: mode !== 'new' ? activeSession?.id ?? null : null,
-          ...(references.length > 0 ? { references } : {}),
-        })
-        locateCreatedNode(response.node, response.state.nodes)
+        let optimisticNodeId: string | null = null
+        const response = await createTask(
+          {
+            prompt,
+            mode,
+            sessionId: mode !== 'new' ? activeSession?.id ?? null : null,
+            ...(references.length > 0 ? { references } : {}),
+          },
+          {
+            onOptimistic: ({ node, state: optimisticState }) => {
+              optimisticNodeId = node.id
+              locateCreatedNode(node, optimisticState.nodes)
+            },
+          },
+        )
+        // A lightweight response keeps the optimistic id. Against an older
+        // server the confirmed node can have a different id, so relocate the
+        // real card once the response lands.
+        if (response.node.id !== optimisticNodeId) {
+          locateCreatedNode(response.node, response.state?.nodes ?? state.nodes)
+        }
         if (mode === 'queue') {
-          const previous = response.state.nodes.find(item => item.id === response.node.queueAfterId)
-          showToast(previous ? `Queued after “${previous.title}”` : 'No pending task — starting now.')
+          const previous = (response.state?.nodes ?? state.nodes).find(item => item.id === response.node.queueAfterId)
+          showToast(previous ? `Queued after “${previous.title}”` : response.node.queueAfterId ? 'Queued' : 'No pending task — starting now.')
         }
         return true
       } catch (error) {
@@ -952,7 +1087,10 @@ export default function App() {
           content,
           ...(references.length > 0 ? { references } : {}),
         })
-        locateCreatedNode(response.node, response.state.nodes)
+        locateCreatedNode(
+          response.node,
+          response.state?.nodes ?? [...(state?.nodes ?? []), response.node],
+        )
         showToast('Note queued — the agent will read it and decide what to do.')
         return true
       } catch (error) {
@@ -960,7 +1098,7 @@ export default function App() {
         return false
       }
     },
-    [activeSession, createNote, locateCreatedNode, showToast],
+    [activeSession, createNote, locateCreatedNode, showToast, state],
   )
 
   const handleCreateChild = useCallback(
@@ -972,7 +1110,10 @@ export default function App() {
           content,
           mode,
         })
-        locateCreatedNode(response.node, response.state.nodes)
+        locateCreatedNode(
+          response.node,
+          response.state?.nodes ?? [...(state?.nodes ?? []), response.node],
+        )
         showToast(
           mode === 'agent'
             ? 'Child node sent to the agent with its tree position.'
@@ -984,7 +1125,7 @@ export default function App() {
         return false
       }
     },
-    [createNode, locateCreatedNode, showToast],
+    [createNode, locateCreatedNode, showToast, state],
   )
 
   const handleRetryNode = useCallback(
@@ -1098,7 +1239,12 @@ export default function App() {
       try {
         const response = await archiveSession(session.id)
         if (selectedSessionId === session.id) {
-          const next = response.state.sessions.find((item) => !item.archivedAt)?.id ?? null
+          const sessions =
+            response.state?.sessions ??
+            (state?.sessions ?? []).map((item) =>
+              item.id === response.session.id ? response.session : item,
+            )
+          const next = sessions.find((item) => !item.archivedAt)?.id ?? null
           setSelectedSessionId(next)
           try {
             window.localStorage.setItem('magichand:view', next ?? 'root')
@@ -1113,7 +1259,7 @@ export default function App() {
         return false
       }
     },
-    [archiveSession, selectedSessionId, showToast],
+    [archiveSession, selectedSessionId, showToast, state],
   )
 
   const handleRestoreSession = useCallback(
@@ -1228,7 +1374,7 @@ export default function App() {
     importSeed !== null ||
     Boolean(renamingSession) ||
     Boolean(filePreviewPath)
-  const { latest, previous } = nodeHistory(selectedSessionId ? matchingNodes : [], historyCursor)
+  const { latest, previous } = history
   const readableState: ForestState = visibleState
   const activeCount = taskCounts.running + taskCounts.queued
   const metaParts = [
@@ -1247,7 +1393,7 @@ export default function App() {
         focusClosing ? 'is-focus-closing' : ''
       } ${textScale >= 1.35 ? 'is-text-large' : ''} ${runtimeOpen ? 'is-runtime-open' : ''} ${
         activityOpen ? 'is-activity-open' : ''
-      } ${modalOpen ? 'is-modal-open' : ''}`}
+      } ${modalOpen ? 'is-modal-open' : ''} ${performanceMode ? 'is-performance-mode' : ''}`}
     >
       <TopBar
         runtime={readableState.runtime}
@@ -1368,7 +1514,7 @@ export default function App() {
         matchChat={ImportChatDialog && integration?.chatImport?.match}
         onImportChat={setImportSeed}
         onUploadReference={handleUploadReference}
-        onOpenReference={(reference) => setFilePreviewPath(reference.path)}
+        onOpenReference={handleOpenReference}
       />
 
       <NoticeStack
@@ -1415,6 +1561,8 @@ export default function App() {
           theme={theme}
           themePreference={themePreference}
           onThemePreferenceChange={setThemePreference}
+          performanceMode={performanceMode}
+          onPerformanceModeChange={handlePerformanceModeChange}
           timeZone={filterTimeZone}
           timeZonePreference={filterTimeZonePreference}
           onTimeZoneChange={updateFilterTimeZone}
@@ -1515,18 +1663,12 @@ export default function App() {
         <FocusOverlay
           node={focusNode}
           sessionNodes={focusNodes}
-          resultArtifacts={focusNodes.flatMap(item =>
-            item.parentId === focusNode.id && item.kind === 'artifact' && item.artifact ? [item.artifact] : [],
-          )}
+          resultArtifacts={focusArtifacts}
           session={focusSession}
           index={focusIndex}
           originRect={focus.origin}
-          onClosingStart={() => setFocusClosing(true)}
-          onClosed={() => {
-            pendingFocusRestoreRef.current = focus.restoreFocus ? focus.nodeId : null
-            setFocus(null)
-            setFocusClosing(false)
-          }}
+          onClosingStart={handleFocusClosingStart}
+          onClosed={handleFocusClosed}
           onCreateChild={handleCreateChild}
           onAskNode={handleAskNode}
           onEditNode={handleEditNode}

@@ -1,11 +1,11 @@
-import type { CSSProperties } from 'react'
+import { memo, useRef, type CSSProperties } from 'react'
 import type { TaskNode } from '../../shared/types'
 import { cardTitle, statusLabel, taskPreview, todoSummary } from '../lib/format'
 import { stripMarkdown } from '../../shared/title'
 import { isPrintedNote } from '../../shared/node-kind'
 import { cardResult, resultLineLimits } from '../lib/card-detail'
 import { isExternalLink, linkTargetLabel } from '../lib/artifacts'
-import { useLiveClock } from '../hooks/useLiveClock'
+import { useLiveDomClock } from '../hooks/useLiveDomClock'
 import {
   completedDurationMs,
   completionAgeMs,
@@ -37,11 +37,68 @@ interface TaskSummaryProps {
 }
 
 /**
+ * Live timing footer for a working card. The shared clock writes the two timing
+ * strings and their tooltip directly into these nodes through refs, so ticking
+ * never schedules a React state update or re-renders the card.
+ */
+const RunningFoot = memo(function RunningFoot({
+  node,
+  previewText,
+}: {
+  node: TaskNode
+  previewText: string
+}) {
+  const timingRef = useRef<HTMLSpanElement>(null)
+  const workingRef = useRef<HTMLSpanElement>(null)
+  const responseRef = useRef<HTMLSpanElement>(null)
+  const now = Date.now()
+
+  useLiveDomClock((at) => {
+    const timing = timingRef.current
+    const working = workingRef.current
+    const response = responseRef.current
+    if (!timing || !working || !response || !working.isConnected) return
+    // Offscreen cards (IntersectionObserver on the anchor) and filter-hidden
+    // cards keep their rendered text untouched until they return to view.
+    const anchor = working.closest<HTMLElement>('.task-anchor')
+    if (anchor?.dataset.liveVisible === '0') return
+    if (working.closest('[aria-hidden="true"], .is-filter-hidden')) return
+    const nextWorking = formatWorkingTime(workingElapsedMs(node, at))
+    if (working.textContent !== nextWorking) working.textContent = nextWorking
+    const nextResponse = formatResponseAge(latestResponseAgeMs(node, at))
+    if (response.textContent !== nextResponse) response.textContent = nextResponse
+    const nextTitle = timingTitle(node, at)
+    if (timing.title !== nextTitle) timing.title = nextTitle
+  })
+
+  return (
+    <span className="task-summary__foot task-summary__foot--live">
+      <span ref={timingRef} className="task-summary__timing" title={timingTitle(node, now)}>
+        <span className="task-summary__timing-item">
+          <span className="task-summary__timing-label">WORKING</span>
+          <span ref={workingRef} className="task-summary__timing-value">
+            {formatWorkingTime(workingElapsedMs(node, now))}
+          </span>
+        </span>
+        <span className="task-summary__timing-item">
+          <span className="task-summary__timing-label">LAST RESPONSE</span>
+          <span ref={responseRef} className="task-summary__timing-value">
+            {formatResponseAge(latestResponseAgeMs(node, now))}
+          </span>
+        </span>
+        <TaskCost node={node} />
+      </span>
+      <span className="task-summary__foot-text">{previewText}</span>
+    </span>
+  )
+})
+
+/**
  * The info layer shown on every visible map node. It is intentionally
  * descendant of the task button: these spans are the same interaction target,
  * never separate controls inside the card.
  */
-export function TaskSummary({
+export const TaskSummary = memo(function TaskSummary({
   node,
   index,
   className,
@@ -58,7 +115,6 @@ export function TaskSummary({
   }`
   const artifact = kind === 'artifact' ? node.artifact : undefined
   const running = node.status === 'running'
-  const liveNow = useLiveClock(running)
 
   if (artifact) {
     const isLink = artifact.kind === 'link'
@@ -171,14 +227,15 @@ export function TaskSummary({
   if (node.status === 'done' && (kind === 'task' || kind === 'note')) {
     // Done cards mirror working cards: only the todo itself, with completion
     // time and duration in the same timing row instead of the result detail.
-    const completedAge = completionAgeMs(node, liveNow)
+    const doneNow = Date.now()
+    const completedAge = completionAgeMs(node, doneNow)
     const duration = completedDurationMs(node)
     return (
       <span className={`${composed} task-summary--done`}>
         {head}
         <span className="task-summary__prompt">{promptLine}</span>
         <span className="task-summary__foot task-summary__foot--done">
-          <span className="task-summary__timing" title={completionTitle(node, liveNow)}>
+          <span className="task-summary__timing" title={completionTitle(node, doneNow)}>
             <span className="task-summary__timing-item">
               <span className="task-summary__timing-label">COMPLETED</span>
               <span className="task-summary__timing-value">{formatResponseAge(completedAge)}</span>
@@ -227,26 +284,11 @@ export function TaskSummary({
 
   if (running) {
     const preview = taskPreview(node)
-    const elapsed = workingElapsedMs(node, liveNow)
-    const responseAge = latestResponseAgeMs(node, liveNow)
     return (
       <span className={composed}>
         {head}
         <span className="task-summary__prompt">{promptLine}</span>
-        <span className="task-summary__foot task-summary__foot--live">
-          <span className="task-summary__timing" title={timingTitle(node, liveNow)}>
-            <span className="task-summary__timing-item">
-              <span className="task-summary__timing-label">WORKING</span>
-              <span className="task-summary__timing-value">{formatWorkingTime(elapsed)}</span>
-            </span>
-            <span className="task-summary__timing-item">
-              <span className="task-summary__timing-label">LAST RESPONSE</span>
-              <span className="task-summary__timing-value">{formatResponseAge(responseAge)}</span>
-            </span>
-            <TaskCost node={node} />
-          </span>
-          <span className="task-summary__foot-text">{preview.text}</span>
-        </span>
+        <RunningFoot node={node} previewText={preview.text} />
       </span>
     )
   }
@@ -264,3 +306,4 @@ export function TaskSummary({
     </span>
   )
 }
+)

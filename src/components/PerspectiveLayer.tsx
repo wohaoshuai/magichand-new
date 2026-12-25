@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
 import { latestTask } from '../lib/format'
 import { isHoverPointer } from '../lib/pointer'
-import { growForWidth } from '../lib/motion'
+import { hoverGrowForWidth } from '../lib/motion'
 import { useNewNodeIds } from '../hooks/useNewNodeIds'
 import type { BuiltPerspective } from '../lib/perspective'
 import type { PerspectiveCardLayout, PerspectiveLayout } from '../lib/perspective-layout'
@@ -24,6 +24,7 @@ interface PerspectiveLayerProps {
 }
 
 const STILL: RelaxTarget = { dx: 0, dy: 0, grow: 1 }
+const HOVER_LEAVE_BUFFER_MS = 120
 
 /**
  * Tree rendering of one tree under a generated perspective. A root pill (the
@@ -42,7 +43,31 @@ export function PerspectiveLayer({
   focusRootId,
   onCreateChild,
 }: PerspectiveLayerProps) {
+  const layerRef = useRef<HTMLDivElement>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const hoveredIdRef = useRef<string | null>(null)
+  hoveredIdRef.current = hoveredId
+  const hoverLeaveTimerRef = useRef<number | null>(null)
+  const cancelHoverLeave = useCallback(() => {
+    if (hoverLeaveTimerRef.current !== null) {
+      window.clearTimeout(hoverLeaveTimerRef.current)
+      hoverLeaveTimerRef.current = null
+    }
+  }, [])
+  const clearHoverNow = useCallback(() => {
+    cancelHoverLeave()
+    hoveredIdRef.current = null
+    setHoveredId(null)
+  }, [cancelHoverLeave])
+  const handleHover = useCallback(
+    (id: string) => {
+      cancelHoverLeave()
+      if (hoveredIdRef.current === id) return
+      hoveredIdRef.current = id
+      setHoveredId(id)
+    },
+    [cancelHoverLeave],
+  )
   const [hoveredGroupId, setHoveredGroupId] = useState<string | null>(null)
   const [addingId, setAddingId] = useState<string | null>(null)
   const newNodeIds = useNewNodeIds(nodes)
@@ -63,8 +88,28 @@ export function PerspectiveLayer({
   }, [addingId])
 
   useEffect(() => {
-    if (hoveredId && !layout.cardById[hoveredId]) setHoveredId(null)
-  }, [hoveredId, layout.cardById])
+    const canvas = layerRef.current?.closest('.node-archive')
+    if (!canvas) return
+    const onPanState = () => {
+      clearHoverNow()
+      setHoveredGroupId(null)
+    }
+    canvas.addEventListener('magichand:canvas-pan', onPanState)
+    return () => canvas.removeEventListener('magichand:canvas-pan', onPanState)
+  }, [clearHoverNow])
+
+  useEffect(() => {
+    return () => {
+      if (hoverLeaveTimerRef.current !== null) {
+        window.clearTimeout(hoverLeaveTimerRef.current)
+        hoverLeaveTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (hoveredId && !layout.cardById[hoveredId]) clearHoverNow()
+  }, [clearHoverNow, hoveredId, layout.cardById])
 
   useEffect(() => {
     if (hoveredGroupId && !layout.groups.some((group) => group.id === hoveredGroupId)) {
@@ -99,7 +144,7 @@ export function PerspectiveLayer({
   const relaxFor = (card: PerspectiveCardLayout): RelaxTarget => {
     if (!hoveredCard || !hoveredId) return STILL
     if (card.nodeId === hoveredId) {
-      return { dx: 0, dy: 0, grow: growForWidth(card.width / scale) }
+      return { dx: 0, dy: 0, grow: hoverGrowForWidth(card.width / scale) }
     }
     if (card.groupId !== hoveredCard.groupId) return STILL
     const dx = card.x - hoveredCard.x
@@ -113,7 +158,14 @@ export function PerspectiveLayer({
 
   const handleLeave = (id: string, related: EventTarget | null) => {
     const stillInCard = related instanceof Element && related.closest('.task-card') !== null
-    if (!stillInCard) setHoveredId((current) => (current === id ? null : current))
+    if (stillInCard || hoveredIdRef.current !== id) return
+    cancelHoverLeave()
+    hoverLeaveTimerRef.current = window.setTimeout(() => {
+      hoverLeaveTimerRef.current = null
+      if (hoveredIdRef.current !== id) return
+      hoveredIdRef.current = null
+      setHoveredId(null)
+    }, HOVER_LEAVE_BUFFER_MS)
   }
 
   const layerStyle = {
@@ -124,6 +176,7 @@ export function PerspectiveLayer({
 
   return (
     <div
+      ref={layerRef}
       className="perspective-layer"
       style={layerStyle}
       data-layer-session={session.id}
@@ -236,7 +289,7 @@ export function PerspectiveLayer({
             hovered={hoveredId === node.id}
             anyHover={hoveredId !== null && Boolean(hoveredCard)}
             relax={relaxFor(card)}
-            onHover={setHoveredId}
+            onHover={handleHover}
             onLeave={handleLeave}
             onOpen={onOpen}
             onInspect={onInspect}

@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useRef,
   useState,
@@ -34,7 +35,7 @@ interface ComposerProps {
  * The visual grammar stays quiet until you engage it: a compact prompt pill
  * expands into context controls only while the composer has focus.
  */
-export function Composer({
+export const Composer = memo(function Composer({
   supportsQueue,
   activeSession,
   activeNodes,
@@ -58,6 +59,11 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const skipBlurRef = useRef(false)
   const keyboardInset = useKeyboardInset()
+
+  // Ensure a stale typing state never survives unmount.
+  useEffect(() => {
+    return () => document.documentElement.classList.remove('is-composer-focused')
+  }, [])
 
   const busy = activeNodes.some((node) => isActiveStatus(node.status))
   // Imported trees start empty but already own a forked chat, so their first
@@ -283,14 +289,23 @@ export function Composer({
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
-        onFocusCapture={() => setFocused(true)}
+        onFocusCapture={() => {
+          setFocused(true)
+          // Typing must stay responsive even with many working cards ticking
+          // behind the composer; pause their motion/raster layers until the
+          // focus leaves the composer.
+          document.documentElement.classList.add('is-composer-focused')
+        }}
         onBlurCapture={(event) => {
+          const next = event.relatedTarget as Node | null
+          if (!next || !event.currentTarget.contains(next)) {
+            document.documentElement.classList.remove('is-composer-focused')
+          }
           if (skipBlurRef.current) {
             skipBlurRef.current = false
             setFocused(false)
             return
           }
-          const next = event.relatedTarget as Node | null
           if (!next || !event.currentTarget.contains(next)) {
             setFocused(Boolean(value.trim()))
           }
@@ -528,3 +543,4 @@ export function Composer({
     </div>
   )
 }
+)

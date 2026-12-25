@@ -21,40 +21,38 @@ summary *,
   -webkit-touch-callout: none;
 }
 
-/* Cards: the summary layer used to be pointer-events: none, which prevented
- * native selection in Chromium/Safari even when user-select was text. Pointer
- * events now target the summary text and bubble to the card button as before. */
+/* Card surfaces are controls: their text must never start a selection drag,
+ * even though the summary layer still receives pointer events and bubbles
+ * clicks to the card button. Detail panels (Focus/Activity/tables) keep normal
+ * text selection. */
 .task-summary,
 .mobile-task .task-summary {
-  cursor: text;
+  cursor: inherit;
   pointer-events: auto;
-  -webkit-user-select: text;
-  user-select: text;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
 .node-archive .task-card,
 .node-archive .task-card .task-summary,
 .node-archive .task-card .task-summary *,
-.node-archive .node-pill,
 .mobile-task,
 .mobile-task .task-summary,
-.mobile-task .task-summary * {
-  -webkit-touch-callout: default;
+.mobile-task .task-summary *,
+.mobile-task * {
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-.node-archive .task-card,
-.node-archive .task-card .task-summary,
-.node-archive .task-card .task-summary *,
 .node-archive .node-pill,
 .node-archive .node-pill *,
 .node-archive .perspective-root-pill,
 .node-archive .perspective-root-pill *,
 .node-archive .perspective-group-pill,
 .node-archive .perspective-group-pill *,
-.node-archive .empty-world-note,
-.mobile-task,
-.mobile-task .task-summary,
-.mobile-task .task-summary * {
+.node-archive .empty-world-note {
+  -webkit-touch-callout: default;
   -webkit-user-select: text;
   user-select: text;
 }
@@ -63,9 +61,9 @@ summary *,
 .mobile-task__plate,
 .mobile-task__meta,
 .mobile-task__meta * {
-  -webkit-user-select: text;
-  user-select: text;
-  -webkit-touch-callout: default;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .node-archive .perspective-root-pill,

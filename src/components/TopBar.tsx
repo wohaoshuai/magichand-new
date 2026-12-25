@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react'
 import type { RuntimeInfo, SessionRecord, TaskNode } from '../../shared/types'
 import type { ConnectionStatus } from '../hooks/useForest'
 import type { TreeSwitchSignal } from '../lib/tree-switch'
@@ -12,8 +13,9 @@ import {
   type NodeFilterState,
 } from '../lib/node-filter'
 import { FilterMenu } from './FilterMenu'
-import { FlowFilterToggle, AgentNotesToggle } from './FlowFilterToggle'
+import { FlowFilterToggle } from './FlowFilterToggle'
 import { TreeSwitcher } from './TreeSwitcher'
+import { DrawIcon } from './Icons'
 import { SubtreeFocusChip } from './SubtreeFocusChip'
 
 interface TopBarProps {
@@ -48,7 +50,7 @@ function runtimeDot(runtime: RuntimeInfo, connection: ConnectionStatus): string 
   return 'is-live'
 }
 
-export function TopBar({
+export const TopBar = memo(function TopBar({
   runtime,
   connection,
   sessions,
@@ -74,18 +76,33 @@ export function TopBar({
 }: TopBarProps) {
   // Keep the quick toggle scoped the same way as the Filter dropdown: the
   // selected tree, or every visible node when the forest index is shown.
-  const quickScope = selectedSessionId
-    ? nodes.filter((node) => node.sessionId === selectedSessionId)
-    : nodes
+  const quickScope = useMemo(
+    () =>
+      selectedSessionId
+        ? nodes.filter((node) => node.sessionId === selectedSessionId)
+        : nodes,
+    [nodes, selectedSessionId],
+  )
   const quickActive = isActiveNewQuickFilter(filter)
-  const quickCount = filterNodes(quickScope, {
-    ...ACTIVE_NEW_QUICK_FILTER,
-    hideAgentNotes: filter.hideAgentNotes,
-    ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
-  }).length
-  const focusNode = selectedSessionId && filter.focusRootId
-    ? nodes.find((node) => node.id === filter.focusRootId)
-    : undefined
+  const quickFilter = useMemo(
+    () => ({
+      ...ACTIVE_NEW_QUICK_FILTER,
+      hideAgentNotes: filter.hideAgentNotes,
+      ...(filter.focusRootId ? { focusRootId: filter.focusRootId } : {}),
+    }),
+    [filter.focusRootId, filter.hideAgentNotes],
+  )
+  const quickCount = useMemo(
+    () => filterNodes(quickScope, quickFilter).length,
+    [quickFilter, quickScope],
+  )
+  const focusNode = useMemo(
+    () =>
+      selectedSessionId && filter.focusRootId
+        ? nodes.find((node) => node.id === filter.focusRootId)
+        : undefined,
+    [filter.focusRootId, nodes, selectedSessionId],
+  )
 
   return (
     <header className="topbar" aria-label="Primary navigation">
@@ -123,6 +140,18 @@ export function TopBar({
           Activity
           {activeCount > 0 && <span className="topbar-count">{activeCount}</span>}
         </button>
+        <a
+          className="link-button link-button--draw"
+          href="/draw"
+          target="_blank"
+          rel="noreferrer noopener"
+          title="Open Draw in a new tab"
+          aria-label="Open Draw in a new tab"
+        >
+          <DrawIcon size={13} />
+          Draw
+          <span className="link-button__external" aria-hidden="true">↗</span>
+        </a>
       </div>
 
       <nav className="topbar__right" aria-label="Filters">
@@ -139,7 +168,6 @@ export function TopBar({
               count={quickCount}
               onToggle={() => onFilterChange(toggleActiveNewQuickFilter(filter))}
             />
-            <AgentNotesToggle filter={filter} onChange={onFilterChange} />
             <FilterMenu
               filter={filter}
               counts={filterCounts}
@@ -154,3 +182,4 @@ export function TopBar({
     </header>
   )
 }
+)

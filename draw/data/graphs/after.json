@@ -1,0 +1,123 @@
+{
+  "title": "Publish & Measure",
+  "subtitle": "仅 publish 模式：发布交接（可选）→ 衡量与迭代（可选）",
+  "nodes": [
+    {
+      "id": "publish",
+      "order": 1,
+      "kicker": "PUBLISH",
+      "phase": "after",
+      "title": "发布交接（可选）",
+      "summary": "仅 publish 模式：确认连接、转换平台 schema、发布 PR / CMS，并做线上正文级验收。",
+      "optional": true,
+      "col": 0,
+      "row": 0,
+      "inputs": [
+        "批准后的文章",
+        "publish_target",
+        "发布格式契约 / profile"
+      ],
+      "outputs": [
+        "GitHub PR / CMS item",
+        "live URL / PR URL",
+        "merge reminder",
+        "articles.md 状态（awaiting merge / live）",
+        "发布验收报告"
+      ],
+      "reads": [
+        "发布配置 / profile",
+        "连接状态 / 临时凭证文件",
+        "目标站点公开页面"
+      ],
+      "writes": [
+        "仅通过已连接发布 API / CMS 写入"
+      ],
+      "apis": [
+        "GitHub publish-content / investigate-repo",
+        "WordPress / Shopify / Webflow / custom API",
+        "HeyEmmett blog（仅显式要求）"
+      ],
+      "forbidden": [
+        "猜测 repo 路径 / CMS 集合",
+        "未批准自动发布",
+        "把 merge 前 URL 说成已上线",
+        "声称已索引"
+      ],
+      "rules": [
+        "先调查 repo publish_target，不猜内容目录 / frontmatter",
+        "保留标题、列表、表格、FAQ、链接注解与 locale",
+        "GitHub PR 明确 MERGE REQUIRED；CMS 按默认 draft/live",
+        "发布后检查正文而非只看 HTTP 200"
+      ],
+      "gates": [
+        "人工批准",
+        "目标连接与 schema 验证",
+        "线上正文元素检查通过",
+        "状态与 URL 已记录"
+      ],
+      "failures": [
+        "无连接 / 目标未知 → 停止询问",
+        "CMS 不支持表格 / 链接 → 报 blocker，不扁平化"
+      ]
+    },
+    {
+      "id": "measure",
+      "order": 2,
+      "kicker": "MEASURE",
+      "phase": "after",
+      "title": "衡量与迭代（可选）",
+      "summary": "发布后 day 14 / 28 对比 GSC、CTR、AI 引用与 AISO，记录 keep / iterate / rollback。",
+      "optional": true,
+      "col": 1,
+      "row": 0,
+      "inputs": [
+        "发布前 baseline",
+        "发布日期",
+        "GSC / CTR / AI 引用",
+        "可选 AISO"
+      ],
+      "outputs": [
+        "measurement JSON",
+        "decision",
+        "下一步动作",
+        "优化日志"
+      ],
+      "reads": [
+        "GSC / analytics",
+        "articles.md / 发布记录"
+      ],
+      "writes": [
+        "优化衡量日志"
+      ],
+      "apis": [
+        "GSC / analytics 数据"
+      ],
+      "forbidden": [
+        "小样本宣称因果",
+        "把未发布 / 未索引当失败或成功",
+        "无 baseline 比较"
+      ],
+      "rules": [
+        "同 query 集、同窗口长度、position-adjusted 对比",
+        "数据不足时标 too early；不做确定性承诺",
+        "变差 → 回滚或新 diff 迭代"
+      ],
+      "gates": [
+        "check-in 日期已定",
+        "decision 规则明确",
+        "限制已记录"
+      ],
+      "failures": [
+        "缺 GSC / 样本不足 → too early + limitation"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "publish",
+      "to": "measure",
+      "label": "live / awaiting merge",
+      "kind": "optional"
+    }
+  ]
+}

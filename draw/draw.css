@@ -1,0 +1,12 @@
+/* Standalone /draw graph renderer entry stylesheet.
+   Surface styles live in ./styles/*.css so parallel draw tasks only touch the
+   partial that owns their component. */
+
+@import './styles/base.css';
+@import './styles/topbar.css';
+@import './styles/stage.css';
+@import './styles/cards.css';
+@import './styles/overlays.css';
+@import './styles/focus.css';
+@import './styles/graph-composer.css';
+@import './styles/responsive.css';

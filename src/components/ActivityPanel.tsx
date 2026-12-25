@@ -129,6 +129,8 @@ function ActivityRow({
       ? activityTrail(node.activity, { limit: 3, excludeLatest: true })
       : []
   const currentReason = node.status === 'running' ? lastActivity?.reason : undefined
+  const currentOutput = node.status === 'running' ? lastActivity?.output : undefined
+  const currentFailed = node.status === 'running' && Boolean(lastActivity?.failed)
   const progressTag = active
     ? progress.hasPlan
       ? `${progress.completed}/${progress.total} steps`
@@ -184,6 +186,15 @@ function ActivityRow({
             )}
             {currentReason && (
               <ActivityReason className="activity-row__now-why" reason={currentReason} />
+            )}
+            {currentOutput && (
+              <span
+                className={`activity-row__now-output${currentFailed ? ' is-error' : ''}`}
+                title={currentOutput}
+              >
+                {currentFailed ? 'Error: ' : ''}
+                {currentOutput}
+              </span>
             )}
           </span>
         </span>

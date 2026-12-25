@@ -1,0 +1,398 @@
+/* Magic Hand Draw — stage styles. Edit this partial independently of other draw surfaces. */
+/* ---------- stage / canvas ---------- */
+
+.draw-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  cursor: grab;
+  touch-action: none;
+  overscroll-behavior: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+  background: var(--paper);
+  transition:
+    filter 0.65s var(--archive-ease),
+    opacity 0.65s var(--archive-ease);
+}
+
+.draw-app.is-panning .draw-stage {
+  cursor: grabbing;
+}
+
+/* Touch panning: keep cards flat and skip hover/lift transitions while the
+   map moves under the finger so iPad gestures stay pinned to the display. */
+.draw-app.is-panning .draw-card {
+  pointer-events: none;
+  transform: none;
+  transition: none;
+}
+
+.draw-card {
+  -webkit-touch-callout: none;
+  -webkit-user-drag: none;
+}
+
+/* While the detail focus is open, mirror the main page: hide the top bar and
+   blur/dim the canvas behind the morphing figure. */
+.draw-app.is-focus-open .draw-topbar {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.draw-app.is-focus-open .draw-stage {
+  filter: blur(34px);
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.draw-app.is-focus-open.is-focus-closing .draw-stage {
+  filter: none;
+  opacity: 1;
+}
+
+.draw-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  transform-origin: 0 0;
+  will-change: transform;
+  pointer-events: none;
+}
+
+.draw-layer.is-leaving {
+  pointer-events: none;
+}
+
+.draw-layer.is-leaving .draw-card {
+  pointer-events: none;
+}
+
+.draw-app.is-transitioning .draw-card {
+  pointer-events: none;
+}
+
+.draw-graph {
+  position: relative;
+}
+
+/* Only promote the inner graph while its enter/leave animation runs; a
+   permanent composited layer on the text container keeps stale low-resolution
+   raster textures after zoom changes (blurry text in Safari/Chrome). */
+.draw-layer.is-entering .draw-graph,
+.draw-layer.is-leaving .draw-graph,
+.draw-layer.is-tree-entering .draw-graph {
+  will-change: transform, opacity;
+}
+
+.draw-layer.is-entering.is-in .draw-graph {
+  animation: draw-enter-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.draw-layer.is-leaving.is-in .draw-graph {
+  animation: draw-leave-in 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.draw-layer.is-entering.is-out .draw-graph {
+  animation: draw-enter-out 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.draw-layer.is-leaving.is-out .draw-graph {
+  animation: draw-leave-out 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes draw-enter-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes draw-leave-in {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes draw-enter-out {
+  from {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes draw-leave-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+.draw-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.draw-edge {
+  fill: none;
+  stroke: rgb(var(--ink-rgb) / 0.13);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  pointer-events: none;
+  transition:
+    stroke 0.32s var(--archive-ease),
+    stroke-width 0.22s var(--archive-ease);
+}
+
+.draw-edge.is-optional {
+  stroke: rgb(var(--ink-rgb) / 0.1);
+  stroke-dasharray: 3 4;
+}
+
+.draw-edge.is-hot {
+  stroke: rgb(var(--ink-rgb) / 0.5);
+}
+
+.draw-edge.is-optional.is-hot {
+  stroke: rgb(var(--ink-rgb) / 0.42);
+}
+
+/* Wide invisible stroke for easier line hover without making the visible
+   hairline thicker. Hover only nudges 1px -> 1.4px and darkens the stroke. */
+.draw-edge-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+}
+
+.draw-edge-group:hover .draw-edge {
+  stroke: rgb(var(--ink-rgb) / 0.5);
+  stroke-width: 1.4;
+}
+
+.draw-edge-group:hover .draw-edge.is-optional {
+  stroke: rgb(var(--ink-rgb) / 0.42);
+}
+
+/* Expanded tree links and layer entering motion (previously bundled with the
+   removed Layer map panel stylesheet). */
+.draw-tree-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* Straight orthogonal tree links keep the same 1px non-scaling hairline as
+   Magic Hand's board links and intra-layer edges at any zoom, density or card
+   mode. Thickness stays constant; hover darkens and nudges to 1.4px only. */
+.draw-tree-link {
+  fill: none;
+  stroke: rgb(var(--ink-rgb) / 0.13);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transition:
+    stroke 0.32s var(--archive-ease),
+    stroke-width 0.22s var(--archive-ease);
+  animation: draw-tree-link-in 0.34s var(--archive-ease) both;
+}
+
+.draw-tree-links circle {
+  fill: rgb(var(--ink-rgb) / 0.3);
+  pointer-events: none;
+  transition: fill 0.32s var(--archive-ease);
+  animation: draw-tree-link-in 0.34s var(--archive-ease) both;
+}
+
+.draw-tree-link-hit {
+  fill: none;
+  stroke: transparent;
+  stroke-width: 12;
+  vector-effect: non-scaling-stroke;
+  pointer-events: stroke;
+}
+
+.draw-tree-link-group:hover .draw-tree-link {
+  stroke: rgb(var(--ink-rgb) / 0.5);
+  stroke-width: 1.4;
+}
+
+.draw-tree-link-group:hover circle {
+  fill: rgb(var(--ink-rgb) / 0.5);
+}
+
+.draw-layer.is-tree-entering .draw-graph {
+  will-change: transform, opacity;
+}
+
+.draw-layer.is-entering.is-in .draw-graph {
+  animation: draw-enter-in 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.draw-layer.is-leaving.is-in .draw-graph {
+  animation: draw-leave-in 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+.draw-layer.is-entering.is-out .draw-graph {
+  animation: draw-enter-out 360ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.draw-layer.is-leaving.is-out .draw-graph {
+  animation: draw-leave-out 280ms cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+
+@keyframes draw-enter-in {
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes draw-leave-in {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes draw-enter-out {
+  from {
+    opacity: 0;
+    transform: scale(1.08);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes draw-leave-out {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+}
+
+.draw-edges {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.draw-edge {
+  fill: none;
+  stroke: rgb(var(--ink-rgb) / 0.13);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  transition: stroke 0.32s var(--archive-ease);
+}
+
+.draw-edge.is-optional {
+  stroke: rgb(var(--ink-rgb) / 0.1);
+  stroke-dasharray: 3 4;
+}
+
+.draw-edge.is-hot {
+  stroke: rgb(var(--ink-rgb) / 0.5);
+}
+
+.draw-edge.is-optional.is-hot {
+  stroke: rgb(var(--ink-rgb) / 0.42);
+}
+
+
+/* Expanded tree links and layer entering motion (previously bundled with the
+   removed Layer map panel stylesheet). */
+.draw-tree-links {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 1;
+  overflow: visible;
+  pointer-events: none;
+  transform-origin: 0 0;
+  will-change: transform;
+}
+
+/* Same 1px hairline + non-scaling stroke as Magic Hand's board links and
+   intra-layer edges. The SVG's viewBox handles zoom, so thickness never
+   changes with canvas scale, density or ultra-compact mode. */
+.draw-tree-links path {
+  fill: none;
+  stroke: rgb(var(--ink-rgb) / 0.13);
+  stroke-width: 1;
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: stroke 0.32s var(--archive-ease);
+  animation: draw-tree-link-in 0.34s var(--archive-ease) both;
+}
+
+.draw-layer.is-tree-entering .draw-graph {
+  animation: draw-tree-enter 0.36s var(--archive-ease) both;
+}
+
+@keyframes draw-tree-link-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes draw-tree-enter {
+  from {
+    opacity: 0;
+    transform: translateY(-12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

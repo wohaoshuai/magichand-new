@@ -13,7 +13,7 @@ import {
   readFilePreview,
   resolveWorkspaceFile,
 } from '../server/files'
-import { fileLinkPath, fileRawUrl, resolveFileLink } from '../src/lib/file-links'
+import { fileLinkPath, fileRawUrl, markdownImageUrl, resolveFileLink } from '../src/lib/file-links'
 
 const tempDirs: string[] = []
 
@@ -25,6 +25,42 @@ function tempDir(prefix = 'magichand-files-'): string {
 
 afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+})
+
+describe('markdownImageUrl', () => {
+  it('routes workspace images through the raw file API', () => {
+    expect(markdownImageUrl('/workspace/a b.png')).toBe(
+      fileRawUrl('/workspace/a b.png'),
+    )
+    expect(markdownImageUrl('magichand-new/.tmp/shot.png')).toBe(
+      fileRawUrl('magichand-new/.tmp/shot.png'),
+    )
+    expect(markdownImageUrl('<magichand-new/.tmp/a b.png>')).toBe(
+      fileRawUrl('magichand-new/.tmp/a b.png'),
+    )
+  })
+
+  it('resolves relative preview images against the markdown file', () => {
+    expect(markdownImageUrl('img/a.png', '/workspace/docs/guide.md')).toBe(
+      fileRawUrl('/workspace/docs/img/a.png'),
+    )
+    expect(markdownImageUrl('/workspace/root.png', '/workspace/docs/guide.md')).toBe(
+      fileRawUrl('/workspace/root.png'),
+    )
+  })
+
+  it('keeps external, data, blob and API URLs unchanged', () => {
+    for (const src of [
+      'https://example.com/a.png',
+      'data:image/png;base64,AAAA',
+      'blob:https://example.com/id',
+      '//cdn.example.com/a.png',
+      '/api/files/raw?path=x',
+    ]) {
+      expect(markdownImageUrl(src)).toBe(src)
+    }
+    expect(markdownImageUrl(undefined)).toBeUndefined()
+  })
 })
 
 describe('fileLinkPath', () => {
@@ -153,6 +189,29 @@ describe('readFilePreview', () => {
     expect(preview.kind).toBe('text')
     expect(preview.truncated).toBe(true)
     expect(preview.content?.length).toBe(FILE_PREVIEW_LIMIT)
+  })
+
+  it('previews HTML files as html while keeping raw responses passive', async () => {
+    const root = tempDir()
+    const file = path.join(root, 'report.html')
+    fs.writeFileSync(file, '<!doctype html><h1>Report</h1>')
+    expect(fileKindFor(file)).toBe('html')
+    const preview = await readFilePreview(file)
+    expect(preview.kind).toBe('html')
+    expect(preview.content).toContain('<h1>Report</h1>')
+    expect(rawContentType(file, preview.kind)).toBe('text/plain; charset=utf-8')
+    expect(rawContentType(path.join(root, 'styles.css'), fileKindFor('/x/styles.css'))).toBe(
+      'text/css; charset=utf-8',
+    )
+
+    // Large self-contained reports exceed the text truncation limit but should
+    // still preview as complete HTML.
+    const large = path.join(root, 'large-report.html')
+    fs.writeFileSync(large, `<!doctype html><h1>Large</h1>${'x'.repeat(300 * 1024)}`)
+    const largePreview = await readFilePreview(large)
+    expect(largePreview.kind).toBe('html')
+    expect(largePreview.truncated).toBeUndefined()
+    expect(largePreview.content?.length).toBeGreaterThan(300 * 1024)
   })
 
   it('treats extensionless text as text and unknown as binary', async () => {

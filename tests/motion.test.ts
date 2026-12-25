@@ -12,6 +12,7 @@ import {
   cubicBezier,
   focusTargetRect,
   growForWidth,
+  QUICK_BLOOM_START,
   rootLinkPath,
   springAt,
   springSettled,
@@ -109,23 +110,71 @@ describe('bloom timing and geometry', () => {
     expect(springAt(SPRING_BLOOM_FAST, 0, 1, 0, 0.25).value).toBeGreaterThan(0.95)
   })
 
-  it('paints new and directly located cards settled on their first frame', () => {
+  it('uses a fast bloom entrance for newly added cards and settles direct locates', () => {
     // Initial tree keeps the slow staggered bloom.
-    expect(cardEntrance(0)).toEqual({ from: 0, delay: bloomDelay(0), immediate: false })
-    expect(cardEntrance(40)).toEqual({ from: 0, delay: bloomDelay(40), immediate: false })
+    expect(cardEntrance(0)).toEqual({
+      from: 0,
+      delay: bloomDelay(0),
+      immediate: false,
+      quick: false,
+    })
+    expect(cardEntrance(40)).toEqual({
+      from: 0,
+      delay: bloomDelay(40),
+      immediate: false,
+      quick: false,
+    })
 
-    // Nodes added after mount and direct-locate layers never start hidden.
+    // Nodes added after mount replay the source-to-slot bloom with a fast
+    // spring and no stagger, starting partly bloomed so they never flash blank.
+    expect(QUICK_BLOOM_START).toBeGreaterThan(0)
+    expect(QUICK_BLOOM_START).toBeLessThan(0.5)
     for (const rank of [0, 12, 100]) {
       expect(cardEntrance(rank, { quickEnter: true })).toEqual({
-        from: 1,
+        from: QUICK_BLOOM_START,
         delay: 0,
-        immediate: true,
+        immediate: false,
+        quick: true,
       })
     }
+    // A direct locate still paints cards settled on their first frame, even
+    // when the node itself was created moments before the layer mounted.
     expect(cardEntrance(12, { skipEntrance: true })).toEqual({
       from: 1,
       delay: 0,
       immediate: true,
+      quick: false,
+    })
+    expect(cardEntrance(12, { quickEnter: true, skipEntrance: true })).toEqual({
+      from: 1,
+      delay: 0,
+      immediate: true,
+      quick: false,
+    })
+  })
+
+  it('uses the same initial load bloom for big and small trees', () => {
+    expect(cardEntrance(0)).toEqual({
+      from: 0,
+      delay: 0.26,
+      immediate: false,
+      quick: false,
+    })
+    expect(cardEntrance(40).delay).toBeCloseTo(1.22, 6)
+    expect(cardEntrance(100).delay).toBeCloseTo(1.22, 6)
+    // Newly added cards still use the fast local bloom.
+    expect(cardEntrance(12, { quickEnter: true })).toEqual({
+      from: QUICK_BLOOM_START,
+      delay: 0,
+      immediate: false,
+      quick: true,
+    })
+    // Direct locate still skips the load bloom.
+    expect(cardEntrance(12, { skipEntrance: true })).toEqual({
+      from: 1,
+      delay: 0,
+      immediate: true,
+      quick: false,
     })
   })
 
@@ -150,20 +199,43 @@ describe('bloom timing and geometry', () => {
 describe('focus target rect', () => {
   it('opens a large reading pane at 1440 × 900', () => {
     const rect = focusTargetRect(1440, 900)
-    expect(rect.width).toBe(1120)
-    expect(rect.height).toBeCloseTo(1120 / 1.55, 0)
-    expect(rect.left).toBe(160)
+    expect(rect.width).toBeGreaterThan(1000)
+    expect(rect.width).toBeLessThanOrEqual(1120)
+    expect(rect.height).toBeCloseTo(rect.width / 1.55, 0)
+    expect(rect.left).toBeCloseTo((1440 - rect.width) / 2, 0)
     expect(rect.top).toBeGreaterThanOrEqual(92)
     expect(rect.top + rect.height).toBeLessThan(900 - 60)
   })
 
+  it('keeps the bottom rail inside short desktop viewports', () => {
+    for (const [width, height] of [
+      [1440, 800],
+      [1280, 720],
+      [1024, 768],
+    ] as const) {
+      const rect = focusTargetRect(width, height)
+      const railTop = rect.top + rect.height + 16
+      expect(rect.top).toBeGreaterThanOrEqual(92)
+      expect(rect.left).toBeGreaterThanOrEqual(0)
+      expect(rect.left + rect.width).toBeLessThanOrEqual(width)
+      expect(railTop + 66).toBeLessThanOrEqual(height)
+    }
+    const large = focusTargetRect(1280, 720, 2)
+    const railScale = Math.min(2, 1.35)
+    const railTop = large.top + large.height + 16 * Math.min(2, 1.25)
+    expect(railTop + 66 * railScale).toBeLessThanOrEqual(720)
+  })
+
   it('grows the panel with the UI scale while staying inside the viewport', () => {
-    const base = focusTargetRect(1440, 900)
-    const large = focusTargetRect(1440, 900, 2)
+    const base = focusTargetRect(1440, 1100)
+    const large = focusTargetRect(1440, 1100, 2)
     expect(large.width).toBeGreaterThan(base.width)
     expect(large.height).toBeGreaterThan(base.height)
     expect(large.width).toBeLessThanOrEqual(1440 - 72)
     expect(large.left).toBeGreaterThanOrEqual(0)
+    const short = focusTargetRect(1440, 900, 2)
+    expect(short.left).toBeGreaterThanOrEqual(0)
+    expect(short.left + short.width).toBeLessThanOrEqual(1440)
   })
 
   it('portraits the panel on phones', () => {

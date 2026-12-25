@@ -193,7 +193,10 @@ describe('readable activity summaries', () => {
   it('explains runtime steps and keeps unknown tools harmless', () => {
     expect(
       describeActivity(activity({ kind: 'step', name: 'assistant/message', detail: 'Composing' })),
-    ).toEqual({ action: 'Writing the response' })
+    ).toEqual({ action: 'Writing the response', target: 'Composing' })
+    expect(
+      describeActivity(activity({ kind: 'step', name: 'reasoning', detail: 'Inspecting' })),
+    ).toEqual({ action: 'Thinking' })
     expect(
       describeActivity(activity({ kind: 'step', name: 'runtime', detail: 'Demo task admitted' })),
     ).toEqual({ action: 'Starting the task' })

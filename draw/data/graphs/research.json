@@ -1,0 +1,125 @@
+{
+  "title": "Research & Evidence",
+  "subtitle": "SERP 调研 → PAA 调研 → 来源证据",
+  "nodes": [
+    {
+      "id": "serp",
+      "order": 1,
+      "kicker": "SERP",
+      "phase": "research",
+      "title": "SERP 与标题调研",
+      "summary": "阅读 Google 前 10 相关竞品文章，记录位置、URL、标题、更新日期与缺口，然后才定 H1。",
+      "col": 0,
+      "row": 0,
+      "inputs": [
+        "primary keyword",
+        "locale",
+        "Google Search API / WebSearch / SERP 证据"
+      ],
+      "outputs": [
+        "Top10 竞品研究记录",
+        "选择的改进点",
+        "intent-matched 标题指导",
+        "最新数据支持下的 slug"
+      ],
+      "reads": [
+        "公开搜索 / 竞品页面 / SERP 结果"
+      ],
+      "writes": [
+        "investigation/ 调研笔记（后续步骤落盘）"
+      ],
+      "apis": [
+        "Google Search API / WebSearch / DataForSEO SERP（可选）"
+      ],
+      "forbidden": [
+        "只看 snippet 就声称读过全文",
+        "抄袭竞品标题或结构",
+        "无依据的数字 hook"
+      ],
+      "rules": [
+        "打开前 10 个相关自然竞品文章；不足时说明 shortfall",
+        "关键词靠前、匹配 intent；没有依据时不用数字或年份",
+        "slug 从关键词派生，去掉装饰年份 / 列表数字"
+      ],
+      "gates": [
+        "Top10 调研完成或有 shortfall 说明",
+        "标题在调研后确定",
+        "无通用占位标题"
+      ],
+      "failures": [
+        "搜索 API 不可用 → WebSearch fallback",
+        "可访问结果不足 → 说明已验证范围"
+      ]
+    },
+    {
+      "id": "paa",
+      "order": 2,
+      "kicker": "PAA",
+      "phase": "research",
+      "title": "PAA 与 FAQ 调研",
+      "summary": "通过 /articles/paa 获取真实 People Also Ask，保存 provenance；绝不编造问题。",
+      "graph": "paa",
+      "col": 1,
+      "row": 0
+    },
+    {
+      "id": "evidence",
+      "order": 3,
+      "kicker": "EVIDENCE",
+      "phase": "research",
+      "title": "来源阅读与证据",
+      "summary": "阅读权威来源，提取可验证的事实、数字、引用与官网联系信息。",
+      "col": 2,
+      "row": 0,
+      "inputs": [
+        "Top10 / PAA / 关键词",
+        "品牌事实"
+      ],
+      "outputs": [
+        "claim → source 证据表",
+        "≥2 个已打开的权威引用",
+        "已验证 contact page / email",
+        "可选已验证视频链接"
+      ],
+      "reads": [
+        "公开网页 / 权威一次来源 / 品牌官网",
+        "branding.md"
+      ],
+      "writes": [
+        "investigation/ 证据记录"
+      ],
+      "apis": [
+        "WebFetch / WebSearch"
+      ],
+      "forbidden": [
+        "社交 / 论坛 / UGC 作为正文引用",
+        "编造统计、客户、评价、联系方式"
+      ],
+      "rules": [
+        "优先政府、教育、标准组织、原始研究、官方文档",
+        "每个引用都要打开并确认支持该论断",
+        "联系页 / 邮箱只从品牌官网核实"
+      ],
+      "gates": [
+        "至少 2 个权威来源准备为行内引用",
+        "事实可验证",
+        "无捏造"
+      ],
+      "failures": [
+        "来源缺失 → 删除论断，不用猜测补位"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "serp",
+      "to": "paa",
+      "label": "angle + queries"
+    },
+    {
+      "from": "paa",
+      "to": "evidence",
+      "label": "FAQ evidence"
+    }
+  ]
+}

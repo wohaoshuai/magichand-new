@@ -1,0 +1,1761 @@
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
+import { DrawFocusOverlay } from './components/DrawFocusOverlay'
+import { DrawGraphComposer } from './components/DrawGraphComposer'
+import { DrawTopBar } from './components/DrawTopBar'
+import { GraphLayer } from './components/DrawGraphLayer'
+import {
+  FOCUS_TRANSITION_MS,
+  fitLayerScene,
+  focusPanelScene,
+  focusPanelSpan,
+  interpolateSceneView,
+} from './layer-scene'
+import { FOCUS_CLOSE_MS, detailCopyText, focusTargetRect } from './focus'
+import {
+  MULTI_EXPAND_ENABLED,
+  ROOT_EXPANSION_ID,
+  addChildExpansion,
+  collapseExpansion,
+  createRootExpansion,
+  expandedAnchorIdsByPanel,
+  expansionPath,
+  expansionStack,
+  findChildExpansion,
+  persistExpandMode,
+  readInitialExpandMode,
+  retainExpansionPath,
+  type ExpandMode,
+} from './expansion'
+import {
+  CARD_DENSITY_STEP,
+  clampCardDensity,
+  persistCardDensity,
+  readInitialCardDensity,
+} from './density'
+import {
+  normalizeCardMode,
+  persistCardMode,
+  readInitialCardMode,
+} from './card-mode'
+import {
+  MAX_SCALE,
+  MIN_SCALE,
+  ensureDetailModel,
+  ensurePointsModel,
+  ensureItemModel,
+  graphGeometry,
+  graphModels,
+  loadDocument,
+  nodeRect,
+  resolveModel,
+  startModel,
+} from './graph-model'
+import {
+  createEmptyDrawBoard,
+  persistDrawBoardsStore,
+  readDrawBoardsStore,
+  resetBuiltinBoard,
+  updateBoardSessionId,
+  type DrawBoard,
+} from './boards'
+import { ensureGraphSession } from './graph-agent'
+import { buildExpansionLayout, type ExpansionTreeLayout } from './tree-layout'
+import type {
+  CardDisplayMode,
+  DragState,
+  DrawNode,
+  ExpansionMap,
+  GraphModel,
+  Rect,
+  View,
+} from './types'
+import { persistStoredScale, readStoredScale } from './scale'
+import { hasTextSelection } from '../src/lib/selection'
+import { clamp, copyText, prefersReducedMotion, readInitialTheme } from './utils'
+import {
+  PAN_FRICTION,
+  PAN_MIN_FLING_SPEED,
+  PAN_SAMPLE_RETENTION_MS,
+  PAN_STOP_SPEED,
+  decayAxis,
+  panSlop,
+  panVelocity,
+} from '../src/lib/pan'
+
+const initialBoardsStore = readDrawBoardsStore()
+const initialBoard =
+  initialBoardsStore.boards.find((board) => board.id === initialBoardsStore.activeBoardId) ??
+  initialBoardsStore.boards[0]
+loadDocument(initialBoard)
+
+/** Mobile top bar becomes two rows (crumbs + controls), so reserve more top space. */
+function cameraInsetsForViewport(composerOpen = false) {
+  if (typeof window !== 'undefined' && window.innerWidth <= 720) {
+    return { top: 136, bottom: composerOpen ? 190 : 36, side: 20 }
+  }
+  return composerOpen ? { bottom: 148 } : {}
+}
+
+/** Keep a short recent pointer-sample window for touch flick velocity. */
+function pushPanSample(state: DragState, x: number, y: number, t: number): void {
+  const previous = state.samples[state.samples.length - 1]
+  const time = previous ? Math.max(previous.t, t) : t
+  state.samples.push({ x, y, t: time })
+  const cutoff = time - PAN_SAMPLE_RETENTION_MS
+  while (state.samples.length > 2 && state.samples[1].t < cutoff) state.samples.shift()
+}
+
+interface DrawTreeLinksProps {
+  width: number
+  height: number
+  links: ExpansionTreeLayout['links']
+  x: number
+  y: number
+  scale: number
+}
+
+/** Memoized SVG tree-link layer: camera moves are applied imperatively while
+ *  hover/selection re-renders skip the whole link path list. */
+const DrawTreeLinks = memo(function DrawTreeLinks({
+  width,
+  height,
+  links,
+  x,
+  y,
+  scale,
+}: DrawTreeLinksProps) {
+  return (
+    <svg
+      className="draw-tree-links"
+      width={width * scale}
+      height={height * scale}
+      viewBox={`0 0 ${width} ${height}`}
+      style={{
+        transform: `translate3d(${x}px, ${y}px, 0)`,
+      }}
+      aria-hidden="true"
+    >
+      {links.map((link) => (
+        <g key={link.id} className="draw-tree-link-group">
+          {link.paths.map((d, index) => (
+            <path key={`p-${index}`} className="draw-tree-link" d={d} />
+          ))}
+          {link.dots.map((dot, index) => (
+            <circle key={`d-${index}`} cx={dot.x} cy={dot.y} r={2.4} />
+          ))}
+          {link.paths.map((d, index) => (
+            <path key={`hit-${index}`} className="draw-tree-link-hit" d={d} />
+          ))}
+        </g>
+      ))}
+    </svg>
+  )
+})
+
+export default function DrawApp() {
+  const stageRef = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<DragState | null>(null)
+  const keyboardNavRef = useRef(false)
+  const lastCardRef = useRef<{ expansionId: string; id: string } | null>(null)
+  const focusRevealFrame = useRef<number | null>(null)
+  const enterTimer = useRef<number | null>(null)
+  const sizeRef = useRef('')
+  // Every expanded branch is a node in this expansion tree. Multiple leaves can
+  // stay open at once; the active branch path drives the top-bar breadcrumb and
+  // focus detail resolution.
+  const [boards, setBoards] = useState<DrawBoard[]>(initialBoardsStore.boards)
+  const [activeBoardId, setActiveBoardId] = useState(initialBoardsStore.activeBoardId)
+  const [composerOpen, setComposerOpen] = useState(false)
+  const [expansions, setExpansions] = useState<ExpansionMap>(() =>
+    createRootExpansion(
+      initialBoard.startGraph,
+      resolveModel(initialBoard.startGraph)?.title ?? startModel.title,
+    ),
+  )
+  const [activeId, setActiveId] = useState<string>(ROOT_EXPANSION_ID)
+  const [expandMode, setExpandMode] = useState<ExpandMode>(readInitialExpandMode)
+  const [enterIds, setEnterIds] = useState<Set<string>>(() => new Set())
+  // One shared camera for the whole tree. Navigating or expanding/collapsing
+  // keeps this scale and only shifts the focus to the active panel.
+  const [view, setView] = useState<View | null>(null)
+  const [panning, setPanning] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedOrigin, setSelectedOrigin] = useState<Rect | null>(null)
+  const [focusPhase, setFocusPhase] = useState<'origin' | 'open' | 'closing'>('origin')
+  const [focusRect, setFocusRect] = useState<Rect | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [theme, setTheme] = useState<'light' | 'dark'>(readInitialTheme)
+  const [density, setDensity] = useState<number>(readInitialCardDensity)
+  const [cardMode, setCardMode] = useState<CardDisplayMode>(readInitialCardMode)
+  const focusCloseTimer = useRef<number | null>(null)
+  const focusCopyTimer = useRef<number | null>(null)
+  const focusRafs = useRef<number[]>([])
+  const viewAnimationFrame = useRef<number | null>(null)
+  const panInertiaFrame = useRef<number | null>(null)
+  const panSyncTimer = useRef<number | null>(null)
+  const suppressClickRef = useRef(false)
+  const clickResetTimer = useRef<number | null>(null)
+  const focusInfoRef = useRef<HTMLDivElement | null>(null)
+
+  // The camera ref is authoritative during imperative panning; React state is
+  // only synced after the gesture settles, like Magic Hand's direct DOM pan.
+  const viewRef = useRef<View | null>(view)
+  // Last user-visible zoom scale; restored on the next open and used while
+  // switching/updating boards so the canvas never resets to fit unexpectedly.
+  const storedScaleRef = useRef<number | null>(readStoredScale())
+
+  const activeExpansion = expansions[activeId] ?? expansions[ROOT_EXPANSION_ID]
+  const activePath = useMemo(
+    () => expansionPath(expansions, activeExpansion.id),
+    [expansions, activeExpansion.id],
+  )
+  const stack = useMemo(
+    () => expansionStack(expansions, activeExpansion.id),
+    [expansions, activeExpansion.id],
+  )
+  const activeModel = resolveModel(activeExpansion.graphId) ?? startModel
+  const activeView = view ?? { x: 0, y: 0, scale: storedScaleRef.current ?? 1 }
+  const sceneLayout = useMemo(
+    () => buildExpansionLayout(expansions, density, expandMode, cardMode),
+    [expansions, density, expandMode, cardMode],
+  )
+  const sceneLayoutRef = useRef<ExpansionTreeLayout>(sceneLayout)
+  sceneLayoutRef.current = sceneLayout
+  const activeIdRef = useRef(activeExpansion.id)
+  activeIdRef.current = activeExpansion.id
+  const expansionsRef = useRef(expansions)
+  expansionsRef.current = expansions
+  const expandModeRef = useRef(expandMode)
+  expandModeRef.current = expandMode
+  const densityRef = useRef(density)
+  densityRef.current = density
+  const cardModeRef = useRef(cardMode)
+  cardModeRef.current = cardMode
+  const activeBoard = boards.find((board) => board.id === activeBoardId) ?? boards[0]
+  const activeBoardIdRef = useRef(activeBoard.id)
+  activeBoardIdRef.current = activeBoard.id
+  const composerOpenRef = useRef(composerOpen)
+  composerOpenRef.current = composerOpen
+  const expandedCardsByPanel = useMemo(
+    () => expandedAnchorIdsByPanel(expansions),
+    [expansions],
+  )
+  const selectedNode = selectedId ? activeModel.nodeById.get(selectedId) ?? null : null
+  const stepIndex =
+    selectedNode && selectedNode.order > 0
+      ? activeModel.sequence.findIndex((node) => node.id === selectedNode.id)
+      : -1
+  const focusTarget =
+    selectedNode && typeof window !== 'undefined'
+      ? focusTargetRect(window.innerWidth, window.innerHeight)
+      : null
+  const focusRailItems =
+    selectedNode && selectedNode.order > 0 && activeModel.sequence.length > 1
+      ? Array.from(
+          { length: Math.min(4, activeModel.sequence.length - 1) },
+          (_, offset) => activeModel.sequence[(stepIndex + 1 + offset) % activeModel.sequence.length],
+        ).filter((node) => node.id !== selectedNode.id)
+      : []
+  const focusContextTitle =
+    selectedNode && selectedNode.title === activeModel.title && stack.length > 1
+      ? resolveModel(stack[stack.length - 2].graphId)?.title ?? activeModel.title
+      : activeModel.title
+
+  const cancelFocusRafs = useCallback(() => {
+    for (const frame of focusRafs.current) cancelAnimationFrame(frame)
+    focusRafs.current = []
+  }, [])
+
+  const finishClose = useCallback(() => {
+    if (focusCloseTimer.current !== null) {
+      window.clearTimeout(focusCloseTimer.current)
+      focusCloseTimer.current = null
+    }
+    setSelectedId(null)
+    setSelectedOrigin(null)
+    setFocusRect(null)
+    setFocusPhase('origin')
+    setCopied(false)
+  }, [])
+
+  const selectDetailNode = useCallback((id: string) => {
+    setSelectedId(id)
+    setCopied(false)
+  }, [])
+
+  const openDetail = (node: DrawNode, origin: Rect) => {
+    if (focusCloseTimer.current !== null) {
+      window.clearTimeout(focusCloseTimer.current)
+      focusCloseTimer.current = null
+    }
+    if (focusCopyTimer.current !== null) {
+      window.clearTimeout(focusCopyTimer.current)
+      focusCopyTimer.current = null
+    }
+    cancelFocusRafs()
+    setSelectedId(node.id)
+    setSelectedOrigin(origin)
+    setCopied(false)
+    const target = focusTargetRect(window.innerWidth, window.innerHeight)
+    if (prefersReducedMotion()) {
+      setFocusRect(target)
+      setFocusPhase('open')
+      return
+    }
+    setFocusPhase('origin')
+    setFocusRect(origin)
+    const first = requestAnimationFrame(() => {
+      const second = requestAnimationFrame(() => {
+        focusRafs.current = []
+        setFocusRect(target)
+        setFocusPhase('open')
+      })
+      focusRafs.current.push(second)
+    })
+    focusRafs.current.push(first)
+  }
+
+  const closeDetail = useCallback(() => {
+    if (!selectedId || focusPhase === 'closing') return
+    cancelFocusRafs()
+    if (focusCloseTimer.current !== null) {
+      window.clearTimeout(focusCloseTimer.current)
+      focusCloseTimer.current = null
+    }
+    setFocusPhase('closing')
+    if (selectedOrigin) setFocusRect(selectedOrigin)
+    if (prefersReducedMotion()) {
+      finishClose()
+      return
+    }
+    focusCloseTimer.current = window.setTimeout(() => {
+      focusCloseTimer.current = null
+      finishClose()
+    }, FOCUS_CLOSE_MS + 40)
+  }, [selectedId, focusPhase, selectedOrigin, cancelFocusRafs, finishClose])
+
+  const copySelectedDetail = async () => {
+    if (!selectedNode) return
+    try {
+      await copyText(detailCopyText(selectedNode))
+      setCopied(true)
+      if (focusCopyTimer.current !== null) window.clearTimeout(focusCopyTimer.current)
+      focusCopyTimer.current = window.setTimeout(() => {
+        focusCopyTimer.current = null
+        setCopied(false)
+      }, 1800)
+    } catch {
+      setCopied(false)
+    }
+  }
+
+  useEffect(() => {
+    setCopied(false)
+    focusInfoRef.current?.scrollTo({ top: 0 })
+  }, [selectedId])
+
+  useEffect(() => {
+    if (!selectedNode || focusPhase !== 'open') return
+    const onResize = () => {
+      setFocusRect(focusTargetRect(window.innerWidth, window.innerHeight))
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [selectedNode, focusPhase])
+
+  const markEntering = (ids: string | string[] | null) => {
+    if (enterTimer.current !== null) window.clearTimeout(enterTimer.current)
+    enterTimer.current = null
+    const list = ids === null ? [] : Array.isArray(ids) ? ids : [ids]
+    setEnterIds(new Set(list))
+    if (list.length > 0) {
+      enterTimer.current = window.setTimeout(() => {
+        enterTimer.current = null
+        setEnterIds(new Set())
+      }, 380)
+    }
+  }
+
+  /** Apply a camera view directly to the stage DOM (tree links, layers, labels). */
+  const applyViewToDom = useCallback((next: View) => {
+    const stage = stageRef.current
+    if (!stage) return
+    const links = stage.querySelector<SVGElement>('.draw-tree-links')
+    if (links) {
+      // The SVG lays out at `scale` (viewBox stays in world units) so
+      // non-scaling-stroke keeps every tree link exactly 1px at any zoom.
+      links.style.transform = `translate3d(${next.x}px, ${next.y}px, 0)`
+    }
+    const scale = next.scale || 1
+    for (const layer of stage.querySelectorAll<HTMLElement>('.draw-layer')) {
+      const ox = Number(layer.dataset.offsetX ?? 0)
+      const oy = Number(layer.dataset.offsetY ?? 0)
+      // Layers and cards are laid out at the scaled size; the transform only pans.
+      layer.style.transform = `translate3d(${next.x + ox * scale}px, ${next.y + oy * scale}px, 0)`
+    }
+  }, [])
+
+  const cancelPanStateSync = useCallback(() => {
+    if (panSyncTimer.current !== null) {
+      window.clearTimeout(panSyncTimer.current)
+      panSyncTimer.current = null
+    }
+  }, [])
+
+  // Panning is applied directly to the DOM every frame and stays out of React
+  // state: syncing the whole tree after a wheel/drag gesture would recreate
+  // every layer and link just to reproduce the transform that is already on
+  // screen. Camera state is synced by scale-changing operations instead.
+  const syncPanStateNow = useCallback(() => {
+    cancelPanStateSync()
+  }, [cancelPanStateSync])
+
+  const schedulePanStateSync = useCallback(() => {
+    cancelPanStateSync()
+  }, [cancelPanStateSync])
+
+  // After any React commit, re-apply the authoritative camera so an unrelated
+  // re-render can never snap the canvas back to a stale state view.
+  useLayoutEffect(() => {
+    if (viewRef.current) applyViewToDom(viewRef.current)
+  })
+
+  const cancelViewAnimation = useCallback(() => {
+    if (viewAnimationFrame.current !== null) {
+      cancelAnimationFrame(viewAnimationFrame.current)
+      viewAnimationFrame.current = null
+    }
+    if (panInertiaFrame.current !== null) {
+      cancelAnimationFrame(panInertiaFrame.current)
+      panInertiaFrame.current = null
+    }
+  }, [])
+
+  /** Glide the camera to a focus target along the focus transition curve. */
+  const animateViewTo = useCallback(
+    (target: View) => {
+      cancelPanStateSync()
+      const from = viewRef.current
+      if (!from || prefersReducedMotion()) {
+        cancelViewAnimation()
+        viewRef.current = target
+        setView(target)
+        return
+      }
+      const dx = target.x - from.x
+      const dy = target.y - from.y
+      const ds = target.scale - from.scale
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(ds) < 0.0001) {
+        cancelViewAnimation()
+        viewRef.current = target
+        setView(target)
+        return
+      }
+      cancelViewAnimation()
+      const sameScale = Math.abs(ds) < 0.0001
+      const startedAt = performance.now()
+      const tick = (now: number) => {
+        const progress = Math.min(1, Math.max(0, (now - startedAt) / FOCUS_TRANSITION_MS))
+        const next = progress >= 1 ? target : interpolateSceneView(from, target, progress)
+        viewRef.current = next
+        if (sameScale) {
+          // Camera-only navigation keeps the scale, so update the already
+          // laid-out layers directly and sync React once when it settles.
+          applyViewToDom(next)
+        } else {
+          setView(next)
+        }
+        if (progress < 1) {
+          viewAnimationFrame.current = requestAnimationFrame(tick)
+        } else {
+          viewAnimationFrame.current = null
+          if (sameScale) setView(target)
+        }
+      }
+      viewAnimationFrame.current = requestAnimationFrame(tick)
+    },
+    [applyViewToDom, cancelViewAnimation, cancelPanStateSync],
+  )
+
+  const fitCurrent = useCallback(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const rect = stage.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    cancelViewAnimation()
+    cancelPanStateSync()
+    const next = fitLayerScene(sceneLayout, rect, cameraInsetsForViewport(composerOpenRef.current))
+    viewRef.current = next
+    setView(next)
+  }, [sceneLayout, cancelViewAnimation, cancelPanStateSync])
+
+  const repackFor = (nextDensity: number, nextCardMode: CardDisplayMode) => {
+    const stage = stageRef.current
+    if (!stage) return
+    const rect = stage.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const nextLayout = buildExpansionLayout(expansions, nextDensity, expandMode, nextCardMode)
+    const current = viewRef.current
+    if (current) {
+      animateViewTo(
+        focusViewForLayout(
+          nextLayout,
+          expansions,
+          activeExpansion.id,
+          current.scale,
+          rect,
+        ),
+      )
+    } else {
+      cancelPanStateSync()
+      const nextView = fitLayerScene(
+        nextLayout,
+        rect,
+        cameraInsetsForViewport(composerOpenRef.current),
+      )
+      viewRef.current = nextView
+      setView(nextView)
+    }
+  }
+
+  const changeDensity = (value: number) => {
+    const next = clampCardDensity(value)
+    if (next === density) return
+    densityRef.current = next
+    setDensity(next)
+    persistCardDensity(next)
+    repackFor(next, cardModeRef.current)
+  }
+
+  const changeCardMode = (value: CardDisplayMode) => {
+    const next = normalizeCardMode(value)
+    if (next === cardMode) return
+    cardModeRef.current = next
+    setCardMode(next)
+    persistCardMode(next)
+    repackFor(densityRef.current, next)
+  }
+
+  const stepDensity = (direction: -1 | 1) => {
+    changeDensity(Math.round((density + direction * CARD_DENSITY_STEP) * 100) / 100)
+  }
+
+  const zoomBy = useCallback(
+    (factor: number, centerX?: number, centerY?: number) => {
+      const stage = stageRef.current
+      if (!stage) return
+      const rect = stage.getBoundingClientRect()
+      const px = centerX ?? rect.width / 2
+      const py = centerY ?? rect.height / 2
+      cancelViewAnimation()
+      cancelPanStateSync()
+      const currentView = viewRef.current ?? { x: 0, y: 0, scale: 1 }
+      const nextScale = clamp(currentView.scale * factor, MIN_SCALE, MAX_SCALE)
+      const worldX = (px - currentView.x) / currentView.scale
+      const worldY = (py - currentView.y) / currentView.scale
+      const next = {
+        scale: nextScale,
+        x: px - worldX * nextScale,
+        y: py - worldY * nextScale,
+      }
+      viewRef.current = next
+      setView(next)
+    },
+    [cancelViewAnimation, cancelPanStateSync],
+  )
+
+  /**
+   * Pan the shared camera by a wheel/trackpad delta without changing the card
+   * scale. Matches the main board: scroll deltas move the content, so camera
+   * coordinates move by the opposite amount.
+   */
+  const panBy = useCallback(
+    (dx: number, dy: number) => {
+      cancelViewAnimation()
+      const currentView = viewRef.current ?? { x: 0, y: 0, scale: 1 }
+      const next = {
+        ...currentView,
+        x: currentView.x - dx,
+        y: currentView.y - dy,
+      }
+      viewRef.current = next
+      applyViewToDom(next)
+      schedulePanStateSync()
+    },
+    [cancelViewAnimation, applyViewToDom, schedulePanStateSync],
+  )
+
+  const viewScale = view?.scale ?? null
+
+  useEffect(() => {
+    if (viewScale === null) return
+    storedScaleRef.current = viewScale
+    persistStoredScale(viewScale)
+  }, [viewScale])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    // First paint restores the remembered scale (falling back to fit);
+    // later viewport changes keep the card scale and only re-center the
+    // frontier layer.
+    const reposition = (initial: boolean) => {
+      const rect = stage.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) return
+      const key = `${Math.round(rect.width)}x${Math.round(rect.height)}`
+      if (key === sizeRef.current) return
+      sizeRef.current = key
+      cancelViewAnimation()
+      cancelPanStateSync()
+      const layout = sceneLayoutRef.current
+      const insets = cameraInsetsForViewport(composerOpenRef.current)
+      const current = viewRef.current
+      let next: View
+      if (initial || !current) {
+        const remembered = storedScaleRef.current ?? readStoredScale()
+        next =
+          remembered !== null
+            ? focusPanelScene(layout, activeIdRef.current, remembered, rect, insets)
+            : fitLayerScene(layout, rect, insets)
+      } else {
+        next = focusPanelScene(layout, activeIdRef.current, current.scale, rect, insets)
+      }
+      viewRef.current = next
+      setView(next)
+    }
+    reposition(true)
+    const onResize = () => reposition(false)
+    window.addEventListener('resize', onResize)
+    const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
+    observer?.observe(stage)
+    return () => {
+      window.removeEventListener('resize', onResize)
+      observer?.disconnect()
+    }
+  }, [cancelViewAnimation, cancelPanStateSync])
+
+  useEffect(() => {
+    persistDrawBoardsStore({ version: 1, boards, activeBoardId: activeBoard.id })
+  }, [boards, activeBoard.id])
+
+  useEffect(() => {
+    document.title = `Magic Hand — Draw · ${activeBoard.title}`
+  }, [activeBoard.title])
+
+  useEffect(() => {
+    const stage = stageRef.current
+    if (!stage) return
+    const onWheel = (event: WheelEvent) => {
+      if (event.target instanceof Element && event.target.closest('.draw-focus-layer')) {
+        return
+      }
+      event.preventDefault()
+      const rect = stage.getBoundingClientRect()
+      const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? rect.height : 1
+      const deltaX = (event.deltaX || 0) * unit
+      const deltaY = (event.deltaY || 0) * unit
+
+      // Trackpad pinch arrives as a ctrl/meta + wheel event in Chromium/Firefox.
+      // Scale never changes from wheel/pinch gestures: only the zoom buttons and
+      // Fit adjust scale, so swallow pinch/Ctrl-wheel without zooming or panning.
+      if (event.ctrlKey || event.metaKey) {
+        return
+      }
+
+      // Two-finger trackpad scrolling (and a plain mouse wheel) pans the
+      // canvas like the main board instead of changing the scale.
+      let dx = deltaX
+      let dy = deltaY
+      if (event.shiftKey && Math.abs(dx) < 0.01) {
+        dx = dy
+        dy = 0
+      }
+      if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return
+      panBy(dx, dy)
+    }
+    stage.addEventListener('wheel', onWheel, { passive: false })
+    // Safari sends gesture* events for trackpad pinch; block them so scale can
+    // only be changed with the zoom buttons / Fit.
+    const preventGesture = (event: Event) => event.preventDefault()
+    const gestureEvents = ['gesturestart', 'gesturechange', 'gestureend']
+    for (const type of gestureEvents) {
+      stage.addEventListener(type as string, preventGesture, { passive: false })
+    }
+    return () => {
+      stage.removeEventListener('wheel', onWheel)
+      for (const type of gestureEvents) {
+        stage.removeEventListener(type as string, preventGesture)
+      }
+    }
+  }, [zoomBy, panBy])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    document.documentElement.style.colorScheme = theme
+    try {
+      window.localStorage.setItem('magichand.theme', theme)
+    } catch {
+      // storage can be unavailable in private mode; the theme still applies to this tab.
+    }
+    const meta = document.querySelector('meta[name="theme-color"]')
+    if (meta) meta.setAttribute('content', theme === 'dark' ? '#000000' : '#ffffff')
+  }, [theme])
+
+  useEffect(() => {
+    return () => {
+      if (enterTimer.current !== null) window.clearTimeout(enterTimer.current)
+      if (focusCloseTimer.current !== null) window.clearTimeout(focusCloseTimer.current)
+      if (focusCopyTimer.current !== null) window.clearTimeout(focusCopyTimer.current)
+      if (focusRevealFrame.current !== null) cancelAnimationFrame(focusRevealFrame.current)
+      if (viewAnimationFrame.current !== null) cancelAnimationFrame(viewAnimationFrame.current)
+      if (panSyncTimer.current !== null) window.clearTimeout(panSyncTimer.current)
+      if (clickResetTimer.current !== null) window.clearTimeout(clickResetTimer.current)
+      if (panInertiaFrame.current !== null) cancelAnimationFrame(panInertiaFrame.current)
+      for (const frame of focusRafs.current) cancelAnimationFrame(frame)
+    }
+  }, [])
+
+  // Remember whether focus arrives from the keyboard (Tab / arrows) so mouse
+  // clicks never trigger the auto-expand-on-focus path before their click runs.
+  useEffect(() => {
+    const onPointerDownCapture = () => {
+      keyboardNavRef.current = false
+    }
+    const onKeyDownCapture = (event: KeyboardEvent) => {
+      if (event.key === 'Tab' || event.key.startsWith('Arrow')) {
+        keyboardNavRef.current = true
+      }
+    }
+    window.addEventListener('pointerdown', onPointerDownCapture, true)
+    window.addEventListener('keydown', onKeyDownCapture, true)
+    return () => {
+      window.removeEventListener('pointerdown', onPointerDownCapture, true)
+      window.removeEventListener('keydown', onKeyDownCapture, true)
+    }
+  }, [])
+
+  /**
+   * Camera target for the active branch at a preserved scale. The row layout
+   * keeps the active panel itself in view (focusPanelSpan is reserved for
+   * keyboard auto-expand where the focused parent and new child stay together).
+   */
+  const focusViewForLayout = (
+    layout: ExpansionTreeLayout,
+    _expansionsMap: ExpansionMap,
+    targetId: string,
+    scale: number,
+    rect: DOMRect,
+  ) => {
+    const insets = cameraInsetsForViewport(composerOpenRef.current)
+    return focusPanelScene(layout, targetId, scale, rect, insets)
+  }
+
+  const resolveChildModel = (parentModel: GraphModel, node: DrawNode): GraphModel => {
+    const hasExplicitGraph = Boolean(node.graph && graphModels[node.graph])
+    return node.kind === 'contract'
+      ? ensureItemModel(parentModel.id, node)
+      : hasExplicitGraph && node.graph
+        ? graphModels[node.graph]
+        : node.points?.length
+          ? ensurePointsModel(parentModel.id, node)
+          : ensureDetailModel(parentModel.id, node)
+  }
+
+  /** Final leaf cards (items and bullet cards) open Focus directly. */
+  const isDirectDetailNode = (node: DrawNode): boolean => node.kind === 'item'
+
+  /**
+   * Nudge a camera view only when the given card is outside the safe area.
+   * This is the previous focus behavior, with a symmetric horizontal margin
+   * of at least 20% of the viewport width on both sides (plus room for the
+   * focused card's 1.04x hover growth) so edge cases near either edge are
+   * never clipped.
+   */
+  const viewWithNodeInSafeArea = (
+    view: View,
+    layout: ExpansionTreeLayout,
+    expansionId: string,
+    nodeId: string,
+    rect: DOMRect,
+  ): View => {
+    const band = layout.bands.find((item) => item.id === expansionId)
+    if (!band) return view
+    const model = resolveModel(band.graphId) ?? startModel
+    const node = model.nodeById.get(nodeId)
+    if (!node) return view
+    if (rect.width <= 0 || rect.height <= 0) return view
+    const scale = view.scale
+    const geometry = graphGeometry(model, densityRef.current, cardModeRef.current)
+    const cardRect = nodeRect(node, geometry)
+    const cardW = cardRect.width * scale
+    const cardH = cardRect.height * scale
+    const cardLeft =
+      rect.left + view.x + (band.offsetX + cardRect.left) * scale
+    const cardTop =
+      rect.top + view.y + (band.offsetY + cardRect.top) * scale
+    const crumbsRect = document.querySelector('.draw-crumbs')?.getBoundingClientRect()
+    const topbarRect = document.querySelector('.draw-topbar')?.getBoundingClientRect()
+    const topBound = Math.max(
+      rect.top + 8,
+      (crumbsRect?.bottom ?? 64) + 14,
+      topbarRect ? topbarRect.bottom + 10 : 0,
+    )
+    const bottomBound = rect.bottom - 8
+    const hoverGrow = cardW * 0.025
+    // Same safe margin on both sides: at least 20% of the viewport width.
+    const sideMargin = Math.max(12, rect.width * 0.2)
+    const leftBound = rect.left + sideMargin + hoverGrow
+    const rightBound = rect.right - sideMargin - hoverGrow
+    let dx = 0
+    let dy = 0
+    if (cardLeft < leftBound) dx = leftBound - cardLeft
+    else if (cardLeft + cardW > rightBound) dx = rightBound - (cardLeft + cardW)
+    if (cardTop < topBound) dy = topBound - cardTop
+    else if (cardTop + cardH > bottomBound) dy = bottomBound - (cardTop + cardH)
+    if (Math.abs(dx) <= 0.5 && Math.abs(dy) <= 0.5) return view
+    return { ...view, x: view.x + dx, y: view.y + dy }
+  }
+
+  const applyExpansionChange = (
+    nextExpansions: ExpansionMap,
+    nextActiveId: string,
+    options: {
+      enteringIds?: string[] | null
+      focusSpan?: { fromId: string; toId: string } | null
+      focusTargetId?: string
+      revealNode?: { expansionId: string; nodeId: string } | null
+      mode?: ExpandMode
+    } = {},
+  ) => {
+    const stage = stageRef.current
+    if (!stage) return
+    const rect = stage.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const layoutMode = options.mode ?? expandMode
+    const nextLayout = buildExpansionLayout(
+      nextExpansions,
+      density,
+      layoutMode,
+      cardModeRef.current,
+    )
+    const currentView = viewRef.current
+    const baseView = currentView
+      ? options.focusSpan
+        ? focusPanelSpan(
+            nextLayout,
+            options.focusSpan.fromId,
+            options.focusSpan.toId,
+            currentView.scale,
+            rect,
+            cameraInsetsForViewport(composerOpenRef.current),
+          )
+        : focusViewForLayout(
+            nextLayout,
+            nextExpansions,
+            options.focusTargetId ?? nextActiveId,
+            currentView.scale,
+            rect,
+          )
+      : fitLayerScene(nextLayout, rect, cameraInsetsForViewport(composerOpenRef.current))
+    const targetView =
+      currentView && options.revealNode
+        ? viewWithNodeInSafeArea(
+            baseView,
+            nextLayout,
+            options.revealNode.expansionId,
+            options.revealNode.nodeId,
+            rect,
+          )
+        : baseView
+    if (currentView) {
+      animateViewTo(targetView)
+    } else {
+      cancelViewAnimation()
+      cancelPanStateSync()
+      viewRef.current = targetView
+      setView(targetView)
+    }
+    setExpansions(nextExpansions)
+    setActiveId(nextActiveId)
+    markEntering(options.enteringIds ?? null)
+    cancelFocusRafs()
+    if (focusCloseTimer.current !== null) {
+      window.clearTimeout(focusCloseTimer.current)
+      focusCloseTimer.current = null
+    }
+    setSelectedId(null)
+    setSelectedOrigin(null)
+    setFocusRect(null)
+    setFocusPhase('origin')
+    setCopied(false)
+  }
+
+  /**
+   * After keyboard (arrow / Tab) movement, only nudge the camera when the
+   * focused card is outside the safe area (keeping the previous focus
+   * behavior). Both horizontal safe margins are at least 20% of the viewport
+   * width so extreme cases near either edge remain fully visible.
+   */
+  const ensureFocusedCardVisible = () => {
+    const stage = stageRef.current
+    const active = document.activeElement
+    if (!stage || !(active instanceof HTMLElement) || !active.classList.contains('draw-card')) return
+    const expansionId =
+      active.closest<HTMLElement>('.draw-layer')?.dataset.expansionId ?? ''
+    const nodeId = active.dataset.nodeId ?? ''
+    const rect = stage.getBoundingClientRect()
+    const current = viewRef.current
+    if (!expansionId || !nodeId || rect.width <= 0 || rect.height <= 0 || !current) return
+    const target = viewWithNodeInSafeArea(
+      current,
+      sceneLayoutRef.current,
+      expansionId,
+      nodeId,
+      rect,
+    )
+    if (Math.abs(target.x - current.x) > 0.5 || Math.abs(target.y - current.y) > 0.5) {
+      animateViewTo(target)
+    }
+  }
+
+  const scheduleEnsureFocusedCardVisible = () => {
+    if (focusRevealFrame.current !== null) cancelAnimationFrame(focusRevealFrame.current)
+    focusRevealFrame.current = requestAnimationFrame(() => {
+      focusRevealFrame.current = requestAnimationFrame(() => {
+        focusRevealFrame.current = null
+        ensureFocusedCardVisible()
+      })
+    })
+  }
+
+  /**
+   * Keyboard focus auto-expands the focused node by adding its child graph to
+   * the expansion tree while keeping other expanded branches visible. DOM focus
+   * stays on the focused card. Item cards are leaves and only open on Enter.
+   */
+  const handleCardFocus = (expansionId: string, node: DrawNode) => {
+    lastCardRef.current = { expansionId, id: node.id }
+    if (!keyboardNavRef.current) return
+    if (selectedId) return
+    const parentExpansion = expansions[expansionId]
+    if (!parentExpansion) return
+    if (isDirectDetailNode(node)) {
+      if (activeId !== expansionId) setActiveId(expansionId)
+      scheduleEnsureFocusedCardVisible()
+      return
+    }
+    const parentModel = resolveModel(parentExpansion.graphId) ?? startModel
+    const existing = findChildExpansion(expansions, expansionId, node.id)
+    if (existing) {
+      if (activeId !== existing.id) {
+        const nextExpansions =
+          expandMode === 'single'
+            ? retainExpansionPath(expansions, existing.id)
+            : expansions
+        applyExpansionChange(nextExpansions, existing.id, {
+          focusSpan: { fromId: expansionId, toId: existing.id },
+          revealNode: { expansionId, nodeId: node.id },
+        })
+      } else {
+        scheduleEnsureFocusedCardVisible()
+      }
+      return
+    }
+    const childModel = resolveChildModel(parentModel, node)
+    const baseExpansions =
+      expandMode === 'single'
+        ? retainExpansionPath(expansions, expansionId)
+        : expansions
+    const { expansions: nextExpansions, child } = addChildExpansion(
+      baseExpansions,
+      parentExpansion,
+      node.id,
+      childModel.id,
+      childModel.title,
+    )
+    applyExpansionChange(nextExpansions, child.id, {
+      enteringIds: [child.id],
+      focusSpan: { fromId: expansionId, toId: child.id },
+      revealNode: { expansionId, nodeId: node.id },
+    })
+  }
+
+  const handleCardClick = (expansionId: string, node: DrawNode, rect: Rect) => {
+    const parentExpansion = expansions[expansionId]
+    if (!parentExpansion) return
+    if (isDirectDetailNode(node)) {
+      if (activeId !== expansionId) setActiveId(expansionId)
+      openDetail(node, rect)
+      return
+    }
+    const parentModel = resolveModel(parentExpansion.graphId) ?? startModel
+    const existing = findChildExpansion(expansions, expansionId, node.id)
+    if (existing) {
+      const { expansions: nextExpansions, removed } = collapseExpansion(expansions, existing.id)
+      if (removed.size === 0) return
+      const nextActiveId = removed.has(activeId) ? expansionId : activeId
+      applyExpansionChange(nextExpansions, nextActiveId, { focusTargetId: nextActiveId })
+      return
+    }
+    const childModel = resolveChildModel(parentModel, node)
+    const baseExpansions =
+      expandMode === 'single'
+        ? retainExpansionPath(expansions, expansionId)
+        : expansions
+    const { expansions: nextExpansions, child } = addChildExpansion(
+      baseExpansions,
+      parentExpansion,
+      node.id,
+      childModel.id,
+      childModel.title,
+    )
+    applyExpansionChange(nextExpansions, child.id, {
+      enteringIds: [child.id],
+      focusTargetId: child.id,
+    })
+  }
+
+  const collapseActiveExpansion = () => {
+    const current = expansions[activeId]
+    if (!current || !current.parentId) return
+    const { expansions: nextExpansions, removed } = collapseExpansion(expansions, activeId)
+    if (removed.size === 0) return
+    applyExpansionChange(nextExpansions, current.parentId, {
+      focusTargetId: current.parentId,
+    })
+  }
+
+  const goBack = () => collapseActiveExpansion()
+
+  const activateCrumb = (index: number) => {
+    const target = activePath[index]
+    if (!target || target.id === activeId) return
+    const nextExpansions =
+      expandMode === 'single'
+        ? retainExpansionPath(expansions, target.id)
+        : expansions
+    applyExpansionChange(nextExpansions, target.id, { focusTargetId: target.id })
+  }
+
+  const changeExpandMode = (mode: ExpandMode) => {
+    if (!MULTI_EXPAND_ENABLED || mode === expandMode) return
+    persistExpandMode(mode)
+    setExpandMode(mode)
+    const nextExpansions =
+      mode === 'single' ? retainExpansionPath(expansions, activeId) : expansions
+    applyExpansionChange(nextExpansions, activeId, {
+      focusTargetId: activeId,
+      mode,
+    })
+  }
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target instanceof HTMLElement ? event.target : null
+      const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
+      if (
+        target?.closest('.draw-graph-composer-wrap') ||
+        active?.closest('.draw-graph-composer-wrap')
+      ) {
+        return
+      }
+      if (event.key === 'Escape') {
+        if (selectedNode) {
+          event.preventDefault()
+          closeDetail()
+          return
+        }
+        if (activeExpansion.parentId) {
+          event.preventDefault()
+          collapseActiveExpansion()
+        }
+        return
+      }
+
+      // Inside the detail focus overlay only ← / → switch siblings.
+      if (selectedNode) {
+        if (focusPhase === 'closing' || selectedNode.order <= 0) return
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+        const direction = event.key === 'ArrowRight' ? 1 : -1
+        const next = activeModel.sequence[stepIndex + direction]
+        if (next) {
+          event.preventDefault()
+          selectDetailNode(next.id)
+        }
+        return
+      }
+
+      if (
+        !event.key.startsWith('Arrow') ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.shiftKey
+      ) {
+        return
+      }
+
+      if (
+        target?.closest('input, textarea, select, [contenteditable="true"]') ||
+        active?.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return
+      }
+
+      const stage = stageRef.current
+      if (!stage) return
+      const cards = [...stage.querySelectorAll<HTMLButtonElement>('.draw-card')]
+      if (cards.length === 0) return
+      event.preventDefault()
+      keyboardNavRef.current = true
+
+      const expansionOf = (card: HTMLButtonElement) =>
+        card.closest<HTMLElement>('.draw-layer')?.dataset.expansionId ?? ''
+      const layerOf = (card: HTMLButtonElement) =>
+        Number(card.closest('.draw-layer')?.getAttribute('data-layer-depth') ?? 0)
+
+      let current = active?.closest<HTMLButtonElement>('.draw-card') ?? null
+      if (current && !stage.contains(current)) current = null
+      if (!current) {
+        const remembered = lastCardRef.current
+        current =
+          (remembered
+            ? cards.find(
+                (card) =>
+                  card.dataset.nodeId === remembered.id &&
+                  expansionOf(card) === remembered.expansionId,
+              )
+            : undefined) ??
+          cards.find((card) => expansionOf(card) === activeExpansion.id) ??
+          cards[0]
+        current.focus({ preventScroll: true })
+        return
+      }
+
+      const currentRect = current.getBoundingClientRect()
+      if (currentRect.width <= 0 || currentRect.height <= 0) return
+      const cur = {
+        layer: layerOf(current),
+        cx: currentRect.left + currentRect.width / 2,
+        cy: currentRect.top + currentRect.height / 2,
+      }
+
+      // ArrowUp follows the tree: first a card directly above in the same
+      // layer (previous row), otherwise the card that opened this layer.
+      if (event.key === 'ArrowUp') {
+        let rowAbove: HTMLButtonElement | null = null
+        let rowScore = Number.POSITIVE_INFINITY
+        for (const card of cards) {
+          if (card === current || layerOf(card) !== cur.layer) continue
+          const rect = card.getBoundingClientRect()
+          if (rect.width <= 0 || rect.height <= 0) continue
+          const overlap =
+            Math.min(currentRect.right, rect.right) - Math.max(currentRect.left, rect.left)
+          const dy = rect.top + rect.height / 2 - cur.cy
+          if (overlap <= 0 || dy >= -6) continue
+          const score = -dy + Math.abs(rect.left + rect.width / 2 - cur.cx) * 0.8
+          if (score < rowScore) {
+            rowScore = score
+            rowAbove = card
+          }
+        }
+        if (rowAbove) {
+          rowAbove.focus({ preventScroll: true })
+          return
+        }
+        if (cur.layer > 1) {
+          const expansionId = expansionOf(current)
+          const expansion = expansions[expansionId]
+          if (expansion?.parentId && expansion.anchorNodeId) {
+            const parentCard = cards.find(
+              (card) =>
+                expansionOf(card) === expansion.parentId &&
+                card.dataset.nodeId === expansion.anchorNodeId,
+            )
+            if (parentCard) {
+              parentCard.focus({ preventScroll: true })
+              return
+            }
+          }
+        }
+      }
+
+      const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight'
+      const sign = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1
+      let best: HTMLButtonElement | null = null
+      let bestScore = Number.POSITIVE_INFINITY
+
+      for (const card of cards) {
+        if (card === current) continue
+        const rect = card.getBoundingClientRect()
+        if (rect.width <= 0 || rect.height <= 0) continue
+        const cx = rect.left + rect.width / 2
+        const cy = rect.top + rect.height / 2
+        const dx = cx - cur.cx
+        const dy = cy - cur.cy
+        const primary = horizontal ? dx * sign : dy * sign
+        if (primary <= 6) continue
+        let score: number
+        if (horizontal) {
+          const overlap = Math.min(currentRect.bottom, rect.bottom) - Math.max(currentRect.top, rect.top)
+          score = primary + Math.abs(dy) * 1.8
+          if (overlap <= 0) score += 600
+          if (layerOf(card) !== cur.layer) score += 400
+        } else {
+          const overlap = Math.min(currentRect.right, rect.right) - Math.max(currentRect.left, rect.left)
+          score = primary + Math.abs(dx) * 1.2
+          if (overlap <= 0) score += 260
+          if (layerOf(card) === cur.layer) score += 80
+        }
+        if (score < bestScore) {
+          bestScore = score
+          best = card
+        }
+      }
+
+      if (best) best.focus({ preventScroll: true })
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [
+    selectedNode,
+    focusPhase,
+    stepIndex,
+    activeModel,
+    expansions,
+    activeExpansion.id,
+    activeId,
+    expandMode,
+    closeDetail,
+    selectDetailNode,
+  ])
+
+  /** Touch/pen flick: coast the camera with Magic Hand's exponential friction. */
+  const startPanInertia = (vx: number, vy: number) => {
+    if (panInertiaFrame.current !== null) cancelAnimationFrame(panInertiaFrame.current)
+    let last = performance.now()
+    let velocityX = vx
+    let velocityY = vy
+    const step = (now: number) => {
+      const current = viewRef.current
+      if (!current) {
+        panInertiaFrame.current = null
+        return
+      }
+      const dt = clamp((now - last) / 1000, 0.001, 0.032)
+      last = now
+      const x = decayAxis(current.x, velocityX, dt, PAN_FRICTION)
+      const y = decayAxis(current.y, velocityY, dt, PAN_FRICTION)
+      velocityX = x.velocity
+      velocityY = y.velocity
+      const next = { ...current, x: x.position, y: y.position }
+      viewRef.current = next
+      applyViewToDom(next)
+      if (Math.abs(velocityX) < PAN_STOP_SPEED && Math.abs(velocityY) < PAN_STOP_SPEED) {
+        panInertiaFrame.current = null
+        syncPanStateNow()
+        return
+      }
+      panInertiaFrame.current = requestAnimationFrame(step)
+    }
+    panInertiaFrame.current = requestAnimationFrame(step)
+  }
+
+  const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0 || !event.isPrimary || dragRef.current) return
+    const target = event.target instanceof Element ? event.target : null
+    const pointerType = event.pointerType || 'mouse'
+    if (
+      target?.closest(
+        'input, textarea, select, [contenteditable="true"], .draw-focus-layer, .draw-crumbs',
+      )
+    ) {
+      return
+    }
+    // Text on cards and pills is selectable: mouse drags select it instead of
+    // panning, and touch/pen drags on an existing selection adjust the
+    // selection first, matching the main Magic Hand canvas.
+    if (
+      pointerType !== 'mouse' &&
+      hasTextSelection() &&
+      target?.closest('.draw-card')
+    ) {
+      return
+    }
+    // The whole map is draggable with any pointer, including mouse drags that
+    // start on a card/pill. A plain click/tap still clicks because panning
+    // only engages after the movement slop, and the trailing click is
+    // suppressed once a pan actually starts.
+    if (pointerType === 'mouse' && target?.closest('a, label')) {
+      return
+    }
+    const stage = stageRef.current
+    if (!stage) return
+    const hadCameraMotion = panInertiaFrame.current !== null
+    cancelViewAnimation()
+    const pendingPanSync = panSyncTimer.current !== null
+    cancelPanStateSync()
+    const dragView = viewRef.current ?? activeView
+    viewRef.current = dragView
+    if (pendingPanSync || hadCameraMotion) setView(dragView)
+    if (clickResetTimer.current !== null) {
+      window.clearTimeout(clickResetTimer.current)
+      clickResetTimer.current = null
+    }
+    suppressClickRef.current = false
+    dragRef.current = {
+      pointerId: event.pointerId,
+      pointerType,
+      slop: panSlop(pointerType),
+      startX: event.clientX,
+      startY: event.clientY,
+      anchorX: event.clientX,
+      anchorY: event.clientY,
+      originX: dragView.x,
+      originY: dragView.y,
+      scale: dragView.scale,
+      active: false,
+      samples: [{ x: event.clientX, y: event.clientY, t: performance.now() }],
+    }
+  }
+
+  const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    if (drag.pointerType === 'mouse' && event.buttons === 0) {
+      endDrag(event)
+      return
+    }
+    const native = event.nativeEvent
+    const coalesced =
+      typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : []
+    const now = performance.now()
+    if (coalesced.length > 0) {
+      const lastStamp = coalesced[coalesced.length - 1].timeStamp
+      const hasStamps = Number.isFinite(lastStamp) && lastStamp > 0
+      for (const item of coalesced) {
+        const age =
+          hasStamps && Number.isFinite(item.timeStamp)
+            ? Math.max(0, Math.min(64, lastStamp - item.timeStamp))
+            : 0
+        pushPanSample(drag, item.clientX, item.clientY, now - age)
+      }
+    } else {
+      pushPanSample(drag, event.clientX, event.clientY, now)
+    }
+
+    const dx = event.clientX - drag.startX
+    const dy = event.clientY - drag.startY
+    if (!drag.active) {
+      const distance = Math.hypot(dx, dy)
+      if (distance <= drag.slop) return
+      drag.active = true
+      // Start at the slop boundary so the pan eases in instead of jumping.
+      const ratio = drag.slop / distance
+      drag.anchorX = drag.startX + dx * ratio
+      drag.anchorY = drag.startY + dy * ratio
+      suppressClickRef.current = true
+      setPanning(true)
+      try {
+        event.currentTarget.setPointerCapture(event.pointerId)
+      } catch {
+        // Older Safari builds can throw if the pointer already ended.
+      }
+    }
+
+    const currentView = viewRef.current ?? { x: drag.originX, y: drag.originY, scale: drag.scale }
+    const next = {
+      ...currentView,
+      x: drag.originX + (event.clientX - drag.anchorX),
+      y: drag.originY + (event.clientY - drag.anchorY),
+    }
+    viewRef.current = next
+    applyViewToDom(next)
+  }
+
+  const endDrag = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
+    const drag = dragRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    dragRef.current = null
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      try {
+        event.currentTarget.releasePointerCapture(event.pointerId)
+      } catch {
+        // The browser may already have released capture on cancel.
+      }
+    }
+    if (!drag.active) return
+    setPanning(false)
+    if (clickResetTimer.current !== null) window.clearTimeout(clickResetTimer.current)
+    clickResetTimer.current = window.setTimeout(() => {
+      suppressClickRef.current = false
+      clickResetTimer.current = null
+    }, 0)
+    const now = performance.now()
+    const velocity =
+      cancelled || event.type === 'pointercancel'
+        ? { x: 0, y: 0 }
+        : panVelocity(drag.samples, now)
+    if (
+      drag.pointerType !== 'mouse' &&
+      !prefersReducedMotion() &&
+      Math.hypot(velocity.x, velocity.y) >= PAN_MIN_FLING_SPEED
+    ) {
+      startPanInertia(velocity.x, velocity.y)
+      return
+    }
+    syncPanStateNow()
+  }
+
+  const onClickCapture = (event: ReactMouseEvent<HTMLDivElement>) => {
+    if (!suppressClickRef.current) return
+    suppressClickRef.current = false
+    if (clickResetTimer.current !== null) {
+      window.clearTimeout(clickResetTimer.current)
+      clickResetTimer.current = null
+    }
+    event.preventDefault()
+    event.stopPropagation()
+  }
+
+  const goToStep = (offset: number) => {
+    if (stepIndex < 0) return
+    const next = activeModel.sequence[stepIndex + offset]
+    if (next) selectDetailNode(next.id)
+  }
+
+  /** Load a board document into the renderer and restart from its root graph. */
+  const syncBoardToCanvas = (board: DrawBoard) => {
+    loadDocument(board)
+    const rootModel = resolveModel(board.startGraph) ?? startModel
+    const nextExpansions = createRootExpansion(board.startGraph, rootModel.title)
+    cancelViewAnimation()
+    cancelFocusRafs()
+    if (focusCloseTimer.current !== null) {
+      window.clearTimeout(focusCloseTimer.current)
+      focusCloseTimer.current = null
+    }
+    if (enterTimer.current !== null) {
+      window.clearTimeout(enterTimer.current)
+      enterTimer.current = null
+    }
+    setExpansions(nextExpansions)
+    setActiveId(ROOT_EXPANSION_ID)
+    setEnterIds(new Set())
+    setSelectedId(null)
+    setSelectedOrigin(null)
+    setFocusRect(null)
+    setFocusPhase('origin')
+    setCopied(false)
+    const stage = stageRef.current
+    if (!stage) return
+    const rect = stage.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const layout = buildExpansionLayout(
+      nextExpansions,
+      densityRef.current,
+      expandModeRef.current,
+      cardModeRef.current,
+    )
+    const insets = cameraInsetsForViewport(composerOpenRef.current)
+    const scale = viewRef.current?.scale ?? storedScaleRef.current ?? readStoredScale()
+    cancelPanStateSync()
+    const nextView =
+      scale !== null
+        ? focusPanelScene(layout, ROOT_EXPANSION_ID, scale, rect, insets)
+        : fitLayerScene(layout, rect, insets)
+    viewRef.current = nextView
+    setView(nextView)
+  }
+
+  const selectBoard = (boardId: string) => {
+    if (boardId === activeBoardIdRef.current) return
+    const next = boards.find((board) => board.id === boardId)
+    if (!next) return
+    activeBoardIdRef.current = next.id
+    setActiveBoardId(next.id)
+    syncBoardToCanvas(next)
+  }
+
+  const createBoard = () => {
+    const board = createEmptyDrawBoard(boards)
+    setBoards((current) => [...current, board])
+    setActiveBoardId(board.id)
+    activeBoardIdRef.current = board.id
+    composerOpenRef.current = true
+    setComposerOpen(true)
+    syncBoardToCanvas(board)
+    // Mirror Magic Hand's "New tree": open the graph's own agent tree right away.
+    void ensureGraphSession(board)
+      .then((sessionId) => {
+        setBoards((current) =>
+          current.map((item) =>
+            item.id === board.id ? updateBoardSessionId(item, sessionId) : item,
+          ),
+        )
+      })
+      .catch(() => {
+        // Offline or signed out: the first prompt will retry and explain the error.
+      })
+  }
+
+  const resetBoard = (boardId: string) => {
+    const current = boards.find((board) => board.id === boardId)
+    if (!current?.builtin) return
+    const reset = resetBuiltinBoard(current)
+    setBoards((currentBoards) =>
+      currentBoards.map((board) => (board.id === boardId ? reset : board)),
+    )
+    if (boardId === activeBoardIdRef.current) syncBoardToCanvas(reset)
+  }
+
+  const handleBoardUpdated = (updated: DrawBoard) => {
+    setBoards((current) => current.map((board) => (board.id === updated.id ? updated : board)))
+    if (updated.id === activeBoardIdRef.current) syncBoardToCanvas(updated)
+  }
+
+  const handleBoardSession = (boardId: string, sessionId: string) => {
+    setBoards((current) =>
+      current.map((board) =>
+        board.id === boardId ? updateBoardSessionId(board, sessionId) : board,
+      ),
+    )
+  }
+
+  // Memoized TopBar/Composer/GraphLayer receive ref-backed action wrappers so
+  // hover/camera state changes don't recreate every callback and force those
+  // subtrees to re-render.
+  const actionsRef = useRef({
+    selectBoard,
+    createBoard,
+    resetBoard,
+    handleBoardUpdated,
+    handleBoardSession,
+    goBack,
+    activateCrumb,
+    stepDensity,
+    changeCardMode,
+    changeExpandMode,
+  })
+  actionsRef.current = {
+    selectBoard,
+    createBoard,
+    resetBoard,
+    handleBoardUpdated,
+    handleBoardSession,
+    goBack,
+    activateCrumb,
+    stepDensity,
+    changeCardMode,
+    changeExpandMode,
+  }
+  const stableSelectBoard = useCallback(
+    (boardId: string) => actionsRef.current.selectBoard(boardId),
+    [],
+  )
+  const stableCreateBoard = useCallback(() => actionsRef.current.createBoard(), [])
+  const stableResetBoard = useCallback(
+    (boardId: string) => actionsRef.current.resetBoard(boardId),
+    [],
+  )
+  const stableBoardUpdated = useCallback(
+    (board: DrawBoard) => actionsRef.current.handleBoardUpdated(board),
+    [],
+  )
+  const stableBoardSession = useCallback(
+    (boardId: string, sessionId: string) => actionsRef.current.handleBoardSession(boardId, sessionId),
+    [],
+  )
+  const stableGoBack = useCallback(() => actionsRef.current.goBack(), [])
+  const stableCrumb = useCallback(
+    (index: number) => actionsRef.current.activateCrumb(index),
+    [],
+  )
+  const stableDensityStep = useCallback(
+    (direction: -1 | 1) => actionsRef.current.stepDensity(direction),
+    [],
+  )
+  const stableCardModeChange = useCallback(
+    (mode: CardDisplayMode) => actionsRef.current.changeCardMode(mode),
+    [],
+  )
+  const stableExpandModeChange = useCallback(
+    (mode: ExpandMode) => actionsRef.current.changeExpandMode(mode),
+    [],
+  )
+  const toggleTheme = useCallback(
+    () => setTheme((current) => (current === 'dark' ? 'light' : 'dark')),
+    [],
+  )
+  const toggleGraphComposer = useCallback(() => {
+    setComposerOpen((open) => {
+      composerOpenRef.current = !open
+      return !open
+    })
+  }, [])
+
+  // GraphLayer/DrawCard are memoized; keep their handlers referentially stable
+  // so hover and camera state never invalidate every card in every layer.
+  const handleCardClickRef = useRef(handleCardClick)
+  handleCardClickRef.current = handleCardClick
+  const handleCardFocusRef = useRef(handleCardFocus)
+  handleCardFocusRef.current = handleCardFocus
+  const stableCardClick = useCallback(
+    (expansionId: string, node: DrawNode, rect: Rect) =>
+      handleCardClickRef.current(expansionId, node, rect),
+    [],
+  )
+  const stableCardFocus = useCallback(
+    (expansionId: string, node: DrawNode) =>
+      handleCardFocusRef.current(expansionId, node),
+    [],
+  )
+
+  return (
+    <div
+      className={`draw-app${panning ? ' is-panning' : ''}${selectedNode ? ' is-focus-open' : ''}${selectedNode && focusPhase === 'closing' ? ' is-focus-closing' : ''}`}
+    >
+      <DrawTopBar
+        stack={stack}
+        activeModel={activeModel}
+        docSubtitle={activeBoard.subtitle}
+        activeView={activeView}
+        density={density}
+        cardMode={cardMode}
+        expandMode={expandMode}
+        theme={theme}
+        boards={boards}
+        activeBoard={activeBoard}
+        onSelectBoard={stableSelectBoard}
+        onCreateBoard={stableCreateBoard}
+        onBack={stableGoBack}
+        onCrumb={stableCrumb}
+        onZoomBy={zoomBy}
+        onFit={fitCurrent}
+        onDensityStep={stableDensityStep}
+        onCardModeChange={stableCardModeChange}
+        onExpandModeChange={stableExpandModeChange}
+        onToggleTheme={toggleTheme}
+        graphComposerOpen={composerOpen}
+        onToggleGraphComposer={toggleGraphComposer}
+      />
+
+      <div
+        ref={stageRef}
+        className="draw-stage"
+        onClickCapture={onClickCapture}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={(event) => endDrag(event)}
+        onPointerCancel={(event) => endDrag(event, true)}
+        onLostPointerCapture={(event) => endDrag(event, true)}
+      >
+        {sceneLayout.bands.length > 1 && (
+          <DrawTreeLinks
+            width={sceneLayout.width}
+            height={sceneLayout.height}
+            links={sceneLayout.links}
+            x={activeView.x}
+            y={activeView.y}
+            scale={activeView.scale}
+          />
+        )}
+
+        {sceneLayout.bands.map((band) => {
+          const model = resolveModel(band.graphId) ?? startModel
+          const isFrontier = band.id === activeId
+          const layerSelectedId = band.id === activeId ? selectedId : null
+          const expandedIds = expandedCardsByPanel.get(band.id)
+          return (
+            <GraphLayer
+              key={`layer-${band.id}`}
+              model={model}
+              depth={band.depth}
+              expansionId={band.id}
+              expandedIds={expandedIds}
+              view={{
+                x: activeView.x + band.offsetX * activeView.scale,
+                y: activeView.y + band.offsetY * activeView.scale,
+                scale: activeView.scale,
+              }}
+              className={`is-tree-layer${isFrontier ? ' is-frontier' : ' is-ancestor'}${enterIds.has(band.id) ? ' is-tree-entering' : ''}`}
+              offsetX={band.offsetX}
+              offsetY={band.offsetY}
+              activeId={layerSelectedId}
+              interactive
+              density={density}
+              cardMode={cardMode}
+              onCardClick={stableCardClick}
+              onCardFocus={stableCardFocus}
+            />
+          )
+        })}
+
+        <div className="draw-veil draw-veil--top" aria-hidden="true" />
+        <div className="draw-veil draw-veil--bottom" aria-hidden="true" />
+        <div className="draw-veil draw-veil--left" aria-hidden="true" />
+        <div className="draw-veil draw-veil--right" aria-hidden="true" />
+
+        {activeModel.nodes.length === 0 && (
+          <div className="draw-empty-graph">
+            <span className="draw-empty-graph__icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20">
+                <rect x="2.8" y="3.2" width="6" height="4.2" rx="1.1" />
+                <rect x="11.2" y="3.2" width="6" height="4.2" rx="1.1" />
+                <rect x="7" y="12.6" width="6" height="4.2" rx="1.1" />
+                <path d="M5.8 7.4v2.6h8.4V7.4M10 10v2.6" />
+              </svg>
+            </span>
+            <h2>这张图表还是空的</h2>
+            <p>
+              {composerOpen
+                ? '在下方输入 prompt 描述你想创建的图表，Agent 会生成卡片和连线。'
+                : '点击顶栏「编辑图表」打开 prompt，描述你想创建的图表，让 Agent 生成卡片和连线。'}
+            </p>
+          </div>
+        )}
+
+      </div>
+
+      <DrawGraphComposer
+        open={composerOpen}
+        boards={boards}
+        activeBoard={activeBoard}
+        onSelectBoard={stableSelectBoard}
+        onCreateBoard={stableCreateBoard}
+        onResetBoard={stableResetBoard}
+        onBoardUpdated={stableBoardUpdated}
+        onBoardSession={stableBoardSession}
+      />
+
+      {selectedNode && focusRect && focusTarget && (
+        <DrawFocusOverlay
+          selectedNode={selectedNode}
+          focusPhase={focusPhase}
+          focusRect={focusRect}
+          focusTarget={focusTarget}
+          focusContextTitle={focusContextTitle}
+          activeModel={activeModel}
+          stepIndex={stepIndex}
+          focusRailItems={focusRailItems}
+          focusInfoRef={focusInfoRef}
+          copied={copied}
+          closeDetail={closeDetail}
+          copySelectedDetail={() => void copySelectedDetail()}
+          goToStep={goToStep}
+          selectDetailNode={selectDetailNode}
+        />
+      )}
+    </div>
+  )
+}

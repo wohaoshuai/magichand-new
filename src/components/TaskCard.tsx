@@ -1,16 +1,26 @@
-import { useCallback, useRef, type CSSProperties, type PointerEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type CSSProperties,
+  type PointerEvent,
+} from 'react'
 import type { TaskNode } from '../../shared/types'
-import { useSpringValue } from '../hooks/useSpringValue'
 import { useBloomEntrance } from '../hooks/useBloomEntrance'
 import { useNearViewport } from '../hooks/useNearViewport'
 import {
   SPRING_GROW,
   SPRING_GROW_DOWN,
+  prefersReducedMotion,
+  springAt,
+  springSettled,
   type Vec2,
 } from '../lib/motion'
 import { cardTitle, statusLabel } from '../lib/format'
 import { linkArtifactOf } from '../lib/artifacts'
 import { isHoverPointer } from '../lib/pointer'
+import { isPerformanceMode } from '../lib/performance-mode'
 import { hasUnreadResult } from '../lib/read-state'
 import { PlusIcon, SubtreeIcon } from './Icons'
 import { TaskArt } from './TaskArt'
@@ -52,6 +62,9 @@ interface TaskCardProps {
   /** True when a direct locate opens the tree: show the card at rest, never blank. */
   skipEntrance?: boolean
   deferSummary?: boolean
+  /** Center the anchor on its target point (Perspective layer); Bloom nodes
+   *  pass false because the wrapper box already places the card. */
+  centered?: boolean
   /** Fold control (if any) rendered inside the card anchor so it zooms with the card. */
   fold?: {
     folded: boolean
@@ -90,6 +103,7 @@ export function TaskCard({
   current = false,
   quickEnter = false,
   skipEntrance = false,
+  centered = true,
   deferSummary = false,
   fold,
 }: TaskCardProps) {
@@ -99,7 +113,100 @@ export function TaskCard({
   // Bloom progress is written straight to the inner wrapper by the hook; React
   // only re-renders this card for hover growth, not on every entrance frame.
   useBloomEntrance(bloomRef, source, target, rank, { quickEnter, skipEntrance })
-  const grow = useSpringValue(relax.grow, hovered ? SPRING_GROW : SPRING_GROW_DOWN, { from: 1 })
+  // Hover growth is a transform-only spring written directly to the anchor.
+  // Keeping it out of React state avoids re-rendering the whole card subtree
+  // on every animation frame when a large tree is hovered.
+  // Only working cards keep a live overlay; stop its animation when the card
+  // is outside the viewport (for example in a long 300+ node tree).
+  useEffect(() => {
+    const element = anchorRef.current
+    if (!element) return
+    if (node.status !== 'running') {
+      delete element.dataset.liveVisible
+      return
+    }
+    if (typeof IntersectionObserver === 'undefined') return
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          element.dataset.liveVisible = entry.isIntersecting ? '1' : '0'
+        }
+      },
+      { rootMargin: '120px' },
+    )
+    observer.observe(element)
+    return () => {
+      observer.disconnect()
+      delete element.dataset.liveVisible
+    }
+  }, [node.status])
+
+  const growState = useRef({ value: 1, velocity: 0, initialised: false })
+  useLayoutEffect(() => {
+    const element = anchorRef.current
+    if (!element) return
+    const to = relax.grow
+    const live = growState.current
+    const setGrow = (value: number) => {
+      element.style.transform = centered
+        ? `translate(-50%, -50%) scale(${value})`
+        : `scale(${value})`
+    }
+    const isPanning = () => element.closest('.node-archive.is-panning') !== null
+    if (!live.initialised) {
+      live.initialised = true
+      if (!hovered && Math.abs(to - 1) < 0.0001) {
+        live.value = 1
+        live.velocity = 0
+        return
+      }
+    }
+    if (prefersReducedMotion() || isPanning()) {
+      live.value = to
+      live.velocity = 0
+      setGrow(to)
+      return
+    }
+    const from = live.value
+    const velocity = live.velocity
+    if (Math.abs(from - to) < 0.0001 && Math.abs(velocity) < 0.001) {
+      live.value = to
+      live.velocity = 0
+      setGrow(to)
+      return
+    }
+    const config = hovered ? SPRING_GROW : SPRING_GROW_DOWN
+    const startedAt = performance.now()
+    let frame = requestAnimationFrame(function tick(now) {
+      // A drag/wheel pan must freeze hover motion immediately instead of
+      // continuing an invisible rAF spring beneath the moving state.
+      if (isPerformanceMode()) {
+        live.value = 1
+        live.velocity = 0
+        setGrow(1)
+        return
+      }
+      if (isPanning()) {
+        live.value = to
+        live.velocity = 0
+        setGrow(to)
+        return
+      }
+      const seconds = (now - startedAt) / 1000
+      const sample = springAt(config, from, to, velocity, seconds)
+      live.value = sample.value
+      live.velocity = sample.velocity
+      setGrow(sample.value)
+      if (springSettled(config, from, to, velocity, seconds)) {
+        live.value = to
+        live.velocity = 0
+        setGrow(to)
+        return
+      }
+      frame = requestAnimationFrame(tick)
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [centered, hovered, relax.grow])
   const artIndex = index
   const kind = node.kind ?? 'task'
   const headline = cardTitle(node)
@@ -128,7 +235,7 @@ export function TaskCard({
       // synthetic over/out events on every card that slides past. Those must
       // not start hover zoom / neighbor springs during the selection
       // transition. Real mouse/pen hover always emits pointermove first.
-      if (isHoverPointer(event)) onHover(node.id)
+      if (!isPerformanceMode() && isHoverPointer(event)) onHover(node.id)
     },
     [node.id, onHover],
   )
@@ -143,17 +250,14 @@ export function TaskCard({
     height,
     zIndex: hovered ? 6 : 1,
     translate: `${relax.dx}px ${relax.dy}px`,
-    // Hover zoom changes only the anchor scale around the center so it never
-    // changes the card's layout box or reflows its contents.
-    transform: `translate(-50%, -50%) scale(${grow})`,
     transition: `translate ${anyHover ? 460 : 560}ms cubic-bezier(0.22, 1, 0.36, 1)`,
   } as CSSProperties
 
   return (
     <div
-      className={`task-anchor ${adding ? 'is-adding' : ''}`}
-      style={style}
       ref={anchorRef}
+      className={`task-anchor${centered ? '' : ' is-uncentered'} ${adding ? 'is-adding' : ''}`}
+      style={style}
       data-task-anchor={node.id}
       data-current-node={current ? 'true' : undefined}
     >
@@ -209,6 +313,12 @@ export function TaskCard({
             />
           )}
         </span>
+        {node.status === 'running' && (
+          <span className="task-live" aria-hidden="true">
+            <span className="task-live__scan" />
+            <span className="task-live__progress" />
+          </span>
+        )}
         {unread && (
           <span className="unread-badge" title="Result not read yet" aria-hidden="true">
             <span className="unread-badge__dot" />
