@@ -37,3 +37,30 @@ export function resolveFileLink(baseFile: string, target: string): string {
   }
   return base.join('/') || '/'
 }
+
+/**
+ * Resolve a Markdown image source to a URL the browser can load. Local workspace
+ * paths (absolute or relative) go through the raw-file API; external/data/blob
+ * URLs stay untouched. Markdown angle-bracket destinations are accepted.
+ */
+export function markdownImageUrl(
+  src: string | undefined,
+  baseFilePath?: string,
+): string | undefined {
+  if (src === undefined) return src
+  const raw = src.trim()
+  if (!raw) return src
+  const value = raw.startsWith('<') && raw.endsWith('>') ? raw.slice(1, -1).trim() : raw
+  if (!value) return src
+  if (/^(?:[a-zA-Z][a-zA-Z\d+.-]*:|\/\/)/.test(value)) return value
+  if (value.startsWith('/api/') || value.startsWith('/__') || value.startsWith('/favicon')) {
+    return value
+  }
+  const filePath = fileLinkPath(value)
+  if (!filePath) return value
+  const resolved =
+    baseFilePath && !filePath.startsWith('/')
+      ? resolveFileLink(baseFilePath, filePath)
+      : filePath
+  return fileRawUrl(resolved)
+}

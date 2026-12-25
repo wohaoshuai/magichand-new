@@ -1,0 +1,160 @@
+/* Magic Hand Draw — overlays styles. Edit this partial independently of other draw surfaces. */
+/* ---------- edge veils and breadcrumb path ---------- */
+
+.draw-veil {
+  position: absolute;
+  z-index: 3;
+  pointer-events: none;
+}
+
+.draw-veil--top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 92px;
+  background: linear-gradient(to bottom, var(--paper), transparent);
+}
+
+.draw-veil--bottom {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 52px;
+  background: linear-gradient(to top, var(--paper), transparent);
+}
+
+.draw-veil--left {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 36px;
+  background: linear-gradient(to right, var(--paper), transparent);
+}
+
+.draw-veil--right {
+  top: 0;
+  bottom: 0;
+  right: 0;
+  width: 36px;
+  background: linear-gradient(to left, var(--paper), transparent);
+}
+
+.draw-crumbs {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  min-height: calc(34px * var(--draw-topbar-scale));
+  padding: calc(5px * var(--draw-topbar-scale)) calc(10px * var(--draw-topbar-scale))
+    calc(5px * var(--draw-topbar-scale)) calc(6px * var(--draw-topbar-scale));
+  overflow: hidden;
+  border: 1px solid rgb(var(--ink-rgb) / 0.16);
+  border-radius: 999px;
+  background: rgb(var(--surface-rgb) / 0.9);
+  box-shadow: 0 12px 28px -24px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(14px);
+  font-size: calc(10.5px * var(--draw-topbar-scale));
+  color: rgb(var(--ink-rgb) / 0.5);
+  pointer-events: auto;
+  transition:
+    width 0.36s var(--archive-ease),
+    border-color 0.2s var(--archive-ease),
+    background-color 0.2s var(--archive-ease),
+    box-shadow 0.2s var(--archive-ease);
+}
+
+.draw-crumbs__inner {
+  display: flex;
+  align-items: center;
+  flex: none;
+  gap: calc(4px * var(--draw-topbar-scale));
+  width: max-content;
+}
+
+.draw-crumbs__back {
+  flex: none;
+  display: inline-grid;
+  place-items: center;
+  width: calc(22px * var(--draw-topbar-scale));
+  height: calc(22px * var(--draw-topbar-scale));
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgb(var(--ink-rgb) / 0.06);
+  color: var(--ink);
+  font: inherit;
+  font-size: calc(12px * var(--draw-topbar-scale));
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.18s var(--archive-ease),
+    color 0.18s var(--archive-ease),
+    opacity 0.18s var(--archive-ease);
+}
+
+.draw-crumbs__back:hover:not(:disabled) {
+  background: rgb(var(--ink-rgb) / 0.12);
+}
+
+.draw-crumbs__group {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(4px * var(--draw-topbar-scale));
+  min-width: 0;
+  animation: draw-crumb-in 0.3s var(--archive-ease) both;
+}
+
+@keyframes draw-crumb-in {
+  from {
+    opacity: 0;
+    transform: translateX(-5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.draw-crumbs__sep {
+  color: rgb(var(--ink-rgb) / 0.28);
+}
+
+.draw-crumbs__item {
+  min-width: 0;
+  max-width: calc(220px * var(--draw-topbar-scale));
+  padding: calc(2px * var(--draw-topbar-scale)) calc(3px * var(--draw-topbar-scale));
+  overflow: hidden;
+  border: 0;
+  border-radius: calc(5px * var(--draw-topbar-scale));
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.52);
+  font: inherit;
+  font-size: calc(10.5px * var(--draw-topbar-scale));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition:
+    color 0.18s var(--archive-ease),
+    background-color 0.18s var(--archive-ease),
+    opacity 0.18s var(--archive-ease);
+}
+
+.draw-crumbs__item:hover:not(:disabled) {
+  background: rgb(var(--ink-rgb) / 0.055);
+  color: var(--ink);
+}
+
+.draw-crumbs__item.is-current {
+  color: rgb(var(--ink-rgb) / 0.88);
+  font-weight: 600;
+  cursor: default;
+}
+
+.draw-crumbs__back:disabled,
+.draw-crumbs__item:not(.is-current):disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+
+

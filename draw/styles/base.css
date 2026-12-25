@@ -1,0 +1,18 @@
+/* Magic Hand Draw — base styles. Edit this partial independently of other draw surfaces. */
+/* Standalone /draw graph renderer. Reuses Magic Hand's frontend tokens and board language. */
+
+.draw-app {
+  --draw-topbar-scale: 1.3;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  overflow: hidden;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--sans);
+  overscroll-behavior: none;
+  -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
+}
+

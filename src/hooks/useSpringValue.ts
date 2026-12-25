@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { PERFORMANCE_MODE_EVENT } from '../lib/performance-mode'
 import {
   prefersReducedMotion,
   springAt,
@@ -70,6 +71,19 @@ export function useSpringValue(
     frame = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(frame)
   }, [to, config.stiffness, config.damping, config.mass, from, delay, immediate])
+
+  // Jump to the target immediately when profiling mode turns on.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onPerformance = (event: Event) => {
+      const enabled = (event as CustomEvent<{ enabled?: boolean }>).detail?.enabled
+      if (!enabled) return
+      live.current = { value: to, velocity: 0 }
+      setValue(to)
+    }
+    window.addEventListener(PERFORMANCE_MODE_EVENT, onPerformance)
+    return () => window.removeEventListener(PERFORMANCE_MODE_EVENT, onPerformance)
+  }, [to])
 
   return value
 }

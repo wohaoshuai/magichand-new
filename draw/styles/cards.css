@@ -1,0 +1,284 @@
+/* Magic Hand Draw — cards styles. Edit this partial independently of other draw surfaces. */
+/* ---------- cards ---------- */
+
+.draw-card {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  --draw-scale: 1;
+  padding: calc(8px * var(--draw-scale)) calc(10px * var(--draw-scale)) calc(6px * var(--draw-scale));
+  overflow: hidden;
+  container-type: size;
+  border: calc(1px * var(--draw-scale)) solid rgb(var(--ink-rgb) / 0.08);
+  border-radius: calc(var(--node-radius) * var(--draw-scale));
+  background: rgb(var(--surface-rgb) / 0.9);
+  color: rgb(var(--ink-rgb) / 0.9);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  pointer-events: auto;
+  transform-origin: center center;
+  transition:
+    transform 0.42s var(--archive-ease),
+    border-color 0.2s var(--archive-ease),
+    background-color 0.2s var(--archive-ease),
+    color 0.2s var(--archive-ease);
+}
+
+.draw-stage .draw-card,
+.draw-stage .draw-card * {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.draw-card:hover,
+.draw-card.is-active {
+  z-index: 6;
+  transform: translateY(calc(-2px * var(--draw-scale))) scale(1.04);
+  border-color: rgb(var(--ink-rgb) / 0.16);
+  background: rgb(var(--surface-rgb) / 0.96);
+}
+
+.draw-card.is-active {
+  border-color: rgb(var(--ink-rgb) / 0.24);
+}
+
+/* Keyboard focus ring matches Magic Hand's card highlight: a 1.5px yellow
+   ring 2.5px outside the plate, using the shared --highlight theme token.
+   box-shadow is used instead of outline so the 1.5px stroke is preserved
+   exactly and follows the card radius without being clipped by overflow. */
+.draw-card:focus-visible {
+  outline: none;
+  box-shadow:
+    0 0 0 calc(2.5px * var(--draw-scale)) var(--paper),
+    0 0 0 calc(4px * var(--draw-scale)) var(--highlight);
+}
+
+.draw-card.is-optional {
+  border-style: dashed;
+  border-color: rgb(var(--ink-rgb) / 0.12);
+  background: rgb(var(--surface-rgb) / 0.74);
+}
+
+.draw-card.is-note {
+  background: var(--note-bg);
+  border-color: rgba(198, 128, 43, 0.22);
+}
+
+.draw-card.is-workflow {
+  cursor: zoom-in;
+}
+
+.draw-card.is-workflow .draw-card__foot-label::after {
+  content: ' ›';
+  opacity: 0.55;
+}
+
+.draw-card.is-contract {
+  background: rgb(var(--surface-rgb) / 0.84);
+}
+
+.draw-card.is-item {
+  background: rgb(var(--surface-rgb) / 0.8);
+  cursor: pointer;
+}
+
+/* Ultra-compact mode: no visible plate, chrome or footer — just the title label.
+   The card box hugs the title width (24px single line, 36px when wrapped) in
+   the layout geometry (see graph-model), so short titles do not reserve empty
+   space and dense maps pack tightly in both directions.
+   The box is filled with the page paper color (visually indistinguishable from
+   no background) so edges that skip over an intermediate column are masked
+   behind the title label instead of striking through its text — exactly like
+   the opaque standard plates do. */
+.draw-card.is-ultra {
+  justify-content: center;
+  padding: calc(5px * var(--draw-scale)) calc(4px * var(--draw-scale));
+  border: 0;
+  border-radius: calc(6px * var(--draw-scale));
+  background: var(--paper);
+  color: rgb(var(--ink-rgb) / 0.78);
+}
+
+.draw-card.is-ultra:hover,
+.draw-card.is-ultra.is-active {
+  transform: none;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.draw-card.is-ultra.is-active {
+  color: var(--ink);
+}
+
+.draw-card.is-ultra.is-optional,
+.draw-card.is-ultra.is-note,
+.draw-card.is-ultra.is-contract,
+.draw-card.is-ultra.is-item {
+  border: 0;
+  background: var(--paper);
+}
+
+.draw-card.is-ultra .draw-card__prompt {
+  display: block;
+  width: 100%;
+  margin-top: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.draw-card.is-ultra.is-ultra-wrap .draw-card__prompt {
+  display: -webkit-box;
+  white-space: normal;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.draw-card.is-ultra:focus-visible {
+  box-shadow:
+    0 0 0 calc(2.5px * var(--draw-scale)) var(--paper),
+    0 0 0 calc(4px * var(--draw-scale)) var(--highlight);
+}
+
+.draw-card__head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(6px * var(--draw-scale));
+  min-width: 0;
+}
+
+.draw-card__ordinal {
+  flex: none;
+  color: rgb(var(--ink-rgb) / 0.4);
+  font-size: calc(10px * var(--draw-scale));
+  line-height: 1;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+}
+
+.draw-card__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--draw-scale));
+  min-width: 0;
+  max-width: 100%;
+}
+
+.draw-card__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(3px * var(--draw-scale));
+  min-width: 0;
+  max-width: 100%;
+  padding: calc(2px * var(--draw-scale)) calc(5px * var(--draw-scale)) calc(2px * var(--draw-scale)) calc(4px * var(--draw-scale));
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.06);
+  color: rgb(var(--ink-rgb) / 0.58);
+  font-size: calc(9px * var(--draw-scale));
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.draw-card__pill--muted {
+  padding: calc(2px * var(--draw-scale)) calc(4px * var(--draw-scale));
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.42);
+  letter-spacing: 0.04em;
+}
+
+.draw-card__dot {
+  flex: none;
+  width: calc(4px * var(--draw-scale));
+  height: calc(4px * var(--draw-scale));
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.55;
+}
+
+.draw-card__prompt {
+  display: -webkit-box;
+  flex: none;
+  margin-top: calc(3px * var(--draw-scale));
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: rgb(var(--ink-rgb) / 0.88);
+  font-size: calc(11px * var(--draw-scale));
+  line-height: 1.16;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+}
+
+.draw-card__foot {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: calc(1px * var(--draw-scale));
+  min-height: 0;
+  margin-top: calc(3px * var(--draw-scale));
+  padding-top: calc(3px * var(--draw-scale));
+  overflow: hidden;
+  border-top: calc(1px * var(--draw-scale)) solid rgb(var(--ink-rgb) / 0.13);
+}
+
+.draw-card__foot-label {
+  flex: none;
+  color: rgb(var(--ink-rgb) / 0.42);
+  font-size: calc(8px * var(--draw-scale));
+  line-height: 1.1;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.draw-card__foot-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: rgb(var(--ink-rgb) / 0.64);
+  font-size: calc(10px * var(--draw-scale));
+  line-height: 1.25;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+}
+
+/* A two-line title keeps both lines visible and gives the summary one line so
+   the compact 92px plate never clips the title or the footer label. The class
+   is toggled on the prompt span directly to avoid a React render pass. */
+.draw-card__prompt.is-two-line-title + .draw-card__foot .draw-card__foot-text {
+  -webkit-line-clamp: 1;
+}
+
+.draw-card.is-expanded {
+  border-color: rgb(var(--ink-rgb) / 0.2);
+}
+
+.draw-card__expanded {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: calc(14px * var(--draw-scale));
+  height: calc(14px * var(--draw-scale));
+  border-radius: 50%;
+  background: rgb(var(--ink-rgb) / 0.07);
+  color: rgb(var(--ink-rgb) / 0.55);
+  font-size: calc(8px * var(--draw-scale));
+  line-height: 1;
+}

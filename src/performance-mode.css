@@ -1,0 +1,132 @@
+/* Aggressive profiling mode: disable non-essential motion, blur, hover work
+   and decorative layers so multi-node interactions can be measured cleanly. */
+
+.runtime-performance {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-top: 4px;
+  padding: 12px 0;
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.09);
+  border-bottom: 1px solid rgb(var(--ink-rgb) / 0.09);
+}
+
+.runtime-performance__hint {
+  margin: 3px 0 0;
+  color: rgb(var(--ink-rgb) / 0.46);
+  font-size: calc((10.5px) * var(--ui-font-scale, 1));
+  line-height: 1.4;
+}
+
+.performance-switch {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.62);
+  font: inherit;
+  font-size: calc((11px) * var(--ui-font-scale, 1));
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.performance-switch__track {
+  position: relative;
+  display: block;
+  width: 28px;
+  height: 16px;
+  border-radius: 999px;
+  background: rgb(var(--ink-rgb) / 0.16);
+  transition: background 0.16s ease;
+}
+
+.performance-switch__thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.28);
+  transform: translateX(0);
+  transition: transform 0.16s var(--archive-ease);
+}
+
+.performance-switch.is-on {
+  color: var(--live-ink);
+}
+
+.performance-switch.is-on .performance-switch__track {
+  background: var(--live);
+}
+
+.performance-switch.is-on .performance-switch__thumb {
+  transform: translateX(12px);
+}
+
+.performance-switch:focus-visible {
+  outline: 1px solid rgb(var(--node-ink) / 0.72);
+  outline-offset: 3px;
+}
+
+:root[data-performance-mode='on'] *,
+:root[data-performance-mode='on'] *::before,
+:root[data-performance-mode='on'] *::after {
+  animation: none !important;
+  transition: none !important;
+  scroll-behavior: auto !important;
+}
+
+:root[data-performance-mode='on'] * {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+:root[data-performance-mode='on'] .node-archive,
+:root[data-performance-mode='on'] .mobile-forest,
+:root[data-performance-mode='on'] .is-focus-open .node-archive,
+:root[data-performance-mode='on'] .is-focus-open .mobile-forest {
+  filter: none !important;
+}
+
+/* Remove purely decorative layers and continuous working-card overlays. */
+:root[data-performance-mode='on'] .veil,
+:root[data-performance-mode='on'] .task-art,
+:root[data-performance-mode='on'] .task-live {
+  display: none !important;
+}
+
+/* No hover lift / neighbor push physics in profiling mode. */
+:root[data-performance-mode='on'] .task-card.is-hot {
+  transform: none !important;
+}
+
+:root[data-performance-mode='on'] .task-card.is-hot::after {
+  opacity: 0 !important;
+}
+
+:root[data-performance-mode='on'] .task-anchor {
+  transform: translate(-50%, -50%) scale(1) !important;
+  translate: 0 0 !important;
+}
+
+:root[data-performance-mode='on'] .task-anchor.is-uncentered {
+  transform: scale(1) !important;
+}
+
+:root[data-performance-mode='on'] .task-card__plate {
+  background: rgb(var(--ink-rgb) / 0.08);
+}
+
+:root[data-performance-mode='on'] .task-summary {
+  background: rgb(var(--surface-rgb) / 0.98);
+}

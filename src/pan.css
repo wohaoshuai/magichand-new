@@ -32,3 +32,76 @@
 .node-archive.is-panning .task-card__plate {
   transition: none;
 }
+
+/* Moving state: map panning (drag, wheel, touch inertia) is the only state
+   where hover transitions, card springs and link stroke easing are disabled.
+   Once the camera settles, the normal stationary animations resume. */
+.node-archive.is-panning .task-anchor,
+.node-archive.is-panning .task-card,
+.node-archive.is-panning .task-card__plate,
+.node-archive.is-panning .node-link,
+.node-archive.is-panning .bloom-node,
+.node-archive.is-panning .task-add,
+.node-archive.is-panning .task-focus,
+.node-archive.is-panning .task-inspect,
+.node-archive.is-panning .mindmap-fold,
+.node-archive.is-panning .node-pill {
+  transition: none !important;
+  animation: none !important;
+}
+
+.node-archive.is-panning .task-card,
+.node-archive.is-panning .task-add,
+.node-archive.is-panning .task-focus,
+.node-archive.is-panning .task-inspect,
+.node-archive.is-panning .mindmap-fold {
+  pointer-events: none !important;
+}
+
+.node-archive.is-panning .task-card.is-hot {
+  transform: none !important;
+}
+
+/* Flatten hover growth and neighbor-push translate while moving. */
+.node-archive.is-panning .task-anchor.is-uncentered {
+  transform: scale(1) !important;
+  translate: 0 0 !important;
+}
+
+.node-archive.is-panning .task-anchor:not(.is-uncentered) {
+  transform: translate(-50%, -50%) scale(1) !important;
+  translate: 0 0 !important;
+}
+
+/* Remove working-card motion/raster layers while the canvas is moving. These
+   animations live on descendants/pseudo-elements, so the parent animation:none
+   rule above does not reach them. The static working pill/timing stays visible;
+   the scan/progress overlay returns once panning stops. */
+.node-archive.is-panning .task-live {
+  display: none !important;
+}
+
+.node-archive.is-panning .task-live__scan,
+.node-archive.is-panning .task-live__progress,
+.node-archive.is-panning .task-dot--running {
+  animation: none !important;
+  will-change: auto !important;
+}
+
+/* Composer focus / typing state: keep working cards static while the user
+   types so their infinite scan/progress/breathe animations cannot compete with
+   keystroke rendering. They resume immediately after the composer blurs. */
+html.is-composer-focused .task-live,
+html.is-text-entry-focused .task-live {
+  display: none !important;
+}
+
+html.is-composer-focused .task-live__scan,
+html.is-composer-focused .task-live__progress,
+html.is-composer-focused .task-dot--running,
+html.is-text-entry-focused .task-live__scan,
+html.is-text-entry-focused .task-live__progress,
+html.is-text-entry-focused .task-dot--running {
+  animation: none !important;
+  will-change: auto !important;
+}

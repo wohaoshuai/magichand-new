@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { Worker } from 'node:worker_threads'
 import type {
   ApprovalRequest,
   ForestState,
@@ -33,6 +34,72 @@ export const INTERRUPTED_ERROR =
 
 /** Default title for an empty tree before its first task names it. */
 export const NEW_TREE_TITLE = 'New tree'
+
+/** Background writer: stringify and disk I/O stay off the HTTP event loop. */
+const PERSIST_WORKER_SOURCE = `
+const { parentPort } = require('node:worker_threads')
+const fs = require('node:fs')
+let nodes = new Map()
+let order = []
+let sessions = []
+let revision = 0
+let integrationId
+let initialized = false
+parentPort.on('message', (job) => {
+  try {
+    if (job.type === 'init') {
+      const raw = JSON.parse(fs.readFileSync(job.sourceFile, 'utf8'))
+      const list = Array.isArray(raw.nodes) ? raw.nodes : []
+      nodes = new Map(list.map((node) => [node.id, node]))
+      order = list.map((node) => node.id)
+      sessions = Array.isArray(raw.sessions) ? raw.sessions : []
+      revision = raw.revision || 0
+      integrationId = raw.integrationId
+      initialized = true
+    } else if (job.type !== 'patch' || !initialized) {
+      parentPort.postMessage({ id: job.id, ok: false, error: 'Persist worker state missing.' })
+      return
+    }
+    sessions = job.sessions
+    for (const node of job.changedNodes || []) nodes.set(node.id, node)
+    for (const id of job.removedIds || []) nodes.delete(id)
+    order = job.nodeOrder || order
+    revision = job.revision
+    integrationId = job.integrationId
+    const payload = {
+      sessions,
+      nodes: order.map((id) => nodes.get(id)).filter(Boolean),
+      revision,
+      integrationId,
+    }
+    fs.writeFileSync(job.temp, JSON.stringify(payload))
+    parentPort.postMessage({ id: job.id, ok: true })
+  } catch (error) {
+    parentPort.postMessage({ id: job.id, ok: false, error: String(error) })
+  }
+})
+`
+
+interface PersistWorkerReply {
+  id: number
+  ok: boolean
+  error?: string
+}
+
+interface PersistInFlight {
+  id: number
+  version: number
+  generation: number
+  temp: string
+  snapshotNodes: Map<string, TaskNode>
+}
+
+/** Validate a client-generated optimistic id so it can be shared with the UI. */
+function clientGeneratedId(value: unknown, prefix: 'task' | 'sess'): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return new RegExp(`^${prefix}_[A-Za-z0-9-]{1,40}$`).test(trimmed) ? trimmed : null
+}
 
 /** True when a node was cut off by a local server restart rather than failing on its own. */
 export function isInterruptedNode(node: TaskNode): boolean {
@@ -67,6 +134,15 @@ export class ForestStore {
   private readonly file: string
   private readonly listeners = new Set<() => void>()
   private saveTimer: NodeJS.Timeout | null = null
+  private dataVersion = 0
+  private persistGeneration = 0
+  private persistSeq = 0
+  private persistWorker: Worker | null = null
+  private persistInFlight: PersistInFlight | null = null
+  private persistQueued = false
+  private persistIdleTimer: NodeJS.Timeout | null = null
+  private persistWorkerNodes: Map<string, TaskNode> | null = null
+  private diskPersistNodes: Map<string, TaskNode> | null = null
 
   constructor(file: string, runtime: RuntimeInfo, seed?: () => Pick<ForestState, 'sessions' | 'nodes'>) {
     this.file = file
@@ -125,6 +201,7 @@ export class ForestStore {
 
   private notify(): void {
     this.data.revision += 1
+    this.dataVersion += 1
     this.persistSoon()
     for (const listener of this.listeners) {
       try {
@@ -267,18 +344,193 @@ export class ForestStore {
   }
 
   private persistSoon(): void {
+    if (this.persistInFlight) {
+      this.persistQueued = true
+      return
+    }
     if (this.saveTimer) return
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null
+      this.startBackgroundPersist()
+    }, 500)
+    this.saveTimer.unref?.()
+  }
+
+  private ensurePersistWorker(): Worker | null {
+    if (this.persistWorker) return this.persistWorker
+    try {
+      const worker = new Worker(PERSIST_WORKER_SOURCE, { eval: true })
+      worker.unref()
+      worker.on('message', (message: PersistWorkerReply) => {
+        if (this.persistWorker === worker) this.finishBackgroundPersist(message)
+      })
+      worker.on('error', (error) => {
+        if (this.persistWorker === worker) this.handlePersistWorkerFailure(error)
+      })
+      worker.on('exit', (code) => {
+        if (this.persistWorker !== worker) return
+        this.persistWorker = null
+        if (this.persistInFlight) {
+          this.handlePersistWorkerFailure(new Error(`persist worker exited with code ${code}`))
+        }
+      })
+      this.persistWorker = worker
+      return worker
+    } catch (error) {
+      console.error('[magichand] could not start persist worker:', error)
+      return null
+    }
+  }
+
+  private clearPersistIdle(): void {
+    if (this.persistIdleTimer) {
+      clearTimeout(this.persistIdleTimer)
+      this.persistIdleTimer = null
+    }
+  }
+
+  private schedulePersistIdleDispose(): void {
+    if (this.persistIdleTimer || !this.persistWorker) return
+    this.persistIdleTimer = setTimeout(() => {
+      this.persistIdleTimer = null
+      this.disposePersistWorker()
+    }, 1500)
+    this.persistIdleTimer.unref?.()
+  }
+
+  private startBackgroundPersist(): void {
+    if (this.persistInFlight) {
+      this.persistQueued = true
+      return
+    }
+    this.clearPersistIdle()
+    const worker = this.ensurePersistWorker()
+    if (!worker) {
+      this.handlePersistWorkerFailure(new Error('Persist worker unavailable.'))
+      return
+    }
+    const id = (this.persistSeq += 1)
+    const temp = `${this.file}.${process.pid}.${id}.async.tmp`
+    const order = this.data.nodes.map((node) => node.id)
+    const workerKnown = this.persistWorkerNodes !== null
+    // If the worker was disposed while idle, it loads the last persisted file
+    // off-main and then applies this diff; the main thread only clones changed
+    // nodes instead of the whole multi-megabyte forest.
+    const baseNodes =
+      (workerKnown ? this.persistWorkerNodes : this.diskPersistNodes) ??
+      new Map<string, TaskNode>()
+    const nextNodes = new Map<string, TaskNode>()
+    const changedNodes: TaskNode[] = []
+    for (const node of this.data.nodes) {
+      nextNodes.set(node.id, node)
+      if (baseNodes.get(node.id) !== node) changedNodes.push(node)
+    }
+    const removedIds: string[] = []
+    for (const nodeId of baseNodes.keys()) {
+      if (!nextNodes.has(nodeId)) removedIds.push(nodeId)
+    }
+    const job: Record<string, unknown> = {
+      id,
+      temp,
+      type: workerKnown ? 'patch' : 'init',
+      ...(workerKnown ? {} : { sourceFile: this.file }),
+      sessions: this.data.sessions,
+      changedNodes,
+      removedIds,
+      nodeOrder: order,
+      revision: this.data.revision,
+      integrationId: this.data.runtime.integrationId,
+    }
+    this.persistWorkerNodes = nextNodes
+    this.persistInFlight = {
+      id,
+      version: this.dataVersion,
+      generation: this.persistGeneration,
+      temp,
+      snapshotNodes: nextNodes,
+    }
+    try {
+      worker.postMessage(job)
+    } catch (error) {
+      this.persistInFlight = null
+      this.handlePersistWorkerFailure(error)
+    }
+  }
+
+  private cleanupTemp(temp: string): void {
+    try {
+      fs.rmSync(temp, { force: true })
+    } catch {
+      // Best effort; a stale temp file is harmless.
+    }
+  }
+
+  private disposePersistWorker(): void {
+    this.clearPersistIdle()
+    const worker = this.persistWorker
+    this.persistWorker = null
+    this.persistWorkerNodes = null
+    if (!worker) return
+    try {
+      worker.removeAllListeners()
+      void worker.terminate()
+    } catch {
+      // The worker already exited.
+    }
+  }
+
+  private finishBackgroundPersist(reply: PersistWorkerReply): void {
+    const job = this.persistInFlight
+    if (!job || reply.id !== job.id) return
+    this.persistInFlight = null
+    if (!reply.ok) {
+      console.error('[magichand] persist worker failed:', reply.error)
+      this.cleanupTemp(job.temp)
+      this.disposePersistWorker()
+    } else if (job.generation !== this.persistGeneration) {
+      // An explicit sync persist already wrote a newer snapshot.
+      this.cleanupTemp(job.temp)
+    } else {
+      try {
+        fs.renameSync(job.temp, this.file)
+        this.diskPersistNodes = job.snapshotNodes
+      } catch (error) {
+        console.error('[magichand] could not replace state file:', error)
+        this.cleanupTemp(job.temp)
+      }
+    }
+    const needsAnother = this.persistQueued || this.dataVersion !== job.version
+    this.persistQueued = false
+    if (needsAnother) this.persistSoon()
+    else this.schedulePersistIdleDispose()
+  }
+
+  private handlePersistWorkerFailure(error: unknown): void {
+    console.error('[magichand] background persistence failed:', error)
+    this.disposePersistWorker()
+    const job = this.persistInFlight
+    this.persistInFlight = null
+    this.persistQueued = false
+    if (job) this.cleanupTemp(job.temp)
+    // Rare fallback: keep durability even if the worker cannot start.
+    try {
       this.persist()
-    }, 80)
+    } catch (persistError) {
+      console.error('[magichand] fallback persist failed:', persistError)
+    }
   }
 
   persist(): void {
+    this.persistGeneration += 1
+    this.persistQueued = false
     if (this.saveTimer) {
       clearTimeout(this.saveTimer)
       this.saveTimer = null
     }
+    const job = this.persistInFlight
+    this.persistInFlight = null
+    if (job) this.cleanupTemp(job.temp)
+    this.disposePersistWorker()
     const payload = {
       sessions: this.data.sessions,
       nodes: this.data.nodes,
@@ -288,6 +540,7 @@ export class ForestStore {
     const temp = `${this.file}.${process.pid}.tmp`
     fs.writeFileSync(temp, `${JSON.stringify(payload, null, 2)}\n`)
     fs.renameSync(temp, this.file)
+    this.diskPersistNodes = new Map(this.data.nodes.map((node) => [node.id, node]))
   }
 
   setRuntime(patch: Partial<RuntimeInfo>): void {
@@ -376,6 +629,8 @@ export class ForestStore {
     mode: 'inherit' | 'new' | 'queue'
     sessionId?: string | null
     references?: ReferenceFile[]
+    nodeId?: string
+    clientSessionId?: string
   }): { session: SessionRecord; node: TaskNode } {
     const prompt = input.prompt.trim()
     if (!prompt) throw new HttpError(400, 'Prompt cannot be empty.')
@@ -398,8 +653,17 @@ export class ForestStore {
         session.title = deriveSessionTitle(prompt)
       }
     } else {
+      let sessionId = `sess_${randomUUID().slice(0, 12)}`
+      if (input.clientSessionId !== undefined) {
+        const requested = clientGeneratedId(input.clientSessionId, 'sess')
+        if (!requested) throw new HttpError(400, 'Invalid client session id.')
+        if (this.data.sessions.some((item) => item.id === requested)) {
+          throw new HttpError(409, 'Tree id already exists.')
+        }
+        sessionId = requested
+      }
       session = {
-        id: `sess_${randomUUID().slice(0, 12)}`,
+        id: sessionId,
         dshSessionId: `session-${randomUUID()}`,
         title: deriveSessionTitle(prompt),
         createdAt: now,
@@ -415,8 +679,17 @@ export class ForestStore {
           (item.status === 'queued' || item.status === 'running'))
       : undefined
     const previous = blocker ?? this.latestTaskNode(session.id)
+    let nodeId = `task_${randomUUID().slice(0, 12)}`
+    if (input.nodeId !== undefined) {
+      const requested = clientGeneratedId(input.nodeId, 'task')
+      if (!requested) throw new HttpError(400, 'Invalid client node id.')
+      if (this.data.nodes.some((item) => item.id === requested)) {
+        throw new HttpError(409, 'Node id already exists.')
+      }
+      nodeId = requested
+    }
     const node: TaskNode = {
-      id: `task_${randomUUID().slice(0, 12)}`,
+      id: nodeId,
       sessionId: session.id,
       parentId: previous?.id ?? null,
       ...(blocker ? { queueAfterId: blocker.id } : {}),

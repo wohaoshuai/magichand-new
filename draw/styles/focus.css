@@ -1,0 +1,470 @@
+/* Magic Hand Draw — focus styles. Edit this partial independently of other draw surfaces. */
+/* ---------- focus dialog ---------- */
+
+/* ---------- detail focus overlay (Magic Hand morph, 130% default scale) ---------- */
+
+.draw-focus-layer {
+  --draw-focus-scale: 1.3;
+  position: fixed;
+  inset: 0;
+  z-index: 100000;
+  background: transparent;
+  pointer-events: none;
+}
+
+.draw-focus-hit {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+  cursor: zoom-out;
+  pointer-events: auto;
+}
+
+.draw-focus-figure {
+  position: fixed;
+  z-index: 2;
+  overflow: hidden;
+  border-radius: var(--node-radius);
+  background: var(--surface);
+  color: var(--ink);
+  transform: translateZ(0);
+  pointer-events: auto;
+  user-select: text;
+  will-change: left, top, width, height;
+  transition:
+    left 0.72s var(--archive-ease),
+    top 0.72s var(--archive-ease),
+    width 0.72s var(--archive-ease),
+    height 0.72s var(--archive-ease),
+    border-radius 0.72s var(--archive-ease),
+    box-shadow 0.4s var(--archive-ease),
+    opacity 0.3s var(--archive-ease);
+}
+
+.draw-focus-figure.is-open {
+  border-radius: calc(7px * var(--draw-focus-scale));
+  box-shadow: 0 28px 90px -48px rgba(0, 0, 0, 0.32);
+}
+
+.draw-focus-figure.is-closing {
+  opacity: 0.15;
+  transition:
+    left 0.46s var(--archive-ease),
+    top 0.46s var(--archive-ease),
+    width 0.46s var(--archive-ease),
+    height 0.46s var(--archive-ease),
+    border-radius 0.46s var(--archive-ease),
+    opacity 0.46s var(--archive-ease);
+}
+
+.draw-focus-info {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: calc(28px * var(--draw-focus-scale)) calc(34px * var(--draw-focus-scale))
+    calc(44px * var(--draw-focus-scale));
+  background: var(--surface);
+  color: var(--ink);
+  opacity: 0;
+  transform: translateX(14px);
+  transition:
+    opacity 0.26s var(--archive-ease),
+    transform 0.38s var(--archive-ease);
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--ink-rgb) / 0.16) transparent;
+}
+
+.draw-focus-figure.is-open .draw-focus-info {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.29s, 0.25s;
+}
+
+.draw-focus-figure.is-closing .draw-focus-info {
+  opacity: 0;
+  transition-duration: 0.14s;
+  transition-delay: 0s;
+}
+
+.draw-focus-info::-webkit-scrollbar {
+  width: 8px;
+}
+
+.draw-focus-info::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background: rgb(var(--ink-rgb) / 0.16);
+  background-clip: padding-box;
+}
+
+.draw-focus-info__inner {
+  width: 100%;
+  max-width: calc(760px * var(--draw-focus-scale));
+  margin: 0 auto;
+}
+
+.draw-focus-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: calc(8px * var(--draw-focus-scale));
+  margin-bottom: calc(12px * var(--draw-focus-scale));
+  color: rgb(var(--ink-rgb) / 0.48);
+  font-family: var(--mono);
+  font-size: calc(9.5px * var(--draw-focus-scale));
+  line-height: calc(14px * var(--draw-focus-scale));
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.draw-focus-meta__sep {
+  opacity: 0.4;
+}
+
+.draw-focus-meta__count {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+}
+
+.draw-focus-badge {
+  padding: 1px 7px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.14);
+  border-radius: 999px;
+  font-size: calc(8px * var(--draw-focus-scale));
+  letter-spacing: 0.04em;
+  color: rgb(var(--ink-rgb) / 0.5);
+}
+
+.draw-focus-title {
+  margin: 0 0 calc(14px * var(--draw-focus-scale));
+  font-size: calc(25px * var(--draw-focus-scale));
+  line-height: 1.13;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  text-wrap: balance;
+}
+
+.draw-focus-summary {
+  max-width: calc(680px * var(--draw-focus-scale));
+  margin: 0 0 calc(6px * var(--draw-focus-scale));
+  color: rgb(var(--ink-rgb) / 0.66);
+  font-size: calc(13px * var(--draw-focus-scale));
+  line-height: 1.55;
+}
+
+.draw-focus-sections {
+  display: flex;
+  flex-direction: column;
+}
+
+.draw-focus-section {
+  min-width: 0;
+  margin-top: calc(14px * var(--draw-focus-scale));
+  padding-top: calc(12px * var(--draw-focus-scale));
+  border-top: 1px solid rgb(var(--ink-rgb) / 0.1);
+}
+
+.draw-focus-section h3 {
+  margin: 0 0 calc(8px * var(--draw-focus-scale));
+  color: rgb(var(--ink-rgb) / 0.42);
+  font-family: var(--mono);
+  font-size: calc(9.5px * var(--draw-focus-scale));
+  line-height: calc(13px * var(--draw-focus-scale));
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.draw-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(6px * var(--draw-focus-scale));
+  margin: 0;
+  padding: 0 0 0 calc(18px * var(--draw-focus-scale));
+  color: rgb(var(--ink-rgb) / 0.82);
+  font-size: calc(13px * var(--draw-focus-scale));
+  line-height: 1.58;
+  overflow-wrap: anywhere;
+}
+
+.draw-list li::marker {
+  color: rgb(var(--ink-rgb) / 0.32);
+}
+
+.draw-permissions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(14px * var(--draw-focus-scale)) calc(26px * var(--draw-focus-scale));
+}
+
+.draw-permission-group {
+  min-width: 0;
+}
+
+.draw-permission-group h4 {
+  display: flex;
+  align-items: center;
+  gap: calc(6px * var(--draw-focus-scale));
+  margin: 0 0 calc(5px * var(--draw-focus-scale));
+  color: rgb(var(--ink-rgb) / 0.58);
+  font-family: var(--mono);
+  font-size: calc(9px * var(--draw-focus-scale));
+  font-weight: 650;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.draw-permission-mark {
+  flex: 0 0 auto;
+  width: calc(6px * var(--draw-focus-scale));
+  height: calc(6px * var(--draw-focus-scale));
+  border-radius: 50%;
+  background: rgb(var(--ink-rgb) / 0.34);
+}
+
+.draw-permission-group.is-read .draw-permission-mark {
+  background: #4a6fa5;
+}
+
+.draw-permission-group.is-write .draw-permission-mark {
+  background: var(--live);
+}
+
+.draw-permission-group.is-deny .draw-permission-mark {
+  background: var(--error);
+}
+
+/* Action bar above the focused figure. */
+.draw-focus-bar {
+  position: fixed;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  height: calc(32px * var(--draw-focus-scale));
+  opacity: 0;
+  transform: translateY(-4px);
+  pointer-events: auto;
+  transition:
+    opacity 0.25s var(--archive-ease),
+    transform 0.3s var(--archive-ease);
+}
+
+.draw-focus-layer.is-open .draw-focus-bar {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.08s;
+}
+
+.draw-focus-layer.is-closing .draw-focus-bar {
+  opacity: 0;
+  transform: translateY(-4px);
+  transition-duration: 0.14s;
+}
+
+.draw-focus-bar__context {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: calc(12.5px * var(--draw-focus-scale));
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.draw-focus-bar__graph {
+  flex: 0 1 auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 500;
+}
+
+.draw-focus-bar__slash {
+  flex: none;
+  color: rgb(var(--ink-rgb) / 0.25);
+}
+
+.draw-focus-bar__node {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 2px 8px;
+  border: 1px solid rgb(var(--ink-rgb) / 0.16);
+  border-radius: 6px;
+  color: rgb(var(--ink-rgb) / 0.72);
+  font-size: calc(10px * var(--draw-focus-scale));
+  line-height: 1.35;
+}
+
+.draw-focus-bar__actions {
+  display: flex;
+  align-items: center;
+  gap: calc(16px * var(--draw-focus-scale));
+  flex: none;
+}
+
+.draw-focus-copy {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(5px * var(--draw-focus-scale));
+  padding: 4px 0;
+  border: 0;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.64);
+  font: inherit;
+  font-size: calc(12px * var(--draw-focus-scale));
+  line-height: calc(16px * var(--draw-focus-scale));
+  letter-spacing: 0.01em;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-thickness: 0.5px;
+  cursor: pointer;
+  transition: color 0.2s var(--archive-ease);
+}
+
+.draw-focus-copy:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.draw-focus-copy:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.draw-focus-copy:focus-visible,
+.draw-focus-close:focus-visible {
+  outline: 1px solid rgb(var(--ink-rgb) / 0.45);
+  outline-offset: 4px;
+  border-radius: 6px;
+}
+
+.draw-focus-close {
+  display: grid;
+  place-items: center;
+  width: calc(30px * var(--draw-focus-scale));
+  height: calc(30px * var(--draw-focus-scale));
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: rgb(var(--ink-rgb) / 0.7);
+  cursor: pointer;
+  transition:
+    color 0.2s var(--archive-ease),
+    background 0.2s var(--archive-ease);
+}
+
+.draw-focus-close:hover {
+  color: var(--ink);
+  background: rgb(var(--ink-rgb) / 0.055);
+}
+
+.draw-focus-close svg {
+  width: calc(18px * var(--draw-focus-scale));
+  height: calc(18px * var(--draw-focus-scale));
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+/* Sibling rail below the figure, mirroring the main page's focus rail. */
+.draw-focus-rail {
+  position: fixed;
+  z-index: 3;
+  display: flex;
+  gap: calc(8px * var(--draw-focus-scale));
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(7px);
+  pointer-events: auto;
+  transition:
+    opacity 0.25s var(--archive-ease),
+    transform 0.35s var(--archive-ease);
+}
+
+.draw-focus-layer.is-open .draw-focus-rail {
+  opacity: 1;
+  transform: none;
+  transition-delay: 0.26s, 0.22s;
+}
+
+.draw-focus-layer.is-closing .draw-focus-rail {
+  opacity: 0;
+  transition-duration: 0.12s;
+  transition-delay: 0s;
+}
+
+.draw-focus-rail__tile {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  flex: none;
+  width: calc(84px * var(--draw-focus-scale));
+  height: calc(66px * var(--draw-focus-scale));
+  padding: calc(8px * var(--draw-focus-scale));
+  overflow: hidden;
+  border: 1px solid rgb(var(--ink-rgb) / 0.12);
+  border-radius: calc(3px * var(--draw-focus-scale));
+  background: rgb(var(--surface-rgb) / 0.94);
+  color: rgb(var(--ink-rgb) / 0.72);
+  font: inherit;
+  font-size: calc(9px * var(--draw-focus-scale));
+  line-height: 1.35;
+  letter-spacing: 0.015em;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    border-color 0.16s var(--archive-ease),
+    background 0.16s var(--archive-ease),
+    color 0.16s var(--archive-ease);
+}
+
+button.draw-focus-rail__tile:hover {
+  border-color: rgb(var(--ink-rgb) / 0.3);
+  background: var(--surface);
+  color: var(--ink);
+}
+
+.draw-focus-rail__tile.is-id {
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  width: calc(74px * var(--draw-focus-scale));
+  cursor: default;
+}
+
+.draw-focus-rail__kicker {
+  color: rgb(var(--ink-rgb) / 0.4);
+  font-family: var(--mono);
+  font-size: calc(8px * var(--draw-focus-scale));
+  line-height: 1.35;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.draw-focus-rail__big {
+  color: var(--ink);
+  font-size: calc(18px * var(--draw-focus-scale));
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+  font-variant-numeric: tabular-nums;
+}
+
+.draw-focus-rail__text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  word-break: break-word;
+}
+

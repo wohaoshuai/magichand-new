@@ -99,4 +99,40 @@ describe('focus activity reasons', () => {
       reason,
     })
   })
+
+  it('keeps tool output, errors and distinct thinking steps', () => {
+    const log = focusActivityLog([
+      {
+        id: 'r1',
+        kind: 'step',
+        name: 'reasoning',
+        detail: 'first idea',
+        reason: 'first idea',
+        at: '2026-01-01T00:00:00.000Z',
+      },
+      {
+        id: 'r2',
+        kind: 'step',
+        name: 'reasoning',
+        detail: 'second idea',
+        reason: 'second idea',
+        at: '2026-01-01T00:00:01.000Z',
+      },
+      {
+        id: 'call_1',
+        kind: 'tool',
+        name: 'bash',
+        detail: 'npm test',
+        reason: 'second idea',
+        output: '3 tests failed',
+        failed: true,
+        at: '2026-01-01T00:00:02.000Z',
+      },
+    ])
+    expect(log.map((item) => item.action)).toEqual(['Running tests', 'Thinking', 'Thinking'])
+    expect(log[0]).toMatchObject({ output: '3 tests failed', failed: true, reason: 'second idea' })
+    expect(log[1].reason).toBeUndefined()
+    expect(log[2]).toMatchObject({ reason: 'first idea' })
+    expect(log.filter((item) => item.action === 'Thinking')).toHaveLength(2)
+  })
 })

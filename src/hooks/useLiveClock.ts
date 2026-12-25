@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
+import { subscribeLiveClock } from '../lib/live-clock'
 
 /**
- * A ticking clock for live working-time displays. Nothing is scheduled while
- * `enabled` is false, so idle cards with no running task do not re-render.
+ * React state wrapper around the shared live clock. Prefer this for small or
+ * infrequent panels; high-frequency surfaces such as working cards should use
+ * useLiveDomClock so ticking does not trigger React commits.
  */
 export function useLiveClock(enabled = true, intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now())
@@ -10,8 +12,7 @@ export function useLiveClock(enabled = true, intervalMs = 1000): number {
   useEffect(() => {
     if (!enabled) return
     setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), intervalMs)
-    return () => window.clearInterval(timer)
+    return subscribeLiveClock(intervalMs, setNow)
   }, [enabled, intervalMs])
 
   return now

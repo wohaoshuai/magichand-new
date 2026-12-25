@@ -6,6 +6,8 @@
  * clock, and a future canvas/WebGL renderer can reuse them unchanged.
  */
 
+import { isPerformanceMode } from './performance-mode'
+
 export type Vec2 = { x: number; y: number }
 export type Rect = { left: number; top: number; width: number; height: number }
 
@@ -33,6 +35,9 @@ export const SPRING_GROW_DOWN: SpringConfig = { stiffness: 300, damping: 26, mas
 export const SPRING_PUSH: SpringConfig = { stiffness: 230, damping: 22, mass: 1 }
 export const SPRING_RETURN: SpringConfig = { stiffness: 110, damping: 17, mass: 1 }
 
+/** A new card starts already partly bloomed (visible near its parent) and springs home. */
+export const QUICK_BLOOM_START = 0.28
+
 export const bloomDelay = (rank: number, quick = false): number =>
   quick
     ? 0.04 + 0.012 * Math.min(Math.max(rank, 0), 4)
@@ -42,27 +47,41 @@ export interface CardEntrance {
   from: number
   delay: number
   immediate: boolean
+  /** True for the short, local entrance used when a card is added live. */
+  quick: boolean
 }
 
 /**
- * Cards added after the initial bloom, and cards opened by a direct locate,
- * must be readable in their very first painted frame. Animating them in from
- * opacity 0 / a tiny scale while the camera glides to them leaves the canvas
- * blank until the main thread gets around to the entrance frames.
+ * Initial cards use the slow staggered bloom. Newly added cards get a fast,
+ * local rise-in that is readable from its first frame (never an empty canvas),
+ * while direct-located layers still paint fully settled immediately. Tree size
+ * does not change the initial load cadence.
  */
 export function cardEntrance(
   rank: number,
   { quickEnter = false, skipEntrance = false } = {},
 ): CardEntrance {
-  const settled = quickEnter || skipEntrance
+  if (skipEntrance) {
+    return { from: 1, delay: 0, immediate: true, quick: false }
+  }
+  if (quickEnter) {
+    return { from: QUICK_BLOOM_START, delay: 0, immediate: false, quick: true }
+  }
+  // Every initial tree load uses the same staggered bloom, whether the tree has
+  // five cards or several hundred.
   return {
-    from: settled ? 1 : 0,
-    delay: settled ? 0 : bloomDelay(rank),
-    immediate: settled,
+    from: 0,
+    delay: bloomDelay(rank),
+    immediate: false,
+    quick: false,
   }
 }
 
 export const growForWidth = (width: number): number => Math.max(1.12, 196 / width)
+/** Shared cap so small and large trees use the same hover zoom scale. */
+export const HOVER_GROW_MAX = 1.06
+export const hoverGrowForWidth = (width: number): number =>
+  Math.min(growForWidth(width), HOVER_GROW_MAX)
 
 export const cardMass = (width: number, height: number): number =>
   0.6 + Math.min(0.7, (width * height) / 24000)
@@ -190,22 +209,29 @@ export function focusTargetRect(
     }
   }
   // Leave enough room for the action bar above and the status rail below,
-  // while giving long results a comfortable reading pane instead of a small
-  // fixed box that cuts them off early.
+  // including when the UI/text scale grows, while giving long results a
+  // comfortable reading pane instead of cutting content/rail off at the bottom.
   const ratio = 1.55
   const safeScale = clamp(scale, 0.7, 2)
-  const maxHeight = Math.max(320, viewportHeight - 168)
+  const minTop = Math.max(92, 44 + 40 * Math.min(safeScale, 1.5))
+  const railHeight = 66 * Math.min(safeScale, 1.35)
+  const railGap = 16 * Math.min(safeScale, 1.25)
+  const bottomReserve = railGap + railHeight + 12
+  const maxHeight = Math.max(320, viewportHeight - minTop - bottomReserve)
   const width = Math.min(1120 * safeScale, viewportWidth - 72, maxHeight * ratio)
   const height = width / ratio
+  const availableBottom = viewportHeight - bottomReserve
+  const top = Math.max(minTop, (minTop + availableBottom - height) / 2)
   return {
     left: (viewportWidth - width) / 2,
-    top: Math.max(92, (viewportHeight - height) / 2 - 6),
+    top,
     width,
     height,
   }
 }
 
 export function prefersReducedMotion(): boolean {
+  if (isPerformanceMode()) return true
   return (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&

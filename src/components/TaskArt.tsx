@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { memo, type CSSProperties } from 'react'
 import type { TaskNode } from '../../shared/types'
 
 interface Palette {
@@ -62,7 +62,7 @@ interface TaskArtProps {
  * seeds a restrained paper/marker cover, so the forest works offline and new
  * tasks get a stable, recognisable cover immediately.
  */
-export function TaskArt({ node, index, variant = 'card' }: TaskArtProps) {
+export const TaskArt = memo(function TaskArt({ node, index, variant = 'card' }: TaskArtProps) {
   const seed = hashString(node.id)
   const palette = PALETTES[seed % PALETTES.length]
   const random = seeded(seed ^ (index + 11))
@@ -175,3 +175,4 @@ export function TaskArt({ node, index, variant = 'card' }: TaskArtProps) {
     </div>
   )
 }
+)

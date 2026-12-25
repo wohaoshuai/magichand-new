@@ -21,7 +21,7 @@ import { latestTask } from '../lib/format'
 import { filterNodes, isNodeFilterActive, type NodeFilterState } from '../lib/node-filter'
 import { descendantCounts, foldedDescendants } from '../lib/mindmap'
 import { isPrintedNote } from '../../shared/node-kind'
-import { growForWidth, prefersReducedMotion, type Vec2 } from '../lib/motion'
+import { hoverGrowForWidth, prefersReducedMotion, type Vec2 } from '../lib/motion'
 import { useNewNodeIds } from '../hooks/useNewNodeIds'
 import { createBloomLayoutCache, type BloomLayoutCache } from '../lib/layout-cache'
 import { BloomLink, type LinkTone } from './BloomLink'
@@ -79,6 +79,8 @@ const STILL_RELAX: RelaxTarget = { dx: 0, dy: 0, grow: 1 }
 const MAX_HOVER_NEIGHBORS = 24
 // Bound simultaneous springs and compositor layers independently of filter size.
 const LARGE_TREE_SIZE = 200
+/** Brief leave grace so tiny cursor jitter does not cancel/restart hover springs. */
+const HOVER_LEAVE_BUFFER_MS = 120
 const NODE_STAGGER_MS = 14
 const NODE_STAGGER_MAX_STEPS = 10
 /** Links reappear once gliding cards have essentially settled. */
@@ -162,7 +164,31 @@ function BloomLayerComponent({
   onToggleFold,
 }: BloomLayerProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const hoveredIdRef = useRef<string | null>(null)
+  hoveredIdRef.current = hoveredId
+  const hoverLeaveTimerRef = useRef<number | null>(null)
+  const cancelHoverLeave = useCallback(() => {
+    if (hoverLeaveTimerRef.current !== null) {
+      window.clearTimeout(hoverLeaveTimerRef.current)
+      hoverLeaveTimerRef.current = null
+    }
+  }, [])
+  const clearHoverNow = useCallback(() => {
+    cancelHoverLeave()
+    hoveredIdRef.current = null
+    setHoveredId(null)
+  }, [cancelHoverLeave])
+  const handleHover = useCallback(
+    (id: string) => {
+      cancelHoverLeave()
+      if (hoveredIdRef.current === id) return
+      hoveredIdRef.current = id
+      setHoveredId(id)
+    },
+    [cancelHoverLeave],
+  )
   const [addingId, setAddingId] = useState<string | null>(null)
+  const layerRef = useRef<HTMLDivElement>(null)
   const nodeRefs = useRef(new Map<string, HTMLDivElement>())
   const nodeAnimations = useRef(new Map<string, Animation>())
   const previousSlots = useRef(new Map<string, Point>())
@@ -275,6 +301,11 @@ function BloomLayerComponent({
     sessionY,
   ])
 
+  // Large trees keep the same load bloom as smaller trees; only hover growth
+  // is subtler on dense maps.
+  const denseTree =
+    bloomGeometry.visibleNodes.length > 140 || bloomGeometry.mountedNodes.length > 160
+
   // Hide links while a filter change repositions cards, then fade them back in
   // once the gliding cards have settled. Keeping the SVG mounted preserves the
   // links' entrance springs while avoiding per-frame path repaints during the
@@ -339,9 +370,30 @@ function BloomLayerComponent({
   }, [bloomGeometry.filterIds, foldHiddenIds, nodes])
 
   useEffect(() => {
-    if (hoveredId && invisibleIds.has(hoveredId)) setHoveredId(null)
+    const canvas = layerRef.current?.closest('.node-archive')
+    if (!canvas) return
+    const onPanState = () => {
+      // Clear on both edges: panning must not leave hover active, and a
+      // pending leave timer must not fire into a later gesture.
+      clearHoverNow()
+    }
+    canvas.addEventListener('magichand:canvas-pan', onPanState)
+    return () => canvas.removeEventListener('magichand:canvas-pan', onPanState)
+  }, [clearHoverNow])
+
+  useEffect(() => {
+    return () => {
+      if (hoverLeaveTimerRef.current !== null) {
+        window.clearTimeout(hoverLeaveTimerRef.current)
+        hoverLeaveTimerRef.current = null
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (hoveredId && invisibleIds.has(hoveredId)) clearHoverNow()
     if (addingId && invisibleIds.has(addingId)) setAddingId(null)
-  }, [addingId, hoveredId, invisibleIds])
+  }, [addingId, clearHoverNow, hoveredId, invisibleIds])
 
   // Keep filtered-out cards out of keyboard tab order. Direct tabIndex updates
   // avoid re-rendering every hidden TaskCard just to toggle a button attribute.
@@ -515,18 +567,28 @@ function BloomLayerComponent({
   const relaxFor = (node: TaskNode, slot: ScaledSlot): RelaxTarget => {
     if (!anyHover || !hoveredId) return STILL_RELAX
     if (node.id === hoveredId) {
-      return { dx: 0, dy: 0, grow: growForWidth(slot.w / scale) }
+      return { dx: 0, dy: 0, grow: hoverGrowForWidth(slot.w / scale) }
     }
     const push = hoverNeighbors?.get(node.id)
     if (!push) return STILL_RELAX
     return { dx: push.dx, dy: push.dy, grow: 1 }
   }
 
-  const handleLeave = useCallback((id: string, related: EventTarget | null) => {
-    const stillInCard =
-      related instanceof Element && related.closest('.task-card') !== null
-    if (!stillInCard) setHoveredId((current) => (current === id ? null : current))
-  }, [])
+  const handleLeave = useCallback(
+    (id: string, related: EventTarget | null) => {
+      const stillInCard =
+        related instanceof Element && related.closest('.task-card') !== null
+      if (stillInCard || hoveredIdRef.current !== id) return
+      cancelHoverLeave()
+      hoverLeaveTimerRef.current = window.setTimeout(() => {
+        hoverLeaveTimerRef.current = null
+        if (hoveredIdRef.current !== id) return
+        hoveredIdRef.current = null
+        setHoveredId(null)
+      }, HOVER_LEAVE_BUFFER_MS)
+    },
+    [cancelHoverLeave],
+  )
 
   const handleAdd = useCallback((targetNode: TaskNode) => {
     setAddingId((current) =>
@@ -534,6 +596,10 @@ function BloomLayerComponent({
     )
   }, [])
 
+  // Give each wrapper a box slightly larger than its card so
+  // `content-visibility: auto` can skip offscreen cards without clipping hover
+  // growth, neighbor push, corner buttons or the locate ring.
+  const nodeBleed = Math.max(48, Math.ceil(160 * scale))
   const nodeRefSetters = useRef(
     new Map<string, (element: HTMLDivElement | null) => void>(),
   )
@@ -561,7 +627,8 @@ function BloomLayerComponent({
 
   return (
     <div
-      className={`bloom-layer ${exiting ? 'is-exiting' : ''}`}
+      ref={layerRef}
+      className={`bloom-layer ${exiting ? 'is-exiting' : ''}${denseTree ? ' is-dense' : ''}`}
       style={layerStyle}
       data-layer-session={session.id}
       aria-hidden={exiting || undefined}
@@ -648,7 +715,10 @@ function BloomLayerComponent({
         // TaskCard renders inside a zero-size wrapper placed at the card's
         // center. Giving it wrapper-relative coordinates keeps its existing
         // parent-to-slot bloom entrance unchanged.
-        const source: Vec2 = { x: sourceAbs.x - slot.x, y: sourceAbs.y - slot.y }
+        const source: Vec2 = {
+          x: sourceAbs.x - slot.x + nodeBleed,
+          y: sourceAbs.y - slot.y + nodeBleed,
+        }
         const descendants =
           foldsEnabled && foldableIds.has(node.id)
             ? descendantCountById.get(node.id) ?? 0
@@ -669,12 +739,15 @@ function BloomLayerComponent({
             }`}
             style={
               {
-                left: slot.x,
-                top: slot.y,
+                left: slot.x - slot.w / 2 - nodeBleed,
+                top: slot.y - slot.h / 2 - nodeBleed,
+                width: slot.w + nodeBleed * 2,
+                height: slot.h + nodeBleed * 2,
                 zIndex: hidden ? 0 : hovered ? 20 : 1,
                 '--flow-node-delay': `${delay}ms`,
                 '--bloom-card-w': `${slot.w}px`,
                 '--bloom-card-h': `${slot.h}px`,
+                '--bloom-node-bleed': `${nodeBleed}px`,
               } as CSSProperties
             }
             aria-hidden={hidden || undefined}
@@ -688,12 +761,13 @@ function BloomLayerComponent({
               height={slot.h}
               textScale={scale}
               source={source}
-              target={{ x: 0, y: 0 }}
+              target={{ x: nodeBleed, y: nodeBleed }}
+              centered={false}
               rank={bloomGeometry.fullRanks[node.id] ?? 0}
               hovered={hovered}
               anyHover={cardAnyHover}
               relax={relax}
-              onHover={setHoveredId}
+              onHover={handleHover}
               onLeave={handleLeave}
               onOpen={onOpen}
               onInspect={onInspect}

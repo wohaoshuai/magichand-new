@@ -155,21 +155,15 @@
 
 /* ------------------------------------------------- flow filter transitions */
 
-/* Cards stay mounted inside a zero-size wrapper placed at their slot centre.
-   Filtering slides active cards to the compact layout while the remaining
-   cards fade in place, so turning the filter on or off always animates
-   instead of snapping or replaying the original bloom entrance. */
-/* Keep filter toggles cheap to composite in Chrome. Cards only fade their
-   opacity in place: no scale transform and no `visibility` transition (both
-   forced extra raster work / main-thread animation ticks across every hidden
-   card). Hidden cards stay `aria-hidden` and are removed from tab order in JS
-   instead of toggling `inert` on the wrapper, which restyled every descendant
-   card on each filter change. */
+/* Cards stay mounted in a wrapper matching their slot box (plus a small bleed
+   for hover growth/buttons). Filtering slides active cards to the compact
+   layout while the remaining cards fade in place. `content-visibility: auto`
+   skips painting offscreen cards on large trees while keeping their layout
+   geometry for keyboard navigation and Activity locate. */
 .bloom-node {
   position: absolute;
-  width: 0;
-  height: 0;
   opacity: 1;
+  content-visibility: auto;
   transition: opacity 0.26s ease var(--flow-node-delay, 0ms);
 }
 
@@ -177,18 +171,29 @@
   opacity: 0;
 }
 
+/* Hidden cards stay mounted for smooth re-entry, but their working overlay
+   should not keep a paused compositor layer or animation alive. */
+.bloom-node.is-filter-hidden .task-live {
+  display: none !important;
+}
+
+.bloom-node.is-filter-hidden .task-live__scan,
+.bloom-node.is-filter-hidden .task-live__progress {
+  animation: none !important;
+  will-change: auto !important;
+}
+
 /* Hidden cards keep their DOM (so they can fade back in) but must not be
    clickable. A transparent shield matching the card plus its corner buttons
    catches pointer input without switching inherited pointer-events / inert on
-   the subtree, which made Chrome restyle every descendant card (~2000 nodes)
-   at the start of each filter change. Visible cards sit above it via z-index. */
+   the subtree. Visible cards sit above it via z-index. */
 .bloom-node.is-filter-hidden::after {
   content: '';
   position: absolute;
-  left: calc(var(--bloom-card-w, 0px) / -2 - 20px);
-  top: calc(var(--bloom-card-h, 0px) / -2 - 20px);
-  width: calc(var(--bloom-card-w, 0px) + 40px);
-  height: calc(var(--bloom-card-h, 0px) + 40px);
+  left: calc(var(--bloom-node-bleed, 160px) - 16px);
+  top: calc(var(--bloom-node-bleed, 160px) - 16px);
+  width: calc(var(--bloom-card-w, 0px) + 32px);
+  height: calc(var(--bloom-card-h, 0px) + 32px);
   z-index: 10;
   pointer-events: auto;
 }
