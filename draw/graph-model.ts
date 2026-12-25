@@ -1,10 +1,10 @@
 import type {
   CardDisplayMode, DrawDocument, DrawEdge, DrawGraphDef, DrawNode, DrawPhase, EdgeModel, GraphModel,
 } from './types'
-import { articleProductionDocument } from './data/article-production'
+import { defaultDrawDocument } from './data/default-document'
 import { clampCardDensity } from './density'
 
-export let doc: DrawDocument = articleProductionDocument
+export let doc: DrawDocument = defaultDrawDocument
 
 export const CARD_W = 228
 export const CARD_H = 92

@@ -14,18 +14,20 @@ a pure helper or graph data file.
 | Layers, edges, card placement | `components/DrawGraphLayer.tsx` | `styles/stage.css`, `styles/overlays.css` | edge routing, layer motion, link hover |
 | Focus detail overlay | `components/DrawFocusOverlay.tsx` | `styles/focus.css` | detail content, focus morph, copy/prev/next |
 | Graph prompt editing (boards + Agent composer) | `components/DrawGraphComposer.tsx`, `boards.ts`, `graph-agent.ts` | `styles/graph-composer.css` | graph board model/validation, prompt parse, graph prompt UI |
+| Archived graph boards | `components/DrawArchivePanel.tsx`, `boards.ts` | `styles/archive.css`, `styles/topbar.css` | archive/restore boards, hidden from switcher/composer |
 | Tree expansion / layer labels | `expansion.ts`, `tree-layout.ts`, `layer-scene.ts` | `stage.css`, `overlays.css` | multi-branch expansion tree, tree links, band labels, camera |
 | Tree camera math, remembered scale | `tree-layout.ts`, `layer-scene.ts`, `scale.ts`, `focus.ts` | — | camera focus curves, fit/focus geometry, persisted zoom scale |
 | Graph model & derived data | `types.ts`, `graph-model.ts` | — | node schema, runtime `loadDocument`, derived contract/item graphs |
-| Graph content | `data/graphs/<id>.json` | — | add/edit one workflow graph file |
 | App shell / wiring | `DrawApp.tsx` | `styles/base.css`, `styles/responsive.css` | only cross-cutting state or pointer/keyboard wiring |
+| Agent CRUD guide + benchmark | `AGENTS.md`, `../scripts/draw-crud.ts`, `../scripts/draw-crud-benchmark.ts` | — | fast draw JSON CRUD / batch, guide sync, `tests/draw-crud.test.ts` |
 
 Rules of thumb:
 
 - Change the smallest owning file above. Prefer adding a prop/handler in `DrawApp.tsx` over
   rewriting unrelated surfaces.
-- New graph content is one new file in `data/graphs/`; `data/article-production.ts` discovers all
-  `graphs/*.json` with `import.meta.glob`, so there is **no central registry to edit**.
+- Graph content is user data created via the prompt and stored in browser `localStorage`; never
+  add seeded user graphs/tables to the repo. `data/default-document.ts` only defines the empty
+  starting document.
 - Styles are split by surface (`draw.css` only imports partials). Put selectors for your component
   in its own partial; use `.draw-*` prefixes and the existing Magic Hand CSS tokens.
 - Shared types belong in `types.ts`; pure calculations belong in `graph-model.ts`, `focus.ts`,
@@ -66,29 +68,27 @@ Rules of thumb:
    draw changes have landed. Do not run `npm run build` into `dist` from several draw todos at the
    same time (Vite cleans/rewrites the output directory).
 
-## Adding a graph file
+## Graph data policy
 
-Drop `data/graphs/<id>.json` with:
+Draw graphs, boards, tables and workflow content are **user data**. They must never enter the
+repository at any time: no `draw/data/graphs/*.json`, seeded workflow/optimization boards, fixtures,
+or README examples containing real user content. Keep user data in browser
+`localStorage['magichand.draw-boards.v1']` (or another git-ignored local store).
+`draw/data/default-document.ts` must stay generic and empty; `.gitignore` blocks common Draw data
+paths as a safety net.
 
-```json
-{
-  "title": "Workflow title",
-  "subtitle": "Optional subtitle",
-  "nodes": [
-    { "id": "step-1", "order": 1, "kicker": "Step 01", "phase": "brief", "title": "…", "summary": "…", "col": 0, "row": 0 }
-  ],
-  "edges": []
-}
-```
+The graph document model is `{ version, title, subtitle?, description?, sourceDoc?, startGraph,
+phases[], graphs }`; each graph is `{ title, subtitle?, nodes[], edges[] }`.
 
-- The filename (without `.json`) is the graph id used by `node.graph` and the URL drill stack.
-- `phase` must exist in `phases[]` in `data/article-production.ts` (`brief`, `research`, `write`,
-  `ship`, `after`, `guardrail`).
-- Node ids must be unique within the graph, edges must reference existing node ids, and
-  `col`/`row` must be non-negative. `tests/draw-graph.test.ts` validates these invariants.
-- `node.graph` overrides the auto-generated contract/item graph; otherwise leaf cards synthesize
-  detail levels from `inputs`, `outputs`, `reads`, `writes`, `apis`, `forbidden`, `rules`, `gates`,
-  and `failures`.
+- `node.graph` points to another graph id for workflow drill-down; cards with `points` expand a
+  bullet-card layer; otherwise leaf cards synthesize detail layers from `inputs`, `outputs`,
+  `reads`, `writes`, `apis`, `forbidden`, `rules`, `gates`, and `failures` when present.
+- Node ids must be unique within a graph, edges must reference existing node ids, and `col`/`row`
+  are non-negative grid coordinates (missing ones are auto-placed).
+- Tests must build synthetic graphs locally instead of importing bundled user data.
+- Agent file CRUD goes through [`AGENTS.md`](AGENTS.md) and `npm run draw:crud -- ...`; the CLI
+  operates only on explicit local/untracked JSON paths and reuses the board normalization rules
+  in `boards.ts` for validation (`validate --fix`).
 
 ## Render performance invariants
 

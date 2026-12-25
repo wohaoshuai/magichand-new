@@ -7,6 +7,7 @@ import {
   ULTRA_CARD_W,
   cardMetricsFor,
   graphGeometry,
+  loadDocument,
   modelWorldSize,
   nodeRect,
   nodeX,
@@ -25,7 +26,7 @@ import {
   createRootExpansion,
 } from '../draw/expansion'
 import { buildExpansionLayout } from '../draw/tree-layout'
-import type { DrawNode } from '../draw/types'
+import type { DrawDocument, DrawNode } from '../draw/types'
 
 function installStorage() {
   const store = new Map<string, string>()
@@ -63,6 +64,32 @@ function makeNode(overrides: Partial<DrawNode> & Pick<DrawNode, 'id' | 'title'>)
   }
 }
 
+const cardModeDoc: DrawDocument = {
+  version: '1.1',
+  title: 'Synthetic',
+  subtitle: '',
+  startGraph: 'overview',
+  phases: [{ id: 'brief', label: '01 · BRIEF', title: 'Brief' }],
+  graphs: {
+    overview: {
+      title: 'Overview',
+      nodes: [makeNode({ id: 'flow-brief', title: 'AI', graph: 'brief' })],
+      edges: [],
+    },
+    brief: {
+      title: 'Brief',
+      nodes: [
+        makeNode({ id: 'b1', title: 'AI', col: 0, row: 0 }),
+        makeNode({ id: 'b2', title: 'SEO', col: 0, row: 1 }),
+        makeNode({ id: 'b3', title: 'Child A', col: 1, row: 0 }),
+        makeNode({ id: 'b4', title: '这是一个很长很长用来验证超紧凑模式会自动换行并限制最大宽度的标题', col: 1, row: 1 }),
+      ],
+      edges: [],
+    },
+  },
+}
+loadDocument(cardModeDoc)
+
 describe('draw card display mode', () => {
   afterEach(() => {
     vi.unstubAllGlobals()
@@ -94,7 +121,7 @@ describe('draw card display mode', () => {
     expect(cardMetricsFor()).toEqual({ width: CARD_W, height: CARD_H })
 
     const short = makeNode({ id: 'short', title: 'AI' })
-    const medium = makeNode({ id: 'medium', title: 'Brief & Context' })
+    const medium = makeNode({ id: 'medium', title: 'Child A' })
     const long = makeNode({
       id: 'long',
       title: '这是一个很长很长用来验证超紧凑模式会自动换行并限制最大宽度的标题',
@@ -119,7 +146,7 @@ describe('draw card display mode', () => {
   it('shrinks ultra columns to their widest title and rows to their tallest label', () => {
     const shortA = makeNode({ id: 'a', title: 'AI', col: 0, row: 0 })
     const shortB = makeNode({ id: 'b', title: 'SEO', col: 0, row: 1 })
-    const medium = makeNode({ id: 'c', title: 'Brief & Context', col: 1, row: 0 })
+    const medium = makeNode({ id: 'c', title: 'Child A', col: 1, row: 0 })
     const long = makeNode({
       id: 'd',
       title: '这是一个很长很长用来验证超紧凑模式会自动换行并限制最大宽度的标题',
@@ -167,13 +194,13 @@ describe('draw card display mode', () => {
   })
 
   it('shrinks the expanded tree layout in ultra mode and keeps cards non-overlapping', () => {
-    const root = createRootExpansion('overview', 'Article Production Graph')
+    const root = createRootExpansion('overview', 'Synthetic Graph')
     const brief = addChildExpansion(
       root,
       root[ROOT_EXPANSION_ID],
       'flow-brief',
       'brief',
-      'Brief & Context',
+      'Child A',
     )
     const standard = buildExpansionLayout(brief.expansions, 3, 'single', 'standard')
     const ultra = buildExpansionLayout(brief.expansions, 3, 'single', 'ultra')

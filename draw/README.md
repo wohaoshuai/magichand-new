@@ -1,4 +1,4 @@
-# Magic Hand Draw — Article Production Graph
+# Magic Hand Draw — Prompt Graph Canvas
 
 A standalone graph view served at **`/draw`**.
 
@@ -13,7 +13,7 @@ graph maps to one Magic Hand tree through the existing `/api/sessions`, `/api/ta
 
 | File | Purpose |
 |---|---|
-| `data/graphs/*.json` | One workflow graph per JSON file (nodes, edges, grid layout); the filename is the graph id. `data/article-production.ts` auto-discovers every file via `import.meta.glob` |
+| `data/default-document.ts` | Empty generic starting document; user graphs are created by prompt and stored only in browser localStorage |
 | `types.ts` | Graph/node/view/navigation types shared by draw modules |
 | `graph-model.ts` | Builds graph models, derived contract/item graphs, phase labels and grid geometry; `loadDocument` swaps the active graph document at runtime |
 | `tree-layout.ts` | Builds the expanded single-path / multi-branch row layout and separated straight tree-link channels (`buildTreeLayout`, `buildExpansionLayout`) |
@@ -28,6 +28,7 @@ graph maps to one Magic Hand tree through the existing `/api/sessions`, `/api/ta
 | `layer-scene.ts` | Pure tree layout/camera helpers for expanded layers |
 | `draw.css`, `styles/*.css` | `draw.css` imports per-surface partials; edit only your surface partial |
 | `bootstrap.tsx`, `draw.html` | Dedicated Vite HTML entry for `/draw` — not imported by the main app bundle |
+| `AGENTS.md` | Agent fast-path guide: draw JSON model, `draw:crud` / `batch` CLI, validation, user-data policy and `draw:crud:bench` |
 | `ARCHITECTURE.md` | Ownership map, isolated dev/build workflow and conflict-avoidance rules for parallel todos |
 
 ## Routing / serving
@@ -62,12 +63,9 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
   - **Temporarily disabled**: `MULTI_EXPAND_ENABLED = false` in `expansion.ts`. The app always
     starts and runs in single mode, ignores any stored `multi` value, and hides the mode toggle;
     the multi-branch layout/code is kept in place so it can be re-enabled by flipping the flag.
-- The article example drills through several generated levels (overview → workflow → contract detail → item graph → focus):
-  1. `overview`: 5 workflow cards (`Brief & Context → Research & Evidence → Draft & Assets →
-     Ship & Track → Publish & Measure`) plus the standalone **Guardrails** note.
-  2. Each workflow opens its detail graph (3 step cards, or 2 optional cards for Publish & Measure).
-  3. `Research & Evidence → PAA 与 FAQ 调研` opens a deeper `paa` graph with 3 cards
-     (`请求 PAA 数据 → 解析问题与来源 → 保存 Provenance 与 FAQ`).
+- User-created graphs drill through the same levels: a card can point to a child graph, leaf
+  cards can surface their points/detail fields as derived layers, and final item cards open the
+  focus dialog. The repository ships no seeded graph or table content.
 - **Transitions**: expanding a card adds a child panel under its anchor card with a light
   fade/slide-in, without changing the card scale; collapsing removes only that card's subtree.
   The camera keeps its current scale and pans to focus the active branch/panel. Interactive state
@@ -76,10 +74,13 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
   `prefers-reduced-motion`.
 - **Top bar**: only functional controls (130% scale by default). The top-left breadcrumb pill
   starts with the current graph name, and **that name is a dropdown trigger on every layer**: on
-  the home layer it is the whole pill, and after drilling it is the first crumb (`Article
-  Production Graph / …`). Clicking it opens the same glass dropdown listing every graph board
-  (`默认` / `自定义`, revision, current check) so you can switch graphs, plus `＋ 新建图表`; on a
-  drilled layer, picking the current graph returns to its root layer. The dropdown closes on
+  the home layer it is the whole pill, and after drilling it is the first crumb (`My Graph / …`). Clicking it opens the same glass dropdown listing every active graph board
+  (revision, current check) so you can switch graphs, plus `＋ 新建图表`; on a
+  drilled layer, picking the current graph returns to its root layer. Each row also has an
+  archive button (disabled when only one active graph remains), and the footer `已归档 N` entry
+  opens an Archived Graphs modal with restore actions. Archiving a non-active graph leaves the
+  canvas untouched; archiving the active graph switches to the next active graph, and restored
+  graphs return to their original position. The dropdown closes on
   selection, outside click, `Esc` or navigation; `↑ / ↓` move between its items and `Esc` returns
   focus to the trigger. As you drill or switch branches the pill grows to include the back arrow
   (`←`) and clickable ancestors, and its measured width animates with `--archive-ease` (new crumbs
@@ -126,12 +127,13 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
     which receives focus. Creating the graph also opens its own Magic Hand tree
     (`POST /api/sessions`, title `图表 · <graph title>`) immediately, just like Magic Hand's
     "New tree". The prompt field then creates the graph from scratch (`"创建一个 3 步流程图…"`).
-    The graph picker in the composer switches between the built-in `Article Production Graph` and
-    every created graph; the built-in graph can be restored with `恢复默认`.
-  - **Prompt editing**: sending a prompt posts the complete current graph JSON and the instruction
-    to `POST /api/tasks` (`mode: inherit`) in that graph's Magic Hand tree and asks the agent to
-    reply with one `magic-graph` fenced JSON block (`version/title/subtitle/startGraph/phases/graphs`
-    with nodes/edges). The UI follows `/api/events` SSE (falling back to `/api/state` polling)
+    The graph picker in the composer switches between every board stored in this browser.
+  - **Prompt editing**: sending a prompt posts the graph and instruction to `POST /api/tasks`
+    (`mode: inherit`) in that graph's Magic Hand tree and asks the agent to reply with one
+    `magic-graph` fenced JSON block (`version/title/subtitle/startGraph/phases/graphs` with
+    nodes/edges). Empty boards get a compact quick-sketch contract (no empty graph JSON echo);
+    existing boards send the complete current graph JSON and preserve untouched cards/coords. The
+    UI follows `/api/events` SSE (falling back to `/api/state` polling)
     until the task settles, parses the fence (or a JSON fence / raw JSON fallback), validates and
     normalizes it in `boards.ts` (unique node ids, valid edge endpoints, phase reconciliation,
     auto-placed `col`/`row`, dangling `graph` refs removed, size caps) and applies the updated
@@ -139,10 +141,12 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
     and the agent `outcome` appears in the status pill and as `上次 AGENT`. Invalid JSON or API
     errors leave the current graph untouched and keep the prompt for retry. While a graph's Agent
     request runs, its prompt input is disabled and the status pill shows the latest activity.
-  - **Persistence**: all graph boards (including prompt-edited copies of the built-in graph),
-    their Magic Hand `sessionId`, revision and last agent note are saved to
-    `localStorage['magichand.draw-boards.v1']`; the active board id is restored on reload. Built-in
-    source data under `data/graphs/*.json` is never modified.
+  - **Persistence / user data**: all graph boards, their Magic Hand `sessionId`, revision, last
+    agent note and `archivedAt` archive marker are saved to `localStorage['magichand.draw-boards.v1']`
+    (archived boards keep their full card/edge content and stay out of the switcher and composer
+    picker; a store with every board archived defensively restores the first board), and the active board id is
+    restored on reload. Graph/table content is user data and must never be committed to the repo
+    (see `ARCHITECTURE.md`); the repo only ships the empty default document.
 - **Keyboard navigation**: `↑ / ↓ / ← / →` move focus between visible cards (spatial navigation;
   the focused card uses Magic Hand's 1.5px yellow `--highlight` ring in both light and dark themes;
   `↑` first prefers a card directly above in the same layer, otherwise the parent anchor card that
@@ -150,9 +154,9 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
   **auto-expands** its child graph; in multi mode every already-expanded branch stays open, while in
   single mode the active path switches like a card click. DOM focus stays on the focused card and
   the camera keeps the focused card plus its new child in view, only nudging when the focused card
-  leaves the safe area (card scale stays unchanged). The horizontal safe margin is symmetric —
-  at least 20% of the viewport width on both left and right — so extreme cases near either edge
-  stay fully visible. Item cards are leaves:
+  leaves the safe area (card scale stays unchanged). Safe margins are symmetric — at least 20%
+  of the viewport width on left/right and 15% of the viewport height on top/bottom (always
+  clearing the top bar) — so extreme cases near any edge stay fully visible. Item cards are leaves:
   focusing them only activates their branch, and `Enter` opens the focus overlay. Text inputs keep
   their native arrow-key behaviour, and mouse clicks never trigger focus auto-expand.
 - **Tree expansion** (two modes implemented, but multi mode is temporarily disabled via
@@ -200,9 +204,8 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
     shortcut hint and bottom-right source line remain removed.
 - **Leaf cards** (no explicit `graph`) drill into an **auto-generated contract detail graph** built
   from the card's own fields: `输入 / 数据权限 → 规则 → 质量门禁 → 输出`, with an optional
-  `失败与降级` branch. This makes every click a graph level — for example
-  `Article Production Graph → Brief & Context → 输入主题或关键词` shows `IN / PERM / RULE / GATE /
-  OUT / FAIL` cards connected as a flow.
+  `失败与降级` branch. Info cards with `points` instead expose their bullet points as a child
+  card layer (mindmap-style), without input/output contract nodes.
 - **Contract cards** inside that detail graph (`kind: "contract"`) drill one more level into an
   auto-generated **item graph**: a left-hand `ALL` root card fans out to one card per bullet
   (`IN / RULE / GATE / OUT / FAIL`). The permissions contract card first splits into
@@ -249,27 +252,33 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
 
 ## Editing the graph
 
-Graphs can be edited in the browser with the `编辑图表` prompt composer (see above; boards live in
-`localStorage`), or at the source level by adding/editing a single file under
-`data/graphs/<id>.json` (the filename is the graph id); each file is
-`{ title, subtitle?, nodes[], edges[] }` and no central registry needs editing.
+> **Agents / automation:** read [`AGENTS.md`](AGENTS.md) first. It provides the compact CRUD
+> guide (`npm run draw:crud -- ...` and `batch`), validation rules, data policy and the
+> reproducible `npm run draw:crud:bench` benchmark.
 
-- Top-level metadata (`version`, `title`, `subtitle`, `description`, `sourceDoc`, `startGraph`,
-  `phases[]`) lives in `data/article-production.ts`; every `data/graphs/*.json` file becomes an
-  entry in `graphs`.
-- `node.graph` (string) points to another graph file id; the card becomes a workflow card that
-  drills into that graph. If omitted on a step/note card, the renderer synthesizes a contract detail
-  graph from `inputs`, `outputs`, `reads`/`writes`/`apis`/`forbidden`, `rules`, `gates` and
-  `failures`; those generated cards (`kind: "contract"`) drill into per-item graphs
-  (`kind: "item"`), where item cards open the final focus dialog.
-- `node.col` / `node.row` place a card on that graph's local grid (0-based; 228×92 cards).
-- `order` is the step number shown on the card (0 = standalone note such as Guardrails).
-- `optional: true` renders a dashed card, muted "Optional" pill and dashed edge.
-- `phase` must match `phases[].id` (`brief`, `research`, `write`, `ship`, `after`, `guardrail`).
+Graphs are edited in the browser with the `编辑图表` prompt composer; boards live in
+`localStorage` and are never bundled into the repository.
+
+- `data/default-document.ts` defines only the generic empty starting board (`title`, `phases`,
+  one empty `graphs.flow`). There are no seeded user graphs, tables, workflows, or optimization
+  lists in the repo.
+- User boards are created/edited by the prompt agent and stored in
+  `localStorage['magichand.draw-boards.v1']`; existing user boards are preserved across reloads.
+- `node.graph` (string) points to another graph id in the same board; the card becomes a workflow
+  card that expands that graph. Without `node.graph`, a card with `points` expands a bullet-card
+  layer; otherwise the renderer synthesizes detail layers from `inputs`/`outputs`/`rules`/`gates`/
+  `failures` when present.
+- `node.col` / `node.row` place a card on that graph's local grid (0-based; 228×92 cards);
+  missing coordinates are auto-placed. `order` is the step number on the card (0 = standalone
+  note); `optional: true` renders a dashed card/edge; `phase` must match `phases[].id`.
 - `edges[]` connect node ids inside the same graph; `kind: "optional"` renders a dashed edge.
 - `inputs`, `outputs`, `reads`, `writes`, `apis`, `forbidden`, `rules`, `gates`, `failures` are
-  rendered as detail lists in the focus dialog on leaf cards; empty lists are omitted. The focus
-  dialog only renders content that exists: no summary paragraph when `summary`/desc is empty, no
-  detail-sections block when every list is empty, and no placeholder box.
+  rendered as detail lists in the focus dialog on leaf cards; empty lists are omitted. Info cards
+  prefer plain `points` bullet lists.
 
-The flow mirrors `docs/agent-prompts/article-production.zh.md` in the HeyEmmett repository.
+## User data policy
+
+Draw graphs, boards, tables and workflow content are **user data**. Never commit them, never copy
+them into fixtures/tests/README examples, and keep them in browser `localStorage` or other
+git-ignored local storage. `.gitignore` blocks `draw/data/graphs/` and other graph/table data
+paths as a safety net; `draw/data/default-document.ts` must stay generic and empty.

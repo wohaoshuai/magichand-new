@@ -1,8 +1,7 @@
 /** Prompt-editable /draw graph boards: model, validation and local persistence. */
 
 import type { DrawDocument, DrawEdge, DrawGraphDef, DrawNode, DrawPhase } from './types'
-import { articleProductionDocument } from './data/article-production'
-import { optimizationPointsDocument } from './data/optimizations'
+import { defaultDrawDocument } from './data/default-document'
 
 export interface DrawBoardAgentNote {
   prompt: string
@@ -12,13 +11,14 @@ export interface DrawBoardAgentNote {
 
 export interface DrawBoard extends DrawDocument {
   id: string
-  builtin?: boolean
   createdAt: string
   updatedAt: string
   revision: number
   /** Magic Hand tree (session) that edits this graph, created lazily. */
   sessionId?: string
   lastAgent?: DrawBoardAgentNote
+  /** Set when the graph is archived; archived boards keep all content. */
+  archivedAt?: string
 }
 
 export interface DrawBoardsStore {
@@ -33,8 +33,6 @@ export interface ParsedGraphReply {
 }
 
 export const DRAW_BOARDS_STORAGE_KEY = 'magichand.draw-boards.v1'
-export const BUILTIN_BOARD_ID = 'article-production'
-export const OPTIMIZATIONS_BOARD_ID = 'performance-optimizations'
 export const GRAPH_PROMPT_MAX_CHARS = 23000
 export const GRAPH_SESSION_TITLE_PREFIX = '图表 · '
 
@@ -81,10 +79,6 @@ function asStringList(value: unknown): string[] | undefined {
     .filter(Boolean)
     .slice(0, MAX_LIST_ITEMS)
   return items.length > 0 ? items : undefined
-}
-
-function cloneDocument(doc: DrawDocument): DrawDocument {
-  return JSON.parse(JSON.stringify(doc)) as DrawDocument
 }
 
 function sanitizeGraphId(value: string): string {
@@ -329,38 +323,12 @@ export function normalizeGraphDocument(raw: unknown, fallback: DrawDocument): Dr
   }
 }
 
-export function builtinDrawBoard(): DrawBoard {
-  const base = cloneDocument(articleProductionDocument)
-  const now = nowIso()
-  return {
-    ...base,
-    id: BUILTIN_BOARD_ID,
-    builtin: true,
-    createdAt: now,
-    updatedAt: now,
-    revision: 1,
-  }
-}
-
-export function optimizationPointsBoard(): DrawBoard {
-  const base = cloneDocument(optimizationPointsDocument)
-  const now = nowIso()
-  return {
-    ...base,
-    id: OPTIMIZATIONS_BOARD_ID,
-    createdAt: now,
-    updatedAt: now,
-    revision: 1,
-  }
-}
-
 function seededBoardsStore(): DrawBoardsStore {
-  const builtin = builtinDrawBoard()
-  const optimizations = optimizationPointsBoard()
+  const board = createEmptyDrawBoard([])
   return {
     version: 1,
-    boards: [builtin, optimizations],
-    activeBoardId: optimizations.id,
+    boards: [board],
+    activeBoardId: board.id,
   }
 }
 
@@ -375,9 +343,9 @@ export function nextGraphTitle(boards: DrawBoard[]): string {
 export function createEmptyDrawBoard(boards: DrawBoard[] = []): DrawBoard {
   const title = nextGraphTitle(boards)
   const now = nowIso()
-  const graphId = 'flow'
+  const graphId = defaultDrawDocument.startGraph
   return {
-    version: articleProductionDocument.version,
+    version: defaultDrawDocument.version,
     title,
     subtitle: '',
     description: '',
@@ -398,6 +366,30 @@ export function createEmptyDrawBoard(boards: DrawBoard[] = []): DrawBoard {
   }
 }
 
+/** Active boards are those still shown in the switcher and editor. */
+export function activeDrawBoards(boards: DrawBoard[]): DrawBoard[] {
+  return boards.filter((board) => !board.archivedAt)
+}
+
+/** Archived boards, most recently archived first (same ordering as Magic Hand trees). */
+export function archivedDrawBoards(boards: DrawBoard[]): DrawBoard[] {
+  return boards
+    .filter((board) => Boolean(board.archivedAt))
+    .sort((left, right) => (right.archivedAt ?? '').localeCompare(left.archivedAt ?? ''))
+}
+
+/** Mark a board as archived without touching its graph content. */
+export function archiveDrawBoard(board: DrawBoard, at: string = nowIso()): DrawBoard {
+  return { ...board, archivedAt: at }
+}
+
+/** Restore an archived board to the active switcher. */
+export function restoreDrawBoard(board: DrawBoard): DrawBoard {
+  if (!board.archivedAt) return board
+  const { archivedAt: _archivedAt, ...rest } = board
+  return rest
+}
+
 function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocument): DrawBoard | null {
   const document = normalizeGraphDocument(raw, fallback)
   if (!document) return null
@@ -415,10 +407,10 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
         at: asText(lastAgentSource.at, 40) || now,
       }
     : undefined
+  const archivedAt = asText(raw.archivedAt, 40)
   return {
     ...document,
     id,
-    ...(raw.builtin === true ? { builtin: true } : {}),
     createdAt: asText(raw.createdAt, 40) || now,
     updatedAt: asText(raw.updatedAt, 40) || now,
     revision,
@@ -426,6 +418,7 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
       ? { sessionId: raw.sessionId.trim().slice(0, 80) }
       : {}),
     ...(lastAgent ? { lastAgent } : {}),
+    ...(archivedAt ? { archivedAt } : {}),
   }
 }
 
@@ -441,52 +434,23 @@ export function readDrawBoardsStore(): DrawBoardsStore {
     if (Array.isArray(source.boards)) {
       for (const entry of source.boards) {
         if (!isRecord(entry)) continue
-        const board = sanitizeBoardMetadata(entry, articleProductionDocument)
+        const board = sanitizeBoardMetadata(entry, defaultDrawDocument)
         if (!board || seen.has(board.id)) continue
-        if (board.builtin && board.id !== BUILTIN_BOARD_ID) continue
         seen.add(board.id)
         boards.push(board)
       }
     }
-    const builtinIndex = boards.findIndex((board) => board.id === BUILTIN_BOARD_ID)
-    if (builtinIndex < 0) {
-      boards.unshift(builtinDrawBoard())
-    } else {
-      boards.unshift(boards.splice(builtinIndex, 1)[0])
-    }
-    // Seed the optimization board for existing browsers and refresh the
-    // unedited seed when it predates the latest graph (multi-level drill or
-    // main-process breakdown).
-    // Once the board has been edited (revision > 1 / lastAgent / sessionId),
-    // user edits are preserved like any other board.
-    const existingIndex = boards.findIndex((board) => board.id === OPTIMIZATIONS_BOARD_ID)
-    const legacySeed =
-      existingIndex >= 0 &&
-      boards[existingIndex].revision === 1 &&
-      !boards[existingIndex].lastAgent &&
-      !boards[existingIndex].sessionId &&
-      (!boards[existingIndex].graphs.overview ||
-        !boards[existingIndex].graphs.process ||
-        !boards[existingIndex].graphs.motion?.nodes.some((node) => node.id === 'motion-hover') ||
-        !boards[existingIndex].graphs.input?.nodes.some((node) => node.id === 'input-card-drag') ||
-        !boards[existingIndex].graphs.state?.nodes.some((node) => node.id === 'state-draw') ||
-        !boards[existingIndex].graphs.state?.nodes.some((node) => node.id === 'state-initial') ||
-        !boards[existingIndex].graphs.submit?.nodes.every(
-          (node) => !node.inputs && Boolean(node.points?.length),
-        ))
-    const insertedOptimizations = existingIndex < 0
-    if (insertedOptimizations) {
-      boards.splice(1, 0, optimizationPointsBoard())
-    } else if (legacySeed) {
-      boards[existingIndex] = optimizationPointsBoard()
-    }
+    if (boards.length === 0) boards.push(createEmptyDrawBoard([]))
     const activeRequested = typeof source.activeBoardId === 'string' ? source.activeBoardId : ''
-    const seededActive = insertedOptimizations || legacySeed
-    const activeBoardId = seededActive
-      ? OPTIMIZATIONS_BOARD_ID
-      : boards.some((board) => board.id === activeRequested)
-        ? activeRequested
-        : BUILTIN_BOARD_ID
+    const activeBoards = boards.filter((board) => !board.archivedAt)
+    // Defensive: never restore a store with every board archived, otherwise the
+    // canvas would have no active graph. Bring the first board back instead.
+    if (activeBoards.length === 0) {
+      boards[0] = restoreDrawBoard(boards[0])
+      activeBoards.push(boards[0])
+    }
+    const activeBoardId =
+      activeBoards.find((board) => board.id === activeRequested)?.id ?? activeBoards[0].id
     return { version: 1, boards, activeBoardId }
   } catch {
     return seededBoardsStore()
@@ -522,19 +486,6 @@ export function applyGraphAgentDocument(
       summary: asText(note.summary, 400) || '已更新图表',
       at: now,
     },
-  }
-}
-
-export function resetBuiltinBoard(current: DrawBoard): DrawBoard {
-  const base = cloneDocument(articleProductionDocument)
-  return {
-    ...base,
-    id: BUILTIN_BOARD_ID,
-    builtin: true,
-    createdAt: current.createdAt,
-    updatedAt: nowIso(),
-    revision: 1,
-    ...(current.sessionId ? { sessionId: current.sessionId } : {}),
   }
 }
 
@@ -674,12 +625,37 @@ function editableDocument(board: DrawBoard): Record<string, unknown> {
   return document
 }
 
+/** A board with no cards yet is a quick-sketch task: send the compact contract. */
+export function isSketchBoard(board: DrawBoard): boolean {
+  return Object.values(board.graphs).every((graph) => graph.nodes.length === 0)
+}
+
+const PROMPT_OUTPUT_RULES = `输出要求：
+1. 只输出一个 fenced magic-graph 块（一个合法 JSON 对象，不要注释），之后附上 magic-meta 围栏（intent / outcome，简洁中文），不要输出其他解释文字。
+2. 返回完整图表 JSON，顶层包含 version / title / subtitle / startGraph / phases / graphs；graphs 的键是图 id，值是 { title, subtitle?, nodes, edges }，startGraph 必须指向存在的图 id。
+3. 节点必填 id、title、summary、col、row；省略的 kicker 默认为 STEP，order 自动补齐，col/row 可省略由前端自动排布。可选 optional、kind（step/note/contract/item）、label、graph；信息卡优先用 points 字符串数组写 2–5 条重要 bullet points（像 mindmap 汇集信息），不要默认套 inputs/outputs/rules/gates/failures。只有在确实描述流程契约、权限边界或质量门禁时才使用 inputs/outputs/reads/writes/apis/forbidden/rules/gates/failures 字符串数组。
+4. 节点 phase 必须是 phases 中某个 id；如需新分类，请同时在 phases 里添加 { id, label, title }。
+5. 连线形如 { "from": "<节点 id>", "to": "<节点 id>", "kind"?: "optional"|"feedback", "label"?: "..." }，from/to 必须引用同图 nodes 中存在的 id，不能自环；删除节点时一并删除相关连线。
+6. workflow 卡片用 node.graph 指向 graphs 中的子图 id；普通卡片不要写 graph。编辑时保留未涉及的字段、节点和坐标。`
+
 /** Build the Magic Hand Agent prompt to create or edit a whole graph board. */
 export function buildGraphAgentPrompt(board: DrawBoard, instruction: string): string {
   const trimmed = instruction.trim()
   if (!trimmed) throw new Error('请输入想让 Agent 如何修改图表。')
-  const payload = JSON.stringify(editableDocument(board))
-  const prompt = `编辑 Draw 图表「${board.title}」：${trimmed}
+  const sketch = isSketchBoard(board)
+  const payload = sketch ? '' : JSON.stringify(editableDocument(board))
+  const prompt = sketch
+    ? `创建 Draw 图表「${board.title}」。
+
+\`\`\`text
+你是 Magic Hand 的图表编辑 agent。不要调用工具，不要改动任何文件。根据用户指令从空白创建一张图表。
+
+用户指令：
+${trimmed}
+
+${PROMPT_OUTPUT_RULES}
+\`\`\``
+    : `编辑 Draw 图表「${board.title}」。
 
 \`\`\`text
 你是 Magic Hand 的图表编辑 agent。不要调用工具，不要改动任何文件，只更新下面的图表 JSON。
@@ -690,15 +666,7 @@ ${payload}
 用户指令：
 ${trimmed}
 
-输出要求：
-1. 只基于上面这份当前图表 JSON 和本次用户指令，不要沿用之前对话里的旧图表。
-2. 返回完整更新后的图表 JSON，顶层包含 version / title / subtitle / startGraph / phases / graphs。
-3. graphs 是对象：键是图 id，值是 { title, subtitle?, nodes, edges }。startGraph 必须指向 graphs 中存在的 id。
-4. 每个节点包含 id、order、kicker、phase、title、summary、col、row，可选 optional、kind（step/note/contract/item）、label、graph；信息卡优先用 points 字符串数组写 2–5 条重要 bullet points（像 mindmap 汇集信息），不要默认套 inputs/outputs/rules/gates/failures。只有在确实描述流程契约、权限边界或质量门禁时才使用 inputs/outputs/reads/writes/apis/forbidden/rules/gates/failures 字符串数组。col/row 是 0 起始整数，新卡片请分配到不冲突的格子。
-5. 节点 phase 必须是 phases 中某个 id；如需新分类，请同时在 phases 里添加 { id, label, title }。
-6. 连线形如 { "from": "<节点 id>", "to": "<节点 id>", "kind"?: "optional"|"feedback", "label"?: "..." }，from/to 必须引用本图 nodes 中存在的 id，不能自环。删除节点时一并删除相关连线。
-7. workflow 卡片用 node.graph 指向 graphs 中的子图 id；普通卡片不要写 graph。保留未涉及字段、未涉及节点和坐标。
-8. 只输出一个 fenced magic-graph 块（一个合法 JSON 对象，不要注释），之后附上 magic-meta 围栏（intent / outcome，简洁中文），不要输出其他解释文字。
+${PROMPT_OUTPUT_RULES}
 \`\`\``
   if (prompt.length > GRAPH_PROMPT_MAX_CHARS) {
     throw new Error(

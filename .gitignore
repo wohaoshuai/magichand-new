@@ -7,3 +7,10 @@ dist
 .DS_Store
 .tmp*
 .playwright
+
+# Draw graph/table content is user data and must never enter the repo.
+draw/data/graphs/
+draw/data/optimizations.ts
+.draw-boards/
+draw/boards*.json
+reports/

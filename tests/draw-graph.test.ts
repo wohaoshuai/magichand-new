@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { articleProductionDocument as rawGraph } from '../draw/data/article-production'
 import {
   FOCUS_TRANSITION_MS,
   fitLayerScene,
@@ -16,9 +15,11 @@ import {
   layoutGapX,
   layoutGapY,
   layoutPad,
+  loadDocument,
   modelWorldSize,
   resolveModel,
 } from '../draw/graph-model'
+import type { DrawDocument, DrawNode } from '../draw/types'
 import {
   EXPAND_MODE_STORAGE_KEY,
   MULTI_EXPAND_ENABLED,
@@ -35,114 +36,99 @@ import {
   retainExpansionPath,
 } from '../draw/expansion'
 
-interface TestNode {
-  id: string
-  order: number
-  phase: string
-  title: string
-  summary: string
-  col: number
-  row: number
-  graph?: string
-  optional?: boolean
-  kind?: string
+function syntheticNode(id: string, order: number, col: number, extra: Partial<DrawNode> = {}): DrawNode {
+  return {
+    id,
+    order,
+    kicker: 'STEP',
+    phase: 'flow',
+    title: id,
+    summary: `${id} summary`,
+    col,
+    row: 0,
+    ...extra,
+  }
 }
 
-interface TestGraph {
-  title: string
-  nodes: TestNode[]
-  edges: { from: string; to: string; kind?: string }[]
+const syntheticDocument: DrawDocument = {
+  version: '1.1',
+  title: 'Synthetic Graph',
+  subtitle: 'Test-only graph',
+  startGraph: 'overview',
+  phases: [
+    { id: 'flow', label: '01 · FLOW', title: 'Flow' },
+    { id: 'brief', label: '02 · BRIEF', title: 'Brief' },
+    { id: 'research', label: '03 · RESEARCH', title: 'Research' },
+    { id: 'write', label: '04 · WRITE', title: 'Write' },
+    { id: 'ship', label: '05 · SHIP', title: 'Ship' },
+    { id: 'after', label: '06 · AFTER', title: 'After' },
+    { id: 'guardrail', label: '07 · GUARDRAIL', title: 'Guardrail' },
+  ],
+  graphs: {
+    overview: {
+      title: 'Overview',
+      nodes: [
+        syntheticNode('flow-brief', 1, 0, { graph: 'brief', phase: 'brief' }),
+        syntheticNode('flow-research', 2, 1, { graph: 'research', phase: 'research' }),
+        syntheticNode('flow-write', 3, 2, { graph: 'write', phase: 'write' }),
+        syntheticNode('flow-ship', 4, 3, { graph: 'ship', phase: 'ship' }),
+        syntheticNode('flow-after', 5, 4, { graph: 'after', phase: 'after' }),
+        syntheticNode('guardrails', 0, 4, { row: 1, phase: 'guardrail', kind: 'note' }),
+      ],
+      edges: [],
+    },
+    brief: {
+      title: 'Brief',
+      nodes: [
+        syntheticNode('input', 1, 0, { phase: 'brief' }),
+        syntheticNode('preflight', 2, 1, { phase: 'brief' }),
+        syntheticNode('keywords', 3, 2, { phase: 'brief' }),
+      ],
+      edges: [],
+    },
+    research: {
+      title: 'Research',
+      nodes: [
+        syntheticNode('serp', 1, 0, { phase: 'research' }),
+        syntheticNode('paa', 2, 1, { phase: 'research', graph: 'paa' }),
+        syntheticNode('evidence', 3, 2, { phase: 'research' }),
+      ],
+      edges: [],
+    },
+    paa: {
+      title: 'Nested',
+      nodes: [syntheticNode('paa-question', 1, 0, { phase: 'research' })],
+      edges: [],
+    },
+    write: {
+      title: 'Write',
+      nodes: [
+        syntheticNode('outline', 1, 0, { phase: 'write' }),
+        syntheticNode('links', 2, 1, { phase: 'write' }),
+        syntheticNode('media', 3, 2, { phase: 'write' }),
+      ],
+      edges: [],
+    },
+    ship: {
+      title: 'Ship',
+      nodes: [
+        syntheticNode('metadata', 1, 0, { phase: 'ship' }),
+        syntheticNode('save', 2, 1, { phase: 'ship' }),
+        syntheticNode('qa', 3, 2, { phase: 'ship' }),
+      ],
+      edges: [],
+    },
+    after: {
+      title: 'After',
+      nodes: [
+        syntheticNode('publish', 1, 0, { phase: 'after' }),
+        syntheticNode('measure', 2, 1, { phase: 'after' }),
+      ],
+      edges: [],
+    },
+  },
 }
-
-interface TestDocument {
-  version: string
-  startGraph: string
-  phases: { id: string }[]
-  graphs: Record<string, TestGraph>
-}
-
-const graph = rawGraph as unknown as TestDocument
-
-describe('article production draw graph', () => {
-  const graphEntries = Object.entries(graph.graphs)
-  const phaseIds = new Set(graph.phases.map((phase) => phase.id))
-
-  it('defines a valid start graph and nested graphs', () => {
-    expect(graph.version).toBe('1.1')
-    expect(graph.graphs[graph.startGraph]).toBeTruthy()
-    expect(graphEntries.length).toBeGreaterThanOrEqual(6)
-  })
-
-  it('keeps node ids unique and edges inside each graph', () => {
-    for (const [graphId, definition] of graphEntries) {
-      const ids = new Set(definition.nodes.map((node) => node.id))
-      expect(ids.size, `${graphId} node ids`).toBe(definition.nodes.length)
-      for (const edge of definition.edges) {
-        expect(ids.has(edge.from), `${graphId} edge from ${edge.from}`).toBe(true)
-        expect(ids.has(edge.to), `${graphId} edge to ${edge.to}`).toBe(true)
-      }
-    }
-  })
-
-  it('resolves every nested graph reference and avoids self-loops', () => {
-    const knownGraphs = new Set(graphEntries.map(([id]) => id))
-    for (const [graphId, definition] of graphEntries) {
-      for (const node of definition.nodes) {
-        if (!node.graph) continue
-        expect(knownGraphs.has(node.graph), `${graphId}.${node.id} -> ${node.graph}`).toBe(true)
-        expect(node.graph).not.toBe(graphId)
-      }
-    }
-  })
-
-  it('maps every node to a known phase, unique order and valid grid slot', () => {
-    for (const [graphId, definition] of graphEntries) {
-      const orders = new Set<number>()
-      for (const node of definition.nodes) {
-        expect(phaseIds.has(node.phase), `${graphId}.${node.id} phase`).toBe(true)
-        expect(node.col, `${graphId}.${node.id} col`).toBeGreaterThanOrEqual(0)
-        expect(node.row, `${graphId}.${node.id} row`).toBeGreaterThanOrEqual(0)
-        expect(node.title.length).toBeGreaterThan(0)
-        expect(node.summary.length).toBeGreaterThan(0)
-        if (node.order > 0) {
-          expect(orders.has(node.order), `${graphId}.${node.id} order`).toBe(false)
-          orders.add(node.order)
-        }
-      }
-      const ordered = definition.nodes
-        .filter((node) => node.order > 0)
-        .sort((a, b) => a.order - b.order)
-      expect(ordered.map((node) => node.order)).toEqual(
-        Array.from({ length: ordered.length }, (_, index) => index + 1),
-      )
-    }
-  })
-
-  it('exposes workflow cards on the overview and optional publish/measure tail', () => {
-    const overview = graph.graphs[graph.startGraph]
-    const workflows = overview.nodes.filter((node) => node.graph)
-    expect(workflows.length).toBe(5)
-    expect(workflows.map((node) => node.graph)).toEqual([
-      'brief',
-      'research',
-      'write',
-      'ship',
-      'after',
-    ])
-    const after = graph.graphs.after
-    expect(after.nodes.map((node) => node.id)).toEqual(['publish', 'measure'])
-    expect(after.nodes.every((node) => node.optional)).toBe(true)
-
-    const noteIds = new Set(
-      overview.nodes.filter((node) => node.kind === 'note').map((node) => node.id),
-    )
-    expect(noteIds.has('guardrails')).toBe(true)
-    for (const edge of overview.edges) {
-      expect(noteIds.has(edge.from)).toBe(false)
-      expect(noteIds.has(edge.to)).toBe(false)
-    }
-  })
-})
+loadDocument(syntheticDocument)
 
 describe('points child layer', () => {
   it('surfaces bullet points as an expandable child card layer', () => {
@@ -261,15 +247,15 @@ describe('focus transition curve', () => {
 
 describe('multi-branch expansion tree', () => {
   const buildExample = () => {
-    const root = createRootExpansion('overview', 'Article Production Graph')
+    const root = createRootExpansion('overview', 'Synthetic Graph')
     const parent = root[ROOT_EXPANSION_ID]
-    const brief = addChildExpansion(root, parent, 'flow-brief', 'brief', 'Brief & Context')
+    const brief = addChildExpansion(root, parent, 'flow-brief', 'brief', 'Child A')
     const research = addChildExpansion(
       brief.expansions,
       parent,
       'flow-research',
       'research',
-      'Research & Evidence',
+      'Child B',
     )
     return { expansions: research.expansions, briefChild: brief.child, researchChild: research.child, parent }
   }
@@ -320,13 +306,13 @@ describe('multi-branch expansion tree', () => {
   })
 
   it('keeps single-chain geometry identical to the original tree layout', () => {
-    const root = createRootExpansion('overview', 'Article Production Graph')
+    const root = createRootExpansion('overview', 'Synthetic Graph')
     const single = addChildExpansion(
       root,
       root[ROOT_EXPANSION_ID],
       'flow-brief',
       'brief',
-      'Brief & Context',
+      'Child A',
     )
     const next = buildExpansionLayout(single.expansions, 1)
     const old = buildTreeLayout(
@@ -344,22 +330,22 @@ describe('multi-branch expansion tree', () => {
   })
 
   it('collapses a branch with all its descendants and keeps siblings', () => {
-    const root = createRootExpansion('overview', 'Article Production Graph')
+    const root = createRootExpansion('overview', 'Synthetic Graph')
     const parent = root[ROOT_EXPANSION_ID]
-    const brief = addChildExpansion(root, parent, 'flow-brief', 'brief', 'Brief & Context')
+    const brief = addChildExpansion(root, parent, 'flow-brief', 'brief', 'Child A')
     const research = addChildExpansion(
       brief.expansions,
       parent,
       'flow-research',
       'research',
-      'Research & Evidence',
+      'Child B',
     )
     const detail = addChildExpansion(
       research.expansions,
       research.child,
       'serp',
       'detail:research:serp',
-      'SERP',
+      'Detail',
     )
     const collapsed = collapseExpansion(detail.expansions, brief.child.id)
     expect(collapsed.removed.size).toBe(1)
@@ -435,29 +421,29 @@ describe('expand modes, row layout and dense mode', () => {
   }
 
   const buildBranches = () => {
-    const root = createRootExpansion('overview', 'Article Production Graph')
+    const root = createRootExpansion('overview', 'Synthetic Graph')
     const parent = root[ROOT_EXPANSION_ID]
-    const brief = addChildExpansion(root, parent, 'flow-brief', 'brief', 'Brief & Context')
+    const brief = addChildExpansion(root, parent, 'flow-brief', 'brief', 'Child A')
     const research = addChildExpansion(
       brief.expansions,
       parent,
       'flow-research',
       'research',
-      'Research & Evidence',
+      'Child B',
     )
     return research.expansions
   }
 
   const buildFiveBranches = () => {
-    const root = createRootExpansion('overview', 'Article Production Graph')
+    const root = createRootExpansion('overview', 'Synthetic Graph')
     let expansions = root
     const parent = root[ROOT_EXPANSION_ID]
     for (const [anchor, graphId, title] of [
-      ['flow-brief', 'brief', 'Brief & Context'],
-      ['flow-research', 'research', 'Research & Evidence'],
-      ['flow-write', 'write', 'Draft & Assets'],
-      ['flow-ship', 'ship', 'Ship & Track'],
-      ['flow-after', 'after', 'Publish & Measure'],
+      ['flow-brief', 'brief', 'Child A'],
+      ['flow-research', 'research', 'Child B'],
+      ['flow-write', 'write', 'Child C'],
+      ['flow-ship', 'ship', 'Child D'],
+      ['flow-after', 'after', 'Child E'],
     ] as const) {
       expansions = addChildExpansion(expansions, parent, anchor, graphId, title).expansions
     }

@@ -23,8 +23,11 @@ interface DrawTopBarProps {
   theme: 'light' | 'dark'
   boards: DrawBoard[]
   activeBoard: DrawBoard
+  archivedCount: number
   onSelectBoard: (boardId: string) => void
   onCreateBoard: () => void
+  onArchiveBoard: (boardId: string) => void
+  onShowArchived: () => void
   onBack: () => void
   onCrumb: (index: number) => void
   onZoomBy: (factor: number) => void
@@ -49,8 +52,11 @@ export const DrawTopBar = memo(function DrawTopBar({
   theme,
   boards,
   activeBoard,
+  archivedCount,
   onSelectBoard,
   onCreateBoard,
+  onArchiveBoard,
+  onShowArchived,
   onBack,
   onCrumb,
   onZoomBy,
@@ -122,7 +128,7 @@ export const DrawTopBar = memo(function DrawTopBar({
     event.stopPropagation()
     const items = [
       ...(switcherMenuRef.current?.querySelectorAll<HTMLButtonElement>(
-        '.draw-graph-switcher__item, .draw-graph-switcher__new',
+        '.draw-graph-switcher__item, .draw-graph-switcher__new, .draw-graph-switcher__archived',
       ) ?? []),
     ]
     if (items.length === 0) return
@@ -240,42 +246,63 @@ export const DrawTopBar = memo(function DrawTopBar({
               <div className="draw-graph-switcher__list">
                 {boards.map((board) => {
                   const current = board.id === activeBoard.id
+                  const canArchive = boards.length > 1
                   return (
-                    <button
+                    <div
                       key={board.id}
-                      type="button"
-                      role="menuitemradio"
-                      aria-checked={current}
-                      className={`draw-graph-switcher__item${current ? ' is-current' : ''}`}
-                      onClick={() => {
-                        setSwitcherOpen(false)
-                        // Picking the current graph on a drilled layer returns
-                        // to its root layer; other graphs switch the board.
-                        if (current) {
-                          if (!isHome) onCrumb(0)
-                        } else {
-                          onSelectBoard(board.id)
-                        }
-                        requestAnimationFrame(() => switcherButtonRef.current?.focus())
-                      }}
-                      title={board.subtitle || board.title}
+                      className={`draw-graph-switcher__row${current ? ' is-current' : ''}`}
                     >
-                      <span className="draw-graph-switcher__copy">
-                        <span className="draw-graph-switcher__title">{board.title}</span>
-                        <span className="draw-graph-switcher__meta">
-                          {board.builtin ? '默认' : '自定义'}
-                          {board.revision > 1 ? ` · v${board.revision}` : ''}
-                          {current ? (isHome ? ' · 当前' : ' · 当前（回到根层）') : ''}
+                      <button
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={current}
+                        className={`draw-graph-switcher__item${current ? ' is-current' : ''}`}
+                        onClick={() => {
+                          setSwitcherOpen(false)
+                          // Picking the current graph on a drilled layer returns
+                          // to its root layer; other graphs switch the board.
+                          if (current) {
+                            if (!isHome) onCrumb(0)
+                          } else {
+                            onSelectBoard(board.id)
+                          }
+                          requestAnimationFrame(() => switcherButtonRef.current?.focus())
+                        }}
+                        title={board.subtitle || board.title}
+                      >
+                        <span className="draw-graph-switcher__copy">
+                          <span className="draw-graph-switcher__title">{board.title}</span>
+                          <span className="draw-graph-switcher__meta">
+                            {board.revision > 1 ? `v${board.revision}` : '自定义'}
+                            {board.revision > 1 ? ` · v${board.revision}` : ''}
+                            {current ? (isHome ? ' · 当前' : ' · 当前（回到根层）') : ''}
+                          </span>
                         </span>
-                      </span>
-                      <span className="draw-graph-switcher__check" aria-hidden="true">
-                        {current && (
-                          <svg viewBox="0 0 12 12">
-                            <path d="M2.2 6.4 4.8 9l5-5.4" />
-                          </svg>
-                        )}
-                      </span>
-                    </button>
+                        <span className="draw-graph-switcher__check" aria-hidden="true">
+                          {current && (
+                            <svg viewBox="0 0 12 12">
+                              <path d="M2.2 6.4 4.8 9l5-5.4" />
+                            </svg>
+                          )}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="draw-graph-switcher__archive"
+                        aria-label={`归档图表 ${board.title}`}
+                        title={canArchive ? '归档图表' : '至少保留一张未归档图表'}
+                        disabled={!canArchive}
+                        onClick={() => {
+                          setSwitcherOpen(false)
+                          onArchiveBoard(board.id)
+                          requestAnimationFrame(() => switcherButtonRef.current?.focus())
+                        }}
+                      >
+                        <svg viewBox="0 0 14 14" aria-hidden="true">
+                          <path d="M2 3.2h10v2.1H2zM3.1 5.3h7.8v5.5H3.1zM5.1 7.4h3.8" />
+                        </svg>
+                      </button>
+                    </div>
                   )
                 })}
               </div>
@@ -288,6 +315,23 @@ export const DrawTopBar = memo(function DrawTopBar({
                 }}
               >
                 ＋ 新建图表
+              </button>
+              <button
+                type="button"
+                className="draw-graph-switcher__archived"
+                onClick={() => {
+                  switcherButtonRef.current?.focus()
+                  setSwitcherOpen(false)
+                  onShowArchived()
+                }}
+                aria-label={`查看已归档图表（${archivedCount}）`}
+                title="查看已归档图表并恢复"
+              >
+                <svg viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M2 3.2h10v2.1H2zM3.1 5.3h7.8v5.5H3.1zM5.1 7.4h3.8" />
+                </svg>
+                <span>已归档</span>
+                <span className="draw-graph-switcher__archived-count">{archivedCount}</span>
               </button>
             </div>
           )}

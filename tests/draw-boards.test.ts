@@ -1,23 +1,21 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { articleProductionDocument } from '../draw/data/article-production'
 import {
-  BUILTIN_BOARD_ID,
-  OPTIMIZATIONS_BOARD_ID,
+  DRAW_BOARDS_STORAGE_KEY,
   applyGraphAgentDocument,
   buildGraphAgentPrompt,
-  builtinDrawBoard,
   createEmptyDrawBoard,
   graphSessionTitle,
-  normalizeGraphDocument,
-  optimizationPointsBoard,
-  parseGraphAgentReply,
-  readDrawBoardsStore,
-  resetBuiltinBoard,
+  isSketchBoard,
   nextGraphTitle,
+  normalizeGraphDocument,
+  parseGraphAgentReply,
+  persistDrawBoardsStore,
+  readDrawBoardsStore,
 } from '../draw/boards'
-import { optimizationPointsDocument } from '../draw/data/optimizations'
+import { defaultDrawDocument } from '../draw/data/default-document'
+import type { DrawBoard } from '../draw/boards'
 
-const minimalBoard = {
+const minimalDoc = {
   version: '1.1',
   title: 'Test Graph',
   subtitle: 'Sub',
@@ -26,10 +24,26 @@ const minimalBoard = {
   graphs: {
     main: {
       title: 'Main',
-      nodes: [{ id: 'a', order: 1, kicker: 'STEP', phase: 'flow', title: 'A', summary: '', col: 0, row: 0 }],
+      nodes: [
+        { id: 'a', order: 1, kicker: 'STEP', phase: 'flow', title: 'A', summary: '', col: 0, row: 0 },
+      ],
       edges: [],
     },
   },
+}
+
+function storageFor(initial?: string) {
+  const store = new Map<string, string>()
+  if (initial !== undefined) store.set(DRAW_BOARDS_STORAGE_KEY, initial)
+  return {
+    store,
+    localStorage: {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        store.set(key, value)
+      },
+    },
+  }
 }
 
 afterEach(() => {
@@ -37,30 +51,25 @@ afterEach(() => {
 })
 
 describe('draw board model', () => {
-  it('creates a builtin clone and an empty new graph board', () => {
-    const builtin = builtinDrawBoard()
-    expect(builtin.id).toBe(BUILTIN_BOARD_ID)
-    expect(builtin.builtin).toBe(true)
-    expect(builtin.graphs).toEqual(articleProductionDocument.graphs)
-    expect(builtin).not.toBe(articleProductionDocument)
-
-    const empty = createEmptyDrawBoard([builtin])
-    expect(empty.builtin).toBeUndefined()
-    expect(empty.title).not.toBe(builtin.title)
+  it('creates empty boards without any bundled user graph content', () => {
+    expect(Object.values(defaultDrawDocument.graphs).every((g) => g.nodes.length === 0)).toBe(true)
+    const empty = createEmptyDrawBoard([])
+    expect(empty.title).toBe('新图表')
     expect(empty.graphs[empty.startGraph].nodes).toEqual([])
     expect(empty.revision).toBe(1)
-    expect(nextGraphTitle([builtin, empty])).toBe('新图表 2')
+    expect(nextGraphTitle([empty])).toBe('新图表 2')
+    expect(isSketchBoard(empty)).toBe(true)
   })
 
   it('normalizes a valid graph document from an agent reply', () => {
     const doc = normalizeGraphDocument(
       {
-        ...minimalBoard,
+        ...minimalDoc,
         graphs: {
           main: {
             title: 'Main graph',
             nodes: [
-              ...minimalBoard.graphs.main.nodes,
+              ...minimalDoc.graphs.main.nodes,
               { id: 'b', title: 'B', phase: 'flow', order: 2, col: 1, row: 0 },
               { id: 'c', title: 'C', phase: 'new-phase' },
               { id: 'c', title: 'Duplicate C', phase: 'flow' },
@@ -75,7 +84,7 @@ describe('draw board model', () => {
           empty: { title: 'Empty', nodes: [], edges: [] },
         },
       },
-      articleProductionDocument,
+      defaultDrawDocument,
     )
     expect(doc).not.toBeNull()
     expect(doc?.title).toBe('Test Graph')
@@ -84,11 +93,9 @@ describe('draw board model', () => {
     expect(main?.nodes.map((node) => node.id)).toEqual(['a', 'b', 'c', 'c-2'])
     expect(main?.nodes.find((node) => node.id === 'c')?.phase).toBe('new-phase')
     expect(doc?.phases.some((phase) => phase.id === 'new-phase')).toBe(true)
-    // Missing col/row gets a free grid cell, never breaking integers.
     const auto = main?.nodes.find((node) => node.id === 'c')
     expect(Number.isInteger(auto?.col)).toBe(true)
     expect(Number.isInteger(auto?.row)).toBe(true)
-    // Invalid and self edges are dropped; valid duplicate endpoints are kept once.
     expect(main?.edges).toEqual([
       { from: 'a', to: 'b' },
       { from: 'b', to: 'a', kind: 'feedback' },
@@ -97,19 +104,29 @@ describe('draw board model', () => {
 
   it('strips dangling graph references and accepts wrapped documents', () => {
     const doc = normalizeGraphDocument(
-      { document: { ...minimalBoard, graphs: { main: { ...minimalBoard.graphs.main, nodes: [{ ...minimalBoard.graphs.main.nodes[0], graph: 'missing' }] } } } },
-      articleProductionDocument,
+      {
+        document: {
+          ...minimalDoc,
+          graphs: {
+            main: {
+              ...minimalDoc.graphs.main,
+              nodes: [{ ...minimalDoc.graphs.main.nodes[0], graph: 'missing' }],
+            },
+          },
+        },
+      },
+      defaultDrawDocument,
     )
     expect(doc?.graphs.main.nodes[0].graph).toBeUndefined()
-    expect(normalizeGraphDocument({ graphs: {} }, articleProductionDocument)).toBeNull()
-    expect(normalizeGraphDocument('nope', articleProductionDocument)).toBeNull()
+    expect(normalizeGraphDocument({ graphs: {} }, defaultDrawDocument)).toBeNull()
+    expect(normalizeGraphDocument('nope', defaultDrawDocument)).toBeNull()
   })
 
   it('parses magic-graph fences, JSON fences and raw JSON', () => {
     const reply = `完成。
 
 \`\`\`magic-graph
-${JSON.stringify(minimalBoard)}
+${JSON.stringify(minimalDoc)}
 \`\`\`
 
 \`\`\`magic-meta
@@ -120,15 +137,15 @@ outcome: 新增 B 卡片
     expect(parsed?.summary).toBe('新增 B 卡片')
     expect((parsed?.document as { graphs?: unknown })?.graphs).toBeTruthy()
 
-    const jsonFence = `\`\`\`json\n${JSON.stringify(minimalBoard)}\n\`\`\``
+    const jsonFence = `\`\`\`json\n${JSON.stringify(minimalDoc)}\n\`\`\``
     expect(parseGraphAgentReply(jsonFence)?.document).toBeTruthy()
-    expect(parseGraphAgentReply(JSON.stringify(minimalBoard))?.document).toBeTruthy()
+    expect(parseGraphAgentReply(JSON.stringify(minimalDoc))?.document).toBeTruthy()
     expect(parseGraphAgentReply('not a graph')).toBeNull()
   })
 
   it('applies an agent document with a bumped revision and lastAgent note', () => {
-    const board = builtinDrawBoard()
-    const next = applyGraphAgentDocument(board, minimalBoard, {
+    const board = createEmptyDrawBoard([])
+    const next = applyGraphAgentDocument(board, minimalDoc, {
       prompt: '重做整个图表',
       summary: '已重做为单卡图',
       at: '2026-01-01T00:00:00.000Z',
@@ -141,40 +158,47 @@ outcome: 新增 B 卡片
       at: '2026-01-01T00:00:00.000Z',
     })
     expect(next.id).toBe(board.id)
-    expect(next.builtin).toBe(true)
   })
 
-  it('resets the builtin graph content while keeping its session history', () => {
-    const board = { ...builtinDrawBoard(), sessionId: 'sess_x', revision: 4, title: 'Changed' }
-    const reset = resetBuiltinBoard(board)
-    expect(reset.title).toBe('Article Production Graph')
-    expect(reset.revision).toBe(1)
-    expect(reset.sessionId).toBe('sess_x')
-    expect(reset.graphs).toEqual(articleProductionDocument.graphs)
-  })
+  it('builds a compact sketch prompt for empty boards and a full edit prompt for existing boards', () => {
+    const empty = createEmptyDrawBoard([])
+    const sketchPrompt = buildGraphAgentPrompt(empty, '创建一个三步流程图')
+    expect(sketchPrompt).toContain('从空白创建')
+    expect(sketchPrompt).not.toContain('"nodes":[]')
+    expect(sketchPrompt.split('创建一个三步流程图').length - 1).toBe(1)
+    expect(sketchPrompt).toContain('magic-graph')
+    expect(sketchPrompt.length).toBeLessThan(2500)
+    expect(() => buildGraphAgentPrompt(empty, '   ')).toThrow()
 
-  it('builds a bounded prompt for both the builtin and an empty graph', () => {
-    const builtinPrompt = buildGraphAgentPrompt(builtinDrawBoard(), '把 Brief 卡片改名为 Brief & Setup')
-    expect(builtinPrompt.split('\n')[0]).toBe(
-      '编辑 Draw 图表「Article Production Graph」：把 Brief 卡片改名为 Brief & Setup',
-    )
-    expect(builtinPrompt).toContain('magic-graph')
-    expect(builtinPrompt).toContain('"startGraph":"overview"')
-    expect(builtinPrompt.length).toBeLessThanOrEqual(23000)
-    expect(() => buildGraphAgentPrompt(builtinDrawBoard(), '   ')).toThrow()
-
-    const empty = createEmptyDrawBoard()
-    const emptyPrompt = buildGraphAgentPrompt(empty, '创建一个三步流程图')
-    expect(emptyPrompt).toContain('"nodes":[]')
+    const populated: DrawBoard = {
+      ...empty,
+      title: 'My Chart',
+      graphs: { ...defaultDrawDocument.graphs },
+      startGraph: 'flow',
+      revision: 2,
+    }
+    populated.graphs.flow = {
+      ...populated.graphs.flow,
+      nodes: [
+        { id: 'n1', order: 1, kicker: 'STEP', phase: 'flow', title: '现有卡片', summary: '', col: 0, row: 0 },
+      ],
+    }
+    const editPrompt = buildGraphAgentPrompt(populated, '把现有卡片改名')
+    expect(editPrompt).toContain('当前图表（JSON）')
+    expect(editPrompt).toContain('现有卡片')
+    expect(editPrompt.split('把现有卡片改名').length - 1).toBe(1)
+    expect(editPrompt.length).toBeLessThanOrEqual(23000)
   })
 
   it('builds per-graph Magic Hand tree titles', () => {
-    expect(graphSessionTitle({ ...builtinDrawBoard(), title: 'SEO Flow' })).toBe('图表 · SEO Flow')
+    expect(graphSessionTitle({ ...createEmptyDrawBoard([]), title: 'Sample Flow' })).toBe(
+      '图表 · Sample Flow',
+    )
   })
 
   it('rejects oversized prompts', () => {
-    const huge = {
-      ...builtinDrawBoard(),
+    const huge: DrawBoard = {
+      ...createEmptyDrawBoard([]),
       graphs: {
         main: {
           title: 'Huge',
@@ -182,7 +206,7 @@ outcome: 新增 B 卡片
             id: `n${index}`,
             order: index + 1,
             kicker: 'STEP',
-            phase: 'brief',
+            phase: 'flow',
             title: '长标题'.repeat(60),
             summary: '长摘要'.repeat(120),
             col: index % 8,
@@ -197,167 +221,69 @@ outcome: 新增 B 卡片
   })
 })
 
-describe('seeded optimization board', () => {
-  it('contains valid multi-level graphs for the optimization list', () => {
-    const board = optimizationPointsBoard()
-    expect(board.id).toBe(OPTIMIZATIONS_BOARD_ID)
-    expect(board.title).toBe('性能优化清单')
-    expect(board.builtin).toBeUndefined()
-    expect(board.startGraph).toBe('overview')
-    const overview = board.graphs.overview
-    expect(overview.nodes).toHaveLength(6)
-    expect(overview.nodes.every((node) => Boolean(node.graph))).toBe(true)
-    expect(Object.keys(board.graphs).sort()).toEqual(
-      ['input', 'motion', 'overview', 'process', 'result', 'state', 'submit'].sort(),
-    )
-    const phaseIds = new Set(board.phases.map((phase) => phase.id))
-    let totalNodes = 0
-    for (const graph of Object.values(board.graphs)) {
-      totalNodes += graph.nodes.length
-      expect(new Set(graph.nodes.map((node) => node.id)).size).toBe(graph.nodes.length)
-      const nodeIds = new Set(graph.nodes.map((node) => node.id))
-      for (const node of graph.nodes) {
-        expect(phaseIds.has(node.phase)).toBe(true)
-        expect(Number.isInteger(node.col)).toBe(true)
-        expect(Number.isInteger(node.row)).toBe(true)
-        expect(node.col).toBeGreaterThanOrEqual(0)
-        expect(node.row).toBeGreaterThanOrEqual(0)
-        if (node.graph) expect(board.graphs[node.graph]).toBeTruthy()
-      }
-      for (const edge of graph.edges) {
-        expect(nodeIds.has(edge.from)).toBe(true)
-        expect(nodeIds.has(edge.to)).toBe(true)
-        expect(edge.from).not.toBe(edge.to)
-      }
-    }
-    expect(totalNodes).toBe(27)
-    expect(optimizationPointsDocument.graphs.submit.nodes).toHaveLength(3)
-    expect(optimizationPointsDocument.graphs.motion.nodes).toHaveLength(4)
-    expect(optimizationPointsDocument.graphs.input.nodes).toHaveLength(3)
-    expect(optimizationPointsDocument.graphs.state.nodes).toHaveLength(5)
-    expect(optimizationPointsDocument.graphs.result.nodes).toHaveLength(2)
-    expect(optimizationPointsDocument.graphs.process.nodes).toHaveLength(4)
-    expect(
-      optimizationPointsDocument.graphs.motion.nodes.some((node) => node.id === 'motion-hover'),
-    ).toBe(true)
-    expect(
-      optimizationPointsDocument.graphs.input.nodes.some((node) => node.id === 'input-card-drag'),
-    ).toBe(true)
-    expect(
-      optimizationPointsDocument.graphs.state.nodes.some((node) => node.id === 'state-draw'),
-    ).toBe(true)
-    expect(
-      optimizationPointsDocument.graphs.state.nodes.some((node) => node.id === 'state-initial'),
-    ).toBe(true)
-    expect(optimizationPointsDocument.graphs.process.nodes.map((node) => node.id)).toEqual([
-      'process-main',
-      'process-offloaded',
-      'process-offloadable',
-      'process-boundaries',
-    ])
-    for (const graph of Object.values(optimizationPointsDocument.graphs)) {
-      for (const node of graph.nodes) {
-        if (node.graph) continue
-        expect(node.points?.length, `${node.id} points`).toBeGreaterThan(0)
-        expect(node.inputs).toBeUndefined()
-        expect(node.outputs).toBeUndefined()
-        expect(node.rules).toBeUndefined()
-        expect(node.gates).toBeUndefined()
-        expect(node.failures).toBeUndefined()
-      }
-    }
+describe('draw board persistence', () => {
+  it('seeds a single empty board for first-time browsers', () => {
+    const { localStorage } = storageFor()
+    vi.stubGlobal('window', { localStorage })
+    const fresh = readDrawBoardsStore()
+    expect(fresh.boards).toHaveLength(1)
+    expect(fresh.boards[0].graphs[fresh.boards[0].startGraph].nodes).toEqual([])
+    expect(fresh.activeBoardId).toBe(fresh.boards[0].id)
   })
 
-  it('seeds the new board for first-time and existing browsers and activates it once', () => {
-    const freshStorage = new Map<string, string>()
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => freshStorage.get(key) ?? null,
-        setItem: (key: string, value: string) => freshStorage.set(key, value),
+  it('preserves existing user boards from localStorage without injecting seeded data', () => {
+    const userBoard: DrawBoard = {
+      ...createEmptyDrawBoard([]),
+      id: 'user-board',
+      title: 'My private chart',
+      revision: 3,
+      graphs: {
+        flow: {
+          title: 'Flow',
+          nodes: [
+            { id: 'x', order: 1, kicker: 'STEP', phase: 'flow', title: 'X', summary: '', col: 0, row: 0 },
+          ],
+          edges: [],
+        },
       },
-    })
-    const fresh = readDrawBoardsStore()
-    expect(fresh.boards.map((board) => board.id)).toEqual([
-      BUILTIN_BOARD_ID,
-      OPTIMIZATIONS_BOARD_ID,
-    ])
-    expect(fresh.activeBoardId).toBe(OPTIMIZATIONS_BOARD_ID)
-
-    const existingStore = JSON.stringify({
-      version: 1,
-      boards: [builtinDrawBoard()],
-      activeBoardId: BUILTIN_BOARD_ID,
-    })
-    const existingStorage = new Map([[ 'magichand.draw-boards.v1', existingStore ]])
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => existingStorage.get(key) ?? null,
-        setItem: (key: string, value: string) => existingStorage.set(key, value),
-      },
-    })
-    const seeded = readDrawBoardsStore()
-    expect(seeded.boards.some((board) => board.id === OPTIMIZATIONS_BOARD_ID)).toBe(true)
-    expect(seeded.activeBoardId).toBe(OPTIMIZATIONS_BOARD_ID)
-
-    const persisted = JSON.stringify({
-      version: 1,
-      boards: [builtinDrawBoard(), optimizationPointsBoard()],
-      activeBoardId: BUILTIN_BOARD_ID,
-    })
-    const persistedStorage = new Map([[ 'magichand.draw-boards.v1', persisted ]])
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => persistedStorage.get(key) ?? null,
-        setItem: (key: string, value: string) => persistedStorage.set(key, value),
-      },
-    })
-    const restored = readDrawBoardsStore()
-    expect(restored.boards.some((board) => board.id === OPTIMIZATIONS_BOARD_ID)).toBe(true)
-    expect(restored.activeBoardId).toBe(BUILTIN_BOARD_ID)
-
-    // An unedited one-level seed is upgraded to the multi-level graph, while an
-    // edited board (revision > 1) is preserved.
-    const legacyBoard = {
-      ...optimizationPointsBoard(),
-      graphs: { flow: optimizationPointsDocument.graphs.submit },
-      startGraph: 'flow',
-      revision: 1,
     }
-    const legacyStore = JSON.stringify({
+    const serialized = JSON.stringify({
       version: 1,
-      boards: [builtinDrawBoard(), legacyBoard],
-      activeBoardId: OPTIMIZATIONS_BOARD_ID,
+      boards: [{ ...userBoard, builtin: true }],
+      activeBoardId: 'user-board',
     })
-    const legacyStorage = new Map([['magichand.draw-boards.v1', legacyStore]])
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => legacyStorage.get(key) ?? null,
-        setItem: (key: string, value: string) => legacyStorage.set(key, value),
-      },
-    })
-    const upgraded = readDrawBoardsStore()
-    const upgradedBoard = upgraded.boards.find((board) => board.id === OPTIMIZATIONS_BOARD_ID)
-    expect(upgradedBoard?.graphs.overview?.nodes).toHaveLength(6)
-    expect(upgradedBoard?.graphs.process?.nodes).toHaveLength(4)
-    expect(upgradedBoard?.graphs.submit?.nodes).toHaveLength(3)
+    const { localStorage } = storageFor(serialized)
+    vi.stubGlobal('window', { localStorage })
+    const restored = readDrawBoardsStore()
+    expect(restored.boards).toHaveLength(1)
+    expect(restored.boards[0].id).toBe('user-board')
+    expect(restored.boards[0].title).toBe('My private chart')
+    expect(restored.boards[0].graphs.flow.nodes).toHaveLength(1)
+    expect(restored.activeBoardId).toBe('user-board')
+  })
 
-    const editedBoard = { ...legacyBoard, revision: 2 }
-    const editedStore = JSON.stringify({
-      version: 1,
-      boards: [builtinDrawBoard(), editedBoard],
-      activeBoardId: BUILTIN_BOARD_ID,
-    })
-    const editedStorage = new Map([['magichand.draw-boards.v1', editedStore]])
-    vi.stubGlobal('window', {
-      localStorage: {
-        getItem: (key: string) => editedStorage.get(key) ?? null,
-        setItem: (key: string, value: string) => editedStorage.set(key, value),
-      },
-    })
-    const preserved = readDrawBoardsStore()
-    const preservedBoard = preserved.boards.find((board) => board.id === OPTIMIZATIONS_BOARD_ID)
-    expect(preservedBoard?.graphs.overview).toBeUndefined()
-    expect(preservedBoard?.revision).toBe(2)
-    expect(preserved.activeBoardId).toBe(BUILTIN_BOARD_ID)
+  it('falls back to an empty board when storage is corrupt', () => {
+    const { localStorage } = storageFor('{not json')
+    vi.stubGlobal('window', { localStorage })
+    const restored = readDrawBoardsStore()
+    expect(restored.boards).toHaveLength(1)
+    expect(restored.boards[0].graphs[restored.boards[0].startGraph].nodes).toEqual([])
+  })
+
+  it('persists boards and round-trips them', () => {
+    const { localStorage, store } = storageFor()
+    vi.stubGlobal('window', { localStorage })
+    const board = createEmptyDrawBoard([])
+    board.graphs[board.startGraph].nodes = [
+      { id: 'n1', order: 1, kicker: 'STEP', phase: 'flow', title: 'N1', summary: 'S', col: 0, row: 0 },
+    ]
+    persistDrawBoardsStore({ version: 1, boards: [board], activeBoardId: board.id })
+    expect(store.has(DRAW_BOARDS_STORAGE_KEY)).toBe(true)
+    const restored = readDrawBoardsStore()
+    expect(restored.boards[0].graphs[restored.boards[0].startGraph].nodes[0].title).toBe('N1')
   })
 })
+
+// Keep a reference to the removed built-in document shape out of the repo data:
+// tests construct their own minimal graphs instead of importing user boards.
+void ({} as never)

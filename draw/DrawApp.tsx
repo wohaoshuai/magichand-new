@@ -61,13 +61,17 @@ import {
   startModel,
 } from './graph-model'
 import {
+  activeDrawBoards,
+  archiveDrawBoard,
+  archivedDrawBoards,
   createEmptyDrawBoard,
   persistDrawBoardsStore,
   readDrawBoardsStore,
-  resetBuiltinBoard,
+  restoreDrawBoard,
   updateBoardSessionId,
   type DrawBoard,
 } from './boards'
+import { DrawArchivePanel } from './components/DrawArchivePanel'
 import { ensureGraphSession } from './graph-agent'
 import { buildExpansionLayout, type ExpansionTreeLayout } from './tree-layout'
 import type {
@@ -176,6 +180,7 @@ export default function DrawApp() {
   const [boards, setBoards] = useState<DrawBoard[]>(initialBoardsStore.boards)
   const [activeBoardId, setActiveBoardId] = useState(initialBoardsStore.activeBoardId)
   const [composerOpen, setComposerOpen] = useState(false)
+  const [archivePanelOpen, setArchivePanelOpen] = useState(false)
   const [expansions, setExpansions] = useState<ExpansionMap>(() =>
     createRootExpansion(
       initialBoard.startGraph,
@@ -241,11 +246,16 @@ export default function DrawApp() {
   densityRef.current = density
   const cardModeRef = useRef(cardMode)
   cardModeRef.current = cardMode
-  const activeBoard = boards.find((board) => board.id === activeBoardId) ?? boards[0]
+  const activeBoards = useMemo(() => activeDrawBoards(boards), [boards])
+  const archivedBoards = useMemo(() => archivedDrawBoards(boards), [boards])
+  const activeBoard =
+    activeBoards.find((board) => board.id === activeBoardId) ?? activeBoards[0] ?? boards[0]
   const activeBoardIdRef = useRef(activeBoard.id)
   activeBoardIdRef.current = activeBoard.id
   const composerOpenRef = useRef(composerOpen)
   composerOpenRef.current = composerOpen
+  const archivePanelOpenRef = useRef(archivePanelOpen)
+  archivePanelOpenRef.current = archivePanelOpen
   const expandedCardsByPanel = useMemo(
     () => expandedAnchorIdsByPanel(expansions),
     [expansions],
@@ -776,10 +786,12 @@ export default function DrawApp() {
 
   /**
    * Nudge a camera view only when the given card is outside the safe area.
-   * This is the previous focus behavior, with a symmetric horizontal margin
-   * of at least 20% of the viewport width on both sides (plus room for the
-   * focused card's 1.04x hover growth) so edge cases near either edge are
-   * never clipped.
+   * This is the previous focus behavior, with symmetric horizontal margins
+   * of at least 20% of the viewport width and symmetric vertical margins of
+   * at least 15% of the viewport height (plus room for the focused card's
+   * 1.04x hover growth) so edge cases near any edge are never clipped. The
+   * top bound still clears the top bar / breadcrumb pill when that is taller
+   * than the 15% margin.
    */
   const viewWithNodeInSafeArea = (
     view: View,
@@ -805,17 +817,20 @@ export default function DrawApp() {
       rect.top + view.y + (band.offsetY + cardRect.top) * scale
     const crumbsRect = document.querySelector('.draw-crumbs')?.getBoundingClientRect()
     const topbarRect = document.querySelector('.draw-topbar')?.getBoundingClientRect()
+    const hoverGrowX = cardW * 0.025
+    const hoverGrowY = cardH * 0.025
+    // Symmetric safe margins: 20% of the viewport width on left/right and 15%
+    // of the viewport height on top/bottom, always clearing the top bar too.
+    const sideMargin = Math.max(12, rect.width * 0.2)
+    const verticalMargin = Math.max(12, rect.height * 0.15)
     const topBound = Math.max(
-      rect.top + 8,
+      rect.top + verticalMargin + hoverGrowY,
       (crumbsRect?.bottom ?? 64) + 14,
       topbarRect ? topbarRect.bottom + 10 : 0,
     )
-    const bottomBound = rect.bottom - 8
-    const hoverGrow = cardW * 0.025
-    // Same safe margin on both sides: at least 20% of the viewport width.
-    const sideMargin = Math.max(12, rect.width * 0.2)
-    const leftBound = rect.left + sideMargin + hoverGrow
-    const rightBound = rect.right - sideMargin - hoverGrow
+    const bottomBound = rect.bottom - verticalMargin - hoverGrowY
+    const leftBound = rect.left + sideMargin + hoverGrowX
+    const rightBound = rect.right - sideMargin - hoverGrowX
     let dx = 0
     let dy = 0
     if (cardLeft < leftBound) dx = leftBound - cardLeft
@@ -903,8 +918,9 @@ export default function DrawApp() {
   /**
    * After keyboard (arrow / Tab) movement, only nudge the camera when the
    * focused card is outside the safe area (keeping the previous focus
-   * behavior). Both horizontal safe margins are at least 20% of the viewport
-   * width so extreme cases near either edge remain fully visible.
+   * behavior). Horizontal safe margins are at least 20% of the viewport width
+   * and vertical safe margins at least 15% of the viewport height so extreme
+   * cases near any edge remain fully visible.
    */
   const ensureFocusedCardVisible = () => {
     const stage = stageRef.current
@@ -1061,6 +1077,7 @@ export default function DrawApp() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (archivePanelOpenRef.current) return
       const target = event.target instanceof HTMLElement ? event.target : null
       const active = document.activeElement instanceof HTMLElement ? document.activeElement : null
       if (
@@ -1480,7 +1497,7 @@ export default function DrawApp() {
 
   const selectBoard = (boardId: string) => {
     if (boardId === activeBoardIdRef.current) return
-    const next = boards.find((board) => board.id === boardId)
+    const next = boards.find((board) => board.id === boardId && !board.archivedAt)
     if (!next) return
     activeBoardIdRef.current = next.id
     setActiveBoardId(next.id)
@@ -1509,18 +1526,42 @@ export default function DrawApp() {
       })
   }
 
-  const resetBoard = (boardId: string) => {
-    const current = boards.find((board) => board.id === boardId)
-    if (!current?.builtin) return
-    const reset = resetBuiltinBoard(current)
-    setBoards((currentBoards) =>
-      currentBoards.map((board) => (board.id === boardId ? reset : board)),
+  const archiveBoard = (boardId: string) => {
+    const target = boards.find((board) => board.id === boardId)
+    if (!target || target.archivedAt) return
+    const remaining = boards.filter((board) => board.id !== boardId && !board.archivedAt)
+    // Keep at least one active graph so the canvas always has a board to show.
+    if (remaining.length === 0) return
+    const updated = boards.map((board) =>
+      board.id === boardId ? archiveDrawBoard(board) : board,
     )
-    if (boardId === activeBoardIdRef.current) syncBoardToCanvas(reset)
+    setBoards(updated)
+    if (boardId === activeBoardIdRef.current) {
+      const index = boards.findIndex((board) => board.id === boardId)
+      const next =
+        remaining.find((board) => boards.indexOf(board) > index) ?? remaining[0]
+      activeBoardIdRef.current = next.id
+      setActiveBoardId(next.id)
+      syncBoardToCanvas(next)
+    }
+  }
+
+  const restoreBoard = (boardId: string) => {
+    setBoards((current) =>
+      current.map((board) =>
+        board.id === boardId && board.archivedAt ? restoreDrawBoard(board) : board,
+      ),
+    )
   }
 
   const handleBoardUpdated = (updated: DrawBoard) => {
-    setBoards((current) => current.map((board) => (board.id === updated.id ? updated : board)))
+    setBoards((current) =>
+      current.map((board) => {
+        if (board.id !== updated.id) return board
+        // Agent replies from before an archive must not silently unarchive it.
+        return board.archivedAt ? { ...updated, archivedAt: board.archivedAt } : updated
+      }),
+    )
     if (updated.id === activeBoardIdRef.current) syncBoardToCanvas(updated)
   }
 
@@ -1538,7 +1579,8 @@ export default function DrawApp() {
   const actionsRef = useRef({
     selectBoard,
     createBoard,
-    resetBoard,
+    archiveBoard,
+    restoreBoard,
     handleBoardUpdated,
     handleBoardSession,
     goBack,
@@ -1550,7 +1592,8 @@ export default function DrawApp() {
   actionsRef.current = {
     selectBoard,
     createBoard,
-    resetBoard,
+    archiveBoard,
+    restoreBoard,
     handleBoardUpdated,
     handleBoardSession,
     goBack,
@@ -1564,10 +1607,16 @@ export default function DrawApp() {
     [],
   )
   const stableCreateBoard = useCallback(() => actionsRef.current.createBoard(), [])
-  const stableResetBoard = useCallback(
-    (boardId: string) => actionsRef.current.resetBoard(boardId),
+  const stableArchiveBoard = useCallback(
+    (boardId: string) => actionsRef.current.archiveBoard(boardId),
     [],
   )
+  const stableRestoreBoard = useCallback(
+    (boardId: string) => actionsRef.current.restoreBoard(boardId),
+    [],
+  )
+  const openArchivePanel = useCallback(() => setArchivePanelOpen(true), [])
+  const closeArchivePanel = useCallback(() => setArchivePanelOpen(false), [])
   const stableBoardUpdated = useCallback(
     (board: DrawBoard) => actionsRef.current.handleBoardUpdated(board),
     [],
@@ -1634,10 +1683,13 @@ export default function DrawApp() {
         cardMode={cardMode}
         expandMode={expandMode}
         theme={theme}
-        boards={boards}
+        boards={activeBoards}
+        archivedCount={archivedBoards.length}
         activeBoard={activeBoard}
         onSelectBoard={stableSelectBoard}
         onCreateBoard={stableCreateBoard}
+        onArchiveBoard={stableArchiveBoard}
+        onShowArchived={openArchivePanel}
         onBack={stableGoBack}
         onCrumb={stableCrumb}
         onZoomBy={zoomBy}
@@ -1678,7 +1730,9 @@ export default function DrawApp() {
           const expandedIds = expandedCardsByPanel.get(band.id)
           return (
             <GraphLayer
-              key={`layer-${band.id}`}
+              // Include the board id so switching boards with the same graph id
+              // never reuses stale memoized cards/edges from the previous board.
+              key={`${activeBoard.id}-layer-${band.id}`}
               model={model}
               depth={band.depth}
               expansionId={band.id}
@@ -1729,14 +1783,21 @@ export default function DrawApp() {
 
       <DrawGraphComposer
         open={composerOpen}
-        boards={boards}
+        boards={activeBoards}
         activeBoard={activeBoard}
         onSelectBoard={stableSelectBoard}
         onCreateBoard={stableCreateBoard}
-        onResetBoard={stableResetBoard}
         onBoardUpdated={stableBoardUpdated}
         onBoardSession={stableBoardSession}
       />
+
+      {archivePanelOpen && (
+        <DrawArchivePanel
+          boards={archivedBoards}
+          onClose={closeArchivePanel}
+          onRestore={stableRestoreBoard}
+        />
+      )}
 
       {selectedNode && focusRect && focusTarget && (
         <DrawFocusOverlay

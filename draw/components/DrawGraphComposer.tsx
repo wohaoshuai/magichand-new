@@ -15,7 +15,6 @@ interface DrawGraphComposerProps {
   activeBoard: DrawBoard
   onSelectBoard: (boardId: string) => void
   onCreateBoard: () => void
-  onResetBoard: (boardId: string) => void
   onBoardUpdated: (board: DrawBoard) => void
   onBoardSession: (boardId: string, sessionId: string) => void
 }
@@ -69,7 +68,6 @@ export const DrawGraphComposer = memo(function DrawGraphComposer({
   activeBoard,
   onSelectBoard,
   onCreateBoard,
-  onResetBoard,
   onBoardUpdated,
   onBoardSession,
 }: DrawGraphComposerProps) {
@@ -83,7 +81,6 @@ export const DrawGraphComposer = memo(function DrawGraphComposer({
   const counts = graphCounts(activeBoard)
   const activeGraph = activeBoard.graphs[activeBoard.startGraph]
   const isEmptyGraph = counts.nodes === 0
-  const builtinModified = activeBoard.builtin === true && activeBoard.revision > 1
 
   useEffect(() => {
     const input = inputRef.current
@@ -159,24 +156,6 @@ export const DrawGraphComposer = memo(function DrawGraphComposer({
     event.preventDefault()
     event.stopPropagation()
     void submitPrompt()
-  }
-
-  const resetBuiltin = () => {
-    if (
-      typeof window !== 'undefined' &&
-      typeof window.confirm === 'function' &&
-      !window.confirm('恢复默认图表？对默认图表的所有 prompt 修改将被还原。')
-    ) {
-      return
-    }
-    const targetId = activeBoard.id
-    setAgentRuns((current) => {
-      if (!(targetId in current)) return current
-      const next = { ...current }
-      delete next[targetId]
-      return next
-    })
-    onResetBoard(targetId)
   }
 
   let statusContent
@@ -260,7 +239,7 @@ export const DrawGraphComposer = memo(function DrawGraphComposer({
                 >
                   {boards.map((board) => (
                     <option key={board.id} value={board.id}>
-                      {board.builtin ? `${board.title}（默认）` : board.title}
+                      {board.title}
                       {board.revision > 1 ? ` · v${board.revision}` : ''}
                     </option>
                   ))}
@@ -270,18 +249,7 @@ export const DrawGraphComposer = memo(function DrawGraphComposer({
             <span className="draw-graph-agent__meta">
               {counts.nodes} 张卡片 · {counts.edges} 条连线
               {activeGraph ? ` · ${activeGraph.title}` : ''}
-              {builtinModified ? ' · 已修改' : ''}
             </span>
-            {builtinModified && (
-              <button
-                type="button"
-                className="draw-graph-reset"
-                onClick={resetBuiltin}
-                title="恢复默认图表内容"
-              >
-                恢复默认
-              </button>
-            )}
             <span className="draw-graph-prompt__hint">Enter 发送 · Shift+Enter 换行</span>
           </div>
           <div className="composer__row">

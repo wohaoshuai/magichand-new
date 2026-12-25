@@ -175,7 +175,9 @@
   .draw-crumbs__chevron,
   .draw-graph-switcher,
   .draw-graph-switcher__item,
-  .draw-graph-switcher__new {
+  .draw-graph-switcher__archive,
+  .draw-graph-switcher__new,
+  .draw-graph-switcher__archived {
     transition: none !important;
     animation: none !important;
   }
