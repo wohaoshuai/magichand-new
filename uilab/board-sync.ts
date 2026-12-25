@@ -47,6 +47,9 @@ export function startUiLabBoardSync(
 ): () => void {
   const sync = createBoardStoreSync<UiLabStore>({
     apiPath: '/api/uilab/boards',
+    // Shares /api/events (existing proxy SSE location, buffering off + auth gate).
+    eventsPath: '/api/events?channel=uilab-boards',
+    eventKind: 'uilab',
     changeEvent: UILAB_BOARDS_CHANGE_EVENT,
     hadLocalAtStart,
     normalize: (raw) => (isStoreShape(raw) ? normalizeUiLabStore(raw, catalog) : null),

@@ -6,12 +6,23 @@
  * - First hydration uploads local-only boards when the server file is missing.
  * - Local edits are PUT with the last server revision (optimistic concurrency).
  * - On HTTP 409 conflicts the local and server boards merge per board, then retry.
- * - Polling (`?since=<revision>`) adopts changes from other devices/tabs.
+ * - Realtime cross-device updates arrive over SSE (`/api/events?channel=...`)
+ *   as incremental board snapshots + CRUD changes; the client patches its store
+ *   incrementally and reuses the existing Draw live-crud diff transitions.
+ * - Polling (`?since=<revision>`) stays as a safety net/fallback; a missing
+ *   sequence window triggers a full snapshot pull + diff (`resync`).
  *
  * The activeBoardId is treated as a per-device UI preference: it is stored
  * with the file but never marks a store dirty and is preserved locally when
  * remote boards are adopted.
  */
+
+import {
+  isBoardStoreEvent,
+  isBoardStoreResync,
+  type BoardStoreEvent,
+  type BoardStoreKind,
+} from '../../shared/board-events'
 
 export interface BoardStoreEnvelope<T> {
   exists: boolean
@@ -24,6 +35,13 @@ export interface BoardStoreLike {
   version?: unknown
   boards: Array<{ id: string }>
   activeBoardId: string
+}
+
+export interface BoardStoreEventSourceLike {
+  addEventListener: (type: string, listener: (event: MessageEvent) => void) => void
+  close: () => void
+  onerror?: ((event: Event) => void) | null
+  onopen?: ((event: Event) => void) | null
 }
 
 export interface BoardStoreSyncOptions<T> {
@@ -44,10 +62,18 @@ export interface BoardStoreSyncOptions<T> {
   hadLocalAtStart: boolean
   /** Local-change event dispatched by the app's persist function. */
   changeEvent?: string
+  /** SSE endpoint (channel query already included), e.g. `/api/events?channel=draw-boards`. */
+  eventsPath?: string
+  /** Optional expected store kind for incoming SSE messages. */
+  eventKind?: BoardStoreKind
+  eventSourceFactory?: (url: string) => BoardStoreEventSourceLike | null
+  /** Stable per-tab identity so a client skips its own write echoes. */
+  actorId?: string
   fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>
   pollIntervalMs?: number
   saveDebounceMs?: number
   retryDelayMs?: number
+  reconnectDelayMs?: number
 }
 
 export interface BoardStoreSyncController {
@@ -82,6 +108,61 @@ export function keepLocalActive<T extends BoardStoreLike>(local: T, incoming: T)
   return incoming
 }
 
+function createActorId(): string {
+  try {
+    const cryptoApi = globalThis.crypto
+    if (cryptoApi && typeof cryptoApi.randomUUID === 'function') {
+      return `actor-${cryptoApi.randomUUID().replace(/-/g, '').slice(0, 16)}`
+    }
+  } catch {
+    // Fall back to a random token below.
+  }
+  return `actor-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/**
+ * Patch a board store with the increment carried by one SSE message: replace
+ * updated boards by id, append created boards, drop removed boards and keep
+ * the local active board when it still exists.
+ */
+export function applyBoardStoreEvent<T extends BoardStoreLike>(
+  local: T,
+  event: BoardStoreEvent,
+): T | null {
+  if (!Array.isArray(event.boards) || !Array.isArray(event.removedBoardIds)) return null
+  if (!Array.isArray(local.boards)) return null
+  const incoming: Array<{ id: string }> = []
+  for (const entry of event.boards) {
+    if (!isRecord(entry) || typeof entry.id !== 'string' || !entry.id.trim()) return null
+    incoming.push(entry as { id: string } & Record<string, unknown>)
+  }
+  const removed = new Set(event.removedBoardIds)
+  const incomingById = new Map(incoming.map((board) => [board.id, board]))
+  const seen = new Set<string>()
+  const boards: Array<{ id: string }> = []
+  for (const board of local.boards) {
+    if (!board || typeof board.id !== 'string') continue
+    if (removed.has(board.id)) continue
+    const replacement = incomingById.get(board.id)
+    const nextBoard = replacement ?? board
+    boards.push(nextBoard)
+    seen.add(board.id)
+  }
+  for (const board of incoming) {
+    if (seen.has(board.id)) continue
+    boards.push(board)
+    seen.add(board.id)
+  }
+  if (boards.length === 0) return null
+  let activeBoardId = local.activeBoardId
+  if (!boards.some((board) => board.id === activeBoardId)) {
+    const activeCandidate =
+      boards.find((board) => !(board as { archivedAt?: unknown }).archivedAt) ?? boards[0]
+    activeBoardId = activeCandidate.id
+  }
+  return { ...local, boards: boards as T['boards'], activeBoardId }
+}
+
 function parseEnvelope<T>(data: unknown): BoardStoreEnvelope<T> | null {
   if (!isRecord(data) || typeof data.exists !== 'boolean') return null
   const revision = typeof data.revision === 'number' && Number.isFinite(data.revision)
@@ -100,6 +181,13 @@ export function createBoardStoreSync<T>(
   const pollIntervalMs = options.pollIntervalMs ?? 2000
   const saveDebounceMs = options.saveDebounceMs ?? 200
   const retryDelayMs = options.retryDelayMs ?? 3000
+  const reconnectDelayMs = options.reconnectDelayMs ?? 1500
+  const actorId = options.actorId ?? createActorId()
+  const eventSourceFactory =
+    options.eventSourceFactory ??
+    (typeof EventSource !== 'undefined'
+      ? (url: string) => new EventSource(url) as unknown as BoardStoreEventSourceLike
+      : undefined)
 
   let revision = 0
   let lastSyncedSnapshot: string | null = null
@@ -108,8 +196,10 @@ export function createBoardStoreSync<T>(
   let retryAfter = 0
   let flushTimer: ReturnType<typeof setTimeout> | null = null
   let pollTimer: ReturnType<typeof setInterval> | null = null
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let activeFlush: Promise<void> | null = null
   let activeHydrate: Promise<void> | null = null
+  let eventSource: BoardStoreEventSourceLike | null = null
 
   function remoteUrl(since?: number): string {
     return since === undefined ? options.apiPath : `${options.apiPath}?since=${since}`
@@ -138,7 +228,7 @@ export function createBoardStoreSync<T>(
         method: 'PUT',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ store: local, baseRevision: revision }),
+        body: JSON.stringify({ store: local, baseRevision: revision, actorId }),
       })
     } catch {
       backoff(retryDelayMs)
@@ -179,7 +269,7 @@ export function createBoardStoreSync<T>(
     retryAfter = 0
     revision =
       typeof data.revision === 'number' && Number.isFinite(data.revision)
-        ? Math.max(revision + 1, Math.floor(data.revision))
+        ? Math.max(0, Math.floor(data.revision))
         : revision + 1
     lastSyncedSnapshot = localSnapshot
     // Local may have changed while the request was in flight.
@@ -196,6 +286,183 @@ export function createBoardStoreSync<T>(
         activeFlush = null
       })
     return activeFlush
+  }
+
+  /** Fold a full server snapshot into local state, merging pending local edits. */
+  async function applyRemoteStore(remote: T, rev: number): Promise<void> {
+    const remoteSnapshot = snapshot(remote)
+    const local = options.readLocal()
+    const localSnapshot = snapshot(local)
+    const hasPendingLocal = localSnapshot !== lastSyncedSnapshot
+    revision = rev
+    if (!hasPendingLocal) {
+      lastSyncedSnapshot = remoteSnapshot
+      if (remoteSnapshot === localSnapshot) return
+      const next = options.preserveActive ? options.preserveActive(local, remote) : remote
+      options.writeLocal(next)
+      options.adopt(next)
+      return
+    }
+    let merged = options.merge ? options.merge(local, remote) : local
+    if (options.preserveActive) merged = options.preserveActive(local, merged)
+    lastSyncedSnapshot = remoteSnapshot
+    if (snapshot(merged) === remoteSnapshot) {
+      const next = options.preserveActive ? options.preserveActive(local, remote) : remote
+      lastSyncedSnapshot = snapshot(next)
+      options.writeLocal(next)
+      options.adopt(next)
+      return
+    }
+    options.writeLocal(merged)
+    options.adopt(merged)
+    await flush()
+  }
+
+  async function resyncFromServer(): Promise<void> {
+    if (stopped) return
+    let response: Response
+    try {
+      response = await fetchImpl(remoteUrl(), { credentials: 'same-origin' })
+    } catch {
+      backoff(retryDelayMs)
+      return
+    }
+    if (response.status === 404) {
+      backoff(15000)
+      return
+    }
+    if (!response.ok) return
+    const envelope = parseEnvelope<T>(await readJson(response))
+    if (!envelope) return
+    if (!envelope.exists) {
+      revision = 0
+      lastSyncedSnapshot = null
+      return
+    }
+    const remote = envelope.store != null ? options.normalize(envelope.store) : null
+    if (!remote) return
+    await applyRemoteStore(remote, envelope.revision)
+  }
+
+  async function applyIncomingEvent(event: BoardStoreEvent): Promise<void> {
+    if (stopped || !hydrated) return
+    if (options.eventKind && event.kind !== options.eventKind) return
+    if (event.revision <= revision) return
+    if (event.actorId && event.actorId === actorId) return
+    if (event.seq !== revision + 1) {
+      await resyncFromServer()
+      return
+    }
+    const local = options.readLocal()
+    const localSnapshot = snapshot(local)
+    if (localSnapshot !== lastSyncedSnapshot) {
+      // Local edits are unsaved: merge against the authoritative server store.
+      await resyncFromServer()
+      return
+    }
+    const patched = applyBoardStoreEvent(local as unknown as BoardStoreLike, event) as unknown as
+      | T
+      | null
+    if (!patched) {
+      await resyncFromServer()
+      return
+    }
+    let next = options.normalize(patched)
+    if (!next) {
+      await resyncFromServer()
+      return
+    }
+    if (options.preserveActive) next = options.preserveActive(local, next)
+    const nextSnapshot = snapshot(next)
+    revision = event.revision
+    lastSyncedSnapshot = nextSnapshot
+    if (nextSnapshot !== localSnapshot) {
+      options.writeLocal(next)
+      options.adopt(next)
+    }
+  }
+
+  function handleBoardMessage(raw: unknown): void {
+    let data: unknown
+    try {
+      data = JSON.parse(String(raw))
+    } catch {
+      return
+    }
+    if (!isBoardStoreEvent(data)) {
+      void resyncFromServer()
+      return
+    }
+    void applyIncomingEvent(data)
+  }
+
+  function handleResyncMessage(raw: unknown): void {
+    let data: unknown
+    try {
+      data = JSON.parse(String(raw))
+    } catch {
+      void resyncFromServer()
+      return
+    }
+    if (isBoardStoreResync(data) && (!options.eventKind || data.kind === options.eventKind)) {
+      void resyncFromServer()
+    }
+  }
+
+  function scheduleEventReconnect(): void {
+    if (stopped || !options.eventsPath || reconnectTimer !== null) return
+    const wait = Math.max(reconnectDelayMs, retryAfter - Date.now(), 0)
+    reconnectTimer = setTimeout(() => {
+      reconnectTimer = null
+      if (!stopped && hydrated) connectEvents()
+    }, wait)
+  }
+
+  function connectEvents(): void {
+    if (stopped || !hydrated || !options.eventsPath || !eventSourceFactory || eventSource) return
+    const separator = options.eventsPath.includes('?') ? '&' : '?'
+    let source: BoardStoreEventSourceLike | null = null
+    try {
+      source = eventSourceFactory(`${options.eventsPath}${separator}since=${revision}`)
+    } catch {
+      scheduleEventReconnect()
+      return
+    }
+    if (!source) return
+    eventSource = source
+    source.addEventListener('board', (message) => {
+      if (eventSource !== source) return
+      handleBoardMessage((message as MessageEvent).data)
+    })
+    source.addEventListener('resync', (message) => {
+      if (eventSource !== source) return
+      handleResyncMessage((message as MessageEvent).data)
+    })
+    source.onerror = () => {
+      if (eventSource !== source) return
+      try {
+        source?.close()
+      } catch {
+        // Ignore close failures.
+      }
+      eventSource = null
+      scheduleEventReconnect()
+    }
+  }
+
+  function closeEvents(): void {
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer)
+      reconnectTimer = null
+    }
+    if (eventSource) {
+      try {
+        eventSource.close()
+      } catch {
+        // Ignore close failures.
+      }
+      eventSource = null
+    }
   }
 
   async function hydrateInternal(): Promise<void> {
@@ -256,6 +523,9 @@ export function createBoardStoreSync<T>(
       .catch(() => {
         // Leave hydrated=false so the next tick retries.
       })
+      .then(() => {
+        if (hydrated && !stopped) connectEvents()
+      })
       .finally(() => {
         activeHydrate = null
       })
@@ -286,33 +556,7 @@ export function createBoardStoreSync<T>(
     }
     const remote = options.normalize(envelope.store)
     if (!remote) return
-    const remoteSnapshot = snapshot(remote)
-    const local = options.readLocal()
-    const localSnapshot = snapshot(local)
-    const hasPendingLocal = localSnapshot !== lastSyncedSnapshot
-    revision = envelope.revision
-    if (!hasPendingLocal) {
-      lastSyncedSnapshot = remoteSnapshot
-      if (remoteSnapshot === localSnapshot) return
-      const next = options.preserveActive ? options.preserveActive(local, remote) : remote
-      options.writeLocal(next)
-      options.adopt(next)
-      return
-    }
-    // Keep pending local edits while folding in the newer remote store.
-    let merged = options.merge ? options.merge(local, remote) : local
-    if (options.preserveActive) merged = options.preserveActive(local, merged)
-    lastSyncedSnapshot = remoteSnapshot
-    if (snapshot(merged) === remoteSnapshot) {
-      const next = options.preserveActive ? options.preserveActive(local, remote) : remote
-      lastSyncedSnapshot = snapshot(next)
-      options.writeLocal(next)
-      options.adopt(next)
-      return
-    }
-    options.writeLocal(merged)
-    options.adopt(merged)
-    await flush()
+    await applyRemoteStore(remote, envelope.revision)
   }
 
   function poll(): Promise<void> {
@@ -346,6 +590,7 @@ export function createBoardStoreSync<T>(
     void hydrate()
       .then(() => tick())
       .catch(() => {})
+    if (!eventSource) scheduleEventReconnect()
   }
 
   function onVisibility(): void {
@@ -372,6 +617,7 @@ export function createBoardStoreSync<T>(
       stopped = true
       if (flushTimer !== null) clearTimeout(flushTimer)
       if (pollTimer !== null) clearInterval(pollTimer)
+      closeEvents()
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', wake)
         window.removeEventListener('focus', wake)

@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import {
+  applyBoardStoreEvent,
   boardsSyncSnapshot,
   createBoardStoreSync,
   keepLocalActive,
+  type BoardStoreEventSourceLike,
   type BoardStoreSyncOptions,
 } from '../src/lib/board-store-sync'
+import type { BoardStoreEvent } from '../shared/board-events'
 import { createEmptyDrawBoard, mergeDrawBoardsStores, type DrawBoardsStore } from '../draw/boards'
 import { mergeUiLabStores } from '../uilab/boards'
 import type { UiLabStore } from '../uilab/types'
@@ -275,7 +278,310 @@ describe('board store sync client', () => {
     expect(boardsSyncSnapshot(a)).toBe(boardsSyncSnapshot(b))
     expect(keepLocalActive(a, b).activeBoardId).toBe('b1')
   })
+
+  it('subscribes to SSE after hydration and applies incremental board snapshots', async () => {
+    const remote = store([board('b1', 'B1', '2026-01-02T00:00:00.000Z')])
+    const h = makeHarness((call) => {
+      if (call.method === 'GET') {
+        return {
+          status: 200,
+          body: { ok: true, exists: true, revision: 1, updatedAt: '', store: remote },
+        }
+      }
+      return { status: 200, body: { ok: true, revision: 2, updatedAt: '' } }
+    })
+    h.setLocal(remote)
+    const sources: FakeEventSource[] = []
+    const sync = createBoardStoreSync(
+      h.options({
+        eventsPath: '/api/events?channel=draw-boards',
+        eventKind: 'draw',
+        actorId: 'actor-a',
+        eventSourceFactory: (url) => {
+          const source = new FakeEventSource(url)
+          sources.push(source)
+          return source
+        },
+      }),
+    )
+    await sync.hydrate()
+    expect(sources).toHaveLength(1)
+    expect(sources[0].url).toBe('/api/events?channel=draw-boards&since=1')
+
+    const added = board('b2', 'From SSE', '2026-01-03T00:00:00.000Z')
+    sources[0].emit('board', sseEvent(2, [added], [], 'actor-b'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sync.revision()).toBe(2)
+    expect(h.getLocal()?.boards.map((item) => item.id)).toEqual(['b1', 'b2'])
+    expect(h.adopted.at(-1)?.boards.map((item) => item.id)).toEqual(['b1', 'b2'])
+    expect(h.adopted.at(-1)?.activeBoardId).toBe('b1')
+    expect(h.calls.some((call) => call.method === 'PUT')).toBe(false)
+    expect(h.calls.filter((call) => call.method === 'GET' && !call.url.includes('since='))).toHaveLength(1)
+
+    // Deletes arrive as removedBoardIds with no snapshot.
+    sources[0].emit('board', sseEvent(3, [], ['b2'], 'actor-b'))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sync.revision()).toBe(3)
+    expect(h.getLocal()?.boards.map((item) => item.id)).toEqual(['b1'])
+    expect(h.adopted.at(-1)?.boards.map((item) => item.id)).toEqual(['b1'])
+  })
+
+  it('ignores its own actorId echo from SSE', async () => {
+    const remote = store([board('b1', 'B1', '2026-01-02T00:00:00.000Z')])
+    const h = makeHarness((call) =>
+      call.method === 'GET'
+        ? { status: 200, body: { ok: true, exists: true, revision: 1, updatedAt: '', store: remote } }
+        : { status: 200, body: { ok: true, revision: 2, updatedAt: '' } },
+    )
+    h.setLocal(remote)
+    const sources: FakeEventSource[] = []
+    const sync = createBoardStoreSync(
+      h.options({
+        eventsPath: '/api/events?channel=draw-boards',
+        eventKind: 'draw',
+        actorId: 'actor-a',
+        eventSourceFactory: (url) => {
+          const source = new FakeEventSource(url)
+          sources.push(source)
+          return source
+        },
+      }),
+    )
+    await sync.hydrate()
+    const adoptedBeforeEcho = h.adopted.length
+    sources[0].emit(
+      'board',
+      sseEvent(2, [board('b1', 'Own echo', '2026-01-03T00:00:00.000Z')], [], 'actor-a'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sync.revision()).toBe(1)
+    expect(h.getLocal()?.boards[0].title).toBe('B1')
+    expect(h.adopted).toHaveLength(adoptedBeforeEcho)
+  })
+
+  it('pulls a full snapshot when an SSE seq jump leaves a gap', async () => {
+    let fullGetCount = 0
+    const remote1 = store([board('b1', 'V1', '2026-01-01T00:00:00.000Z')])
+    const remote3 = store([board('b1', 'V3', '2026-01-03T00:00:00.000Z')])
+    const h = makeHarness((call) => {
+      if (call.method === 'GET') {
+        fullGetCount += 1
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            exists: true,
+            revision: fullGetCount === 1 ? 1 : 3,
+            updatedAt: '',
+            store: fullGetCount === 1 ? remote1 : remote3,
+          },
+        }
+      }
+      return { status: 200, body: { ok: true, revision: 4, updatedAt: '' } }
+    })
+    h.setLocal(remote1)
+    const sources: FakeEventSource[] = []
+    const sync = createBoardStoreSync(
+      h.options({
+        eventsPath: '/api/events?channel=draw-boards',
+        eventKind: 'draw',
+        actorId: 'actor-a',
+        eventSourceFactory: (url) => {
+          const source = new FakeEventSource(url)
+          sources.push(source)
+          return source
+        },
+      }),
+    )
+    await sync.hydrate()
+    sources[0].emit(
+      'board',
+      sseEvent(3, [board('b1', 'V3', '2026-01-03T00:00:00.000Z')], [], 'actor-b'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(fullGetCount).toBe(2)
+    expect(sync.revision()).toBe(3)
+    expect(h.getLocal()?.boards[0].title).toBe('V3')
+  })
+
+  it('pulls a full snapshot on a server resync event', async () => {
+    let fullGetCount = 0
+    const remote1 = store([board('b1', 'V1', '2026-01-01T00:00:00.000Z')])
+    const remote5 = store([board('b1', 'V5', '2026-01-05T00:00:00.000Z')])
+    const h = makeHarness((call) => {
+      if (call.method === 'GET') {
+        fullGetCount += 1
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            exists: true,
+            revision: fullGetCount === 1 ? 1 : 5,
+            updatedAt: '',
+            store: fullGetCount === 1 ? remote1 : remote5,
+          },
+        }
+      }
+      return { status: 200, body: { ok: true, revision: 6, updatedAt: '' } }
+    })
+    h.setLocal(remote1)
+    const sources: FakeEventSource[] = []
+    const sync = createBoardStoreSync(
+      h.options({
+        eventsPath: '/api/events?channel=draw-boards',
+        eventKind: 'draw',
+        actorId: 'actor-a',
+        eventSourceFactory: (url) => {
+          const source = new FakeEventSource(url)
+          sources.push(source)
+          return source
+        },
+      }),
+    )
+    await sync.hydrate()
+    sources[0].emit('resync', { kind: 'draw', resync: true, seq: 5, revision: 5 })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sync.revision()).toBe(5)
+    expect(h.getLocal()?.boards[0].title).toBe('V5')
+  })
+
+  it('resyncs and merges pending local edits when an SSE event arrives', async () => {
+    const remote1 = store([board('b1', 'Old', '2026-01-01T00:00:00.000Z')])
+    const remote2 = store([
+      board('b1', 'Old', '2026-01-01T00:00:00.000Z'),
+      board('b2', 'Remote new', '2026-01-03T00:00:00.000Z'),
+    ])
+    let fullGetCount = 0
+    const h = makeHarness((call) => {
+      if (call.method === 'GET') {
+        fullGetCount += 1
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            exists: true,
+            revision: fullGetCount === 1 ? 1 : 2,
+            updatedAt: '',
+            store: fullGetCount === 1 ? remote1 : remote2,
+          },
+        }
+      }
+      return { status: 200, body: { ok: true, revision: 3, updatedAt: '' } }
+    })
+    h.setLocal(remote1)
+    const sources: FakeEventSource[] = []
+    const sync = createBoardStoreSync(
+      h.options({
+        eventsPath: '/api/events?channel=draw-boards',
+        eventKind: 'draw',
+        actorId: 'actor-a',
+        eventSourceFactory: (url) => {
+          const source = new FakeEventSource(url)
+          sources.push(source)
+          return source
+        },
+      }),
+    )
+    await sync.hydrate()
+    h.setLocal(store([board('b1', 'Local edit', '2026-01-04T00:00:00.000Z')]))
+    sources[0].emit(
+      'board',
+      sseEvent(2, [board('b2', 'Remote new', '2026-01-03T00:00:00.000Z')], [], 'actor-b'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    const put = h.calls.filter((call) => call.method === 'PUT').at(-1)
+    expect(put?.body?.baseRevision).toBe(2)
+    expect(put?.body?.store.boards.find((item) => item.id === 'b1')?.title).toBe('Local edit')
+    expect(put?.body?.store.boards.some((item) => item.id === 'b2')).toBe(true)
+    expect(sync.revision()).toBe(3)
+  })
+
+  it('closes and reconnects SSE with the latest revision after an error', async () => {
+    const remote = store([board('b1', 'B1', '2026-01-01T00:00:00.000Z')])
+    const h = makeHarness((call) =>
+      call.method === 'GET'
+        ? { status: 200, body: { ok: true, exists: true, revision: 2, updatedAt: '', store: remote } }
+        : { status: 200, body: { ok: true, revision: 3, updatedAt: '' } },
+    )
+    h.setLocal(remote)
+    const sources: FakeEventSource[] = []
+    const sync = createBoardStoreSync(
+      h.options({
+        eventsPath: '/api/events?channel=draw-boards',
+        eventKind: 'draw',
+        actorId: 'actor-a',
+        reconnectDelayMs: 5,
+        eventSourceFactory: (url) => {
+          const source = new FakeEventSource(url)
+          sources.push(source)
+          return source
+        },
+      }),
+    )
+    await sync.hydrate()
+    expect(sources).toHaveLength(1)
+    sources[0].emit(
+      'board',
+      sseEvent(3, [board('b1', 'B1 v3', '2026-01-03T00:00:00.000Z')], [], 'actor-b'),
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(sync.revision()).toBe(3)
+    sources[0].fail()
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(sources).toHaveLength(2)
+    expect(sources[1].url).toBe('/api/events?channel=draw-boards&since=3')
+  })
 })
+
+class FakeEventSource implements BoardStoreEventSourceLike {
+  url: string
+  listeners = new Map<string, Array<(event: MessageEvent) => void>>()
+  onerror: ((event: Event) => void) | null = null
+  onopen: ((event: Event) => void) | null = null
+  closed = false
+
+  constructor(url: string) {
+    this.url = url
+  }
+
+  addEventListener(type: string, listener: (event: MessageEvent) => void): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(listener)
+    this.listeners.set(type, list)
+  }
+
+  close(): void {
+    this.closed = true
+  }
+
+  emit(type: string, data: unknown): void {
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener({ data: JSON.stringify(data) } as MessageEvent)
+    }
+  }
+
+  fail(): void {
+    this.onerror?.(new Event('error'))
+  }
+}
+
+function sseEvent(
+  seq: number,
+  boards: TestBoard[],
+  removedBoardIds: string[] = [],
+  actorId = 'other',
+): BoardStoreEvent {
+  return {
+    kind: 'draw',
+    seq,
+    revision: seq,
+    at: '2026-01-03T00:00:00.000Z',
+    actorId,
+    changes: { boards: [], nodes: [], edges: [], graphs: [], documentFields: [] },
+    boards,
+    removedBoardIds,
+  }
+}
 
 function mergeTestStores(local: TestStore, remote: TestStore): TestStore {
   const remoteById = new Map(remote.boards.map((item) => [item.id, item]))
@@ -302,6 +608,33 @@ function mergeTestStores(local: TestStore, remote: TestStore): TestStore {
       : remote.activeBoardId,
   }
 }
+
+describe('board store event patching', () => {
+  it('replaces/deletes/creates boards and falls back when the active board is removed', () => {
+    const local = store(
+      [
+        board('b1', 'B1', '2026-01-01T00:00:00.000Z'),
+        board('b2', 'B2', '2026-01-01T00:00:00.000Z'),
+      ],
+      'b2',
+    )
+    const next = applyBoardStoreEvent(
+      local,
+      sseEvent(
+        2,
+        [board('b1', 'B1 updated', '2026-01-02T00:00:00.000Z'), board('b3', 'New', '2026-01-02T00:00:00.000Z')],
+        ['b2'],
+        'other',
+      ),
+    )
+    expect(next?.boards.map((item) => item.id)).toEqual(['b1', 'b3'])
+    expect(next?.boards[0].title).toBe('B1 updated')
+    expect(next?.activeBoardId).toBe('b1')
+    expect(
+      applyBoardStoreEvent(local, { ...sseEvent(3, [], ['b1', 'b2']), boards: [] }),
+    ).toBeNull()
+  })
+})
 
 describe('board store merge functions', () => {
   it('merges Draw boards by updatedAt/revision and keeps the local active board', () => {

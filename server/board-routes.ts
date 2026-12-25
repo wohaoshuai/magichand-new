@@ -6,6 +6,7 @@ import {
   type BoardStoreKind,
   type BoardStoreSnapshot,
 } from './board-files'
+import { BoardEventHub } from './board-events'
 
 function parseSince(value: unknown): number | undefined {
   if (typeof value !== 'string' || !value.trim()) return undefined
@@ -32,10 +33,16 @@ function snapshotBody(snapshot: BoardStoreSnapshot) {
 }
 
 /** File-backed Board persistence routes for /draw and /UILab. */
-export function registerBoardStoreRoutes(app: express.Express, storeDir: string): void {
+export function registerBoardStoreRoutes(
+  app: express.Express,
+  storeDir: string,
+): BoardEventHub {
   const stores = new Map<BoardStoreKind, BoardFileStore>(
     BOARD_STORE_KINDS.map((kind) => [kind, new BoardFileStore(storeDir, kind)]),
   )
+  const hub = new BoardEventHub({
+    revisionOf: (kind) => stores.get(kind)?.snapshot().revision ?? 0,
+  })
   for (const kind of BOARD_STORE_KINDS) {
     const store = stores.get(kind) as BoardFileStore
     const route = `/api/${kind}/boards`
@@ -47,7 +54,9 @@ export function registerBoardStoreRoutes(app: express.Express, storeDir: string)
     })
 
     app.put(route, (request, response) => {
-      const body = request.body as { store?: unknown; baseRevision?: unknown } | undefined
+      const body = request.body as
+        | { store?: unknown; baseRevision?: unknown; actorId?: unknown }
+        | undefined
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
         response.status(400).json({ ok: false, error: 'body must be { store, baseRevision }' })
         return
@@ -58,6 +67,7 @@ export function registerBoardStoreRoutes(app: express.Express, storeDir: string)
         return
       }
       try {
+        const previous = store.snapshot()
         const result = store.write(body.store, baseRevision)
         if (!result.ok) {
           const snapshot = result.snapshot
@@ -72,7 +82,18 @@ export function registerBoardStoreRoutes(app: express.Express, storeDir: string)
           })
           return
         }
-        response.json({ ok: true, revision: result.revision, updatedAt: result.updatedAt })
+        const actorId = typeof body.actorId === 'string' ? body.actorId : ''
+        hub.publishFromStores(kind, previous.store, body.store, {
+          revision: result.revision,
+          updatedAt: result.updatedAt,
+          actorId,
+        })
+        response.json({
+          ok: true,
+          revision: result.revision,
+          seq: result.revision,
+          updatedAt: result.updatedAt,
+        })
       } catch (error) {
         if (error instanceof BoardStoreValidationError) {
           response.status(400).json({ ok: false, error: error.message })
@@ -82,4 +103,5 @@ export function registerBoardStoreRoutes(app: express.Express, storeDir: string)
       }
     })
   }
+  return hub
 }

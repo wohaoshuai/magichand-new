@@ -67,6 +67,9 @@ function notifyDrawStoreAdopted(store: DrawBoardsStore): void {
 export function startDrawBoardSync(hadLocalAtStart: boolean = hasStoredDrawBoards()): () => void {
   const sync = createBoardStoreSync<DrawBoardsStore>({
     apiPath: '/api/draw/boards',
+    // Shares /api/events (existing proxy SSE location, buffering off + auth gate).
+    eventsPath: '/api/events?channel=draw-boards',
+    eventKind: 'draw',
     changeEvent: DRAW_BOARDS_CHANGE_EVENT,
     hadLocalAtStart,
     normalize: (raw) => (isStoreShape(raw) ? normalizeDrawBoardsStore(raw) : null),

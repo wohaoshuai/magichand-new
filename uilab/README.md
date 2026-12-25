@@ -69,6 +69,9 @@ refreshed from the external repo.
   `localStorage['magichand.uilab-boards.v1']` as instant cache/offline fallback. The first browser
   uploads existing local boards when the file is missing; devices poll the revision every ~2s,
   merge per board on conflicts and adopt remote changes live (`activeBoardId` stays per-device).
+  Realtime updates also arrive over the shared SSE route `/api/events?channel=uilab-boards&since=
+  <revision>` (board snapshots/increments, replay + `resync` on gaps), so another device sees
+  board/item edits immediately.
   Nothing in the repo ships seeded user boards beyond the catalog-derived showcase board.
 - The board dropdown creates (`新建 Board`), switches and deletes boards (at least one board is
   always kept). New boards start empty and show compact add/Agent actions.

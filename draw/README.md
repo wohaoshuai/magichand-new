@@ -281,8 +281,19 @@ Graphs are edited in the browser with the `编辑图表` prompt composer; user b
   `.magichand/draw-boards.json` (`GET/PUT /api/draw/boards`, revisioned optimistic concurrency);
   `localStorage['magichand.draw-boards.v1']` stays the instant cache/offline fallback. The first
   browser uploads existing local boards when the file is missing; devices poll the file revision
-  every ~2s and adopt remote changes live (per-board merge on conflicts). `activeBoardId` is a
-  per-device preference; existing user boards are preserved across reloads.
+  every ~2s as a safety net (per-board merge on conflicts). `activeBoardId` is a per-device
+  preference; existing user boards are preserved across reloads.
+- **Cross-device realtime messages**: every successful PUT publishes one event on the existing
+  `/api/events` SSE route via `?channel=draw-boards&since=<revision>` (same auth gate and proxy
+  buffering-off location as Magic Hand events). Events carry `{ kind, seq, revision, at, actorId,
+  changes, boards, removedBoardIds }`: `seq == revision` stays monotonic across restarts,
+  `boards` holds snapshots of only the created/updated boards, and `changes` lists board plus
+  per-node/edge/graph CRUD deltas computed with `draw/live-crud.ts`. Clients patch the store
+  incrementally, skip their own `actorId` echo, and reuse the existing live-crud diff/transition
+  (`NEW`/`UPD`/`DEL` cards + edges + `LIVE` feed `SYNC`). A reconnect replays missed events from
+  the server's bounded in-memory history; if the gap is too old or the server restarted, the
+  server sends a `resync` event and the client pulls the full snapshot and diffs it. Same-browser
+  tabs still use the `storage` event.
 - `node.graph` (string) points to another graph id in the same board; the card becomes a workflow
   card that expands that graph. Without `node.graph`, a card with `points` expands a bullet-card
   layer; otherwise the renderer synthesizes detail layers from `inputs`/`outputs`/`rules`/`gates`/

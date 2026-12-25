@@ -54,6 +54,7 @@ import { slimStateForClient } from './client-state'
 import { defaultContextHelper, readContextCommand } from './context-command'
 import { buildNodeContext } from './node-context'
 import { registerBoardStoreRoutes } from './board-routes'
+import { BOARD_EVENT_CHANNELS, type BoardStoreKind } from '../shared/board-events'
 import {
   buildRuntime,
   isSupervisorManaged,
@@ -1049,7 +1050,7 @@ function createApp(): express.Express {
 
   // File-backed persistence for product boards (/draw and /UILab); the browser
   // keeps localStorage as cache/fallback and syncs through these routes.
-  registerBoardStoreRoutes(app, STORE_DIR)
+  const boardEvents = registerBoardStoreRoutes(app, STORE_DIR)
 
   app.get('/api/health', (_request, response) => {
     response.json({
@@ -1129,6 +1130,19 @@ function createApp(): express.Express {
   })
 
   app.get('/api/events', (request, response) => {
+    // Cross-device board channel shares /api/events so the existing reverse
+    // proxy SSE location (buffering off, long timeout) and auth gate apply.
+    const channel = typeof request.query.channel === 'string' ? request.query.channel : ''
+    const boardKind: BoardStoreKind | null =
+      channel === BOARD_EVENT_CHANNELS.draw
+        ? 'draw'
+        : channel === BOARD_EVENT_CHANNELS.uilab
+          ? 'uilab'
+          : null
+    if (boardKind) {
+      boardEvents.subscribe(boardKind, request.query.since, request, response)
+      return
+    }
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',

@@ -22,7 +22,7 @@ a pure helper or graph data file.
 | Graph model & derived data | `types.ts`, `graph-model.ts` | — | node schema, runtime `loadDocument`, derived contract/item graphs |
 | App shell / wiring | `DrawApp.tsx` | `styles/base.css`, `styles/responsive.css` | only cross-cutting state or pointer/keyboard wiring |
 | Agent CRUD guide + benchmark | `AGENTS.md`, `../scripts/draw-crud.ts`, `../scripts/draw-crud-benchmark.ts` | — | fast draw JSON CRUD / batch, guide sync, `tests/draw-crud.test.ts` |
-| Board filesystem persistence | `../server/board-files.ts`, `../server/board-routes.ts`, `../src/lib/board-store-sync.ts`, `board-sync.ts` | — | revisioned JSON files under `.magichand/`, `/api/draw/boards` + `/api/uilab/boards`, client hydrate/flush/poll/merge (localStorage stays cache) |
+| Board filesystem persistence + realtime messages | `../server/board-files.ts`, `../server/board-routes.ts`, `../server/board-events.ts`, `../shared/board-events.ts`, `../src/lib/board-store-sync.ts`, `board-sync.ts` | — | revisioned JSON files under `.magichand/`, `/api/draw/boards` + `/api/uilab/boards`, `/api/events?channel=draw-boards\|uilab-boards&since=<seq>` SSE incremental snapshots/CRUD replay + resync, client hydrate/flush/poll/merge (localStorage stays cache) |
 
 Rules of thumb:
 
