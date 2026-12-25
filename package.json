@@ -17,6 +17,7 @@
     "preview": "vite preview --host 127.0.0.1 --port 4173",
     "uilab:sync": "node scripts/uilab-sync-catalog.mjs",
     "draw:crud": "tsx scripts/draw-crud.ts",
+    "draw:tidy": "tsx scripts/draw-tidy.ts",
     "draw:crud:bench": "tsx scripts/draw-crud-benchmark.ts",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json --noEmit",

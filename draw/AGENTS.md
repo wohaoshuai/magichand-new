@@ -100,6 +100,20 @@ npm run draw:crud -- batch --file .tmp/graph.json --ops '[
 npm run draw:crud -- validate --file .tmp/graph.json
 ```
 
+## Tidy board layout (fast path)
+
+```sh
+# auto-arrange card col/row for one board / every board in a local store or server envelope
+npm run draw:tidy -- --file .magichand/draw-boards.json --board <boardId> [--dry-run] [--pretty]
+npm run draw:tidy -- --file .magichand/draw-boards.json --all [--dry-run]
+```
+
+Edge-less graphs pack by `order` into compact rows preserving their current column count (capped at 5);
+graphs with edges use left-to-right layered columns (longest-path rank) with isolated notes packed
+beneath. The command only writes explicit local files, bumps the envelope revision, validates the
+store, and keeps user content out of the repo. In the browser, the top-bar `整理` button performs
+the same tidy and triggers the live-CRUD reorg glide animation.
+
 ## Data model (minimum you need)
 
 ```ts

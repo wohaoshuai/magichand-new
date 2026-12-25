@@ -1,5 +1,21 @@
-import { memo, useCallback, useMemo, useState, type CSSProperties } from 'react'
-import { edgePathBetween, graphGeometry, nodeRect } from '../graph-model'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
+import { edgePathBetween, edgePathFromRects, graphGeometry, nodeRect } from '../graph-model'
+import {
+  DRAW_REORG_EASE,
+  DRAW_REORG_MS,
+  easeValue,
+  reorgEase,
+} from '../reorg-motion'
+import { prefersReducedMotion } from '../utils'
 import {
   drawEdgeKeys,
   type DrawLiveEdgeMark,
@@ -84,6 +100,10 @@ export const GraphLayer = memo(function GraphLayer({
   // Hover is local to this layer: moving across cards only re-renders this
   // layer's edges/cards, never the whole app (top bar, composer, other layers).
   const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const layerRef = useRef<HTMLDivElement>(null)
+  const reorgRafRef = useRef<number | null>(null)
+  const reorgAnimsRef = useRef<Animation[]>([])
+  const lastReorgAtRef = useRef(0)
   const effectiveActiveId = hoveredId ?? activeId
   // `loadDocument` mutates the exported start model in place so imported
   // references stay live; depend on the replaced nodes/edges arrays as well
@@ -111,6 +131,192 @@ export const GraphLayer = memo(function GraphLayer({
       }),
     [model, model.edges, model.nodes, density, cardMode, geometry],
   )
+  // Reorg transition: when a layout tidy / remote position update moves cards,
+  // glide cards from their previous grid cells to the new cells (WAAPI) while
+  // the SVG edges are interpolated on the same cubic-bezier curve.
+  useLayoutEffect(() => {
+    const layer = layerRef.current
+    if (!layer || !liveNodes) return
+    const movedMarks = Object.values(liveNodes).filter(
+      (mark) =>
+        mark.kind === 'update' &&
+        mark.previousGraph &&
+        (mark.changedFields?.includes('col') || mark.changedFields?.includes('row')),
+    )
+    if (movedMarks.length === 0) return
+    const at = Math.max(...movedMarks.map((mark) => mark.at))
+    if (at <= lastReorgAtRef.current) return
+    const prevGraph = movedMarks[0].previousGraph as DrawGraphDef
+    const prevNodeById = new Map(prevGraph.nodes.map((node) => [node.id, node]))
+    const prevGeometry = graphGeometry(
+      {
+        nodes: prevGraph.nodes,
+        cols: Math.max(1, ...prevGraph.nodes.map((node) => node.col + 1)),
+        rows: Math.max(1, ...prevGraph.nodes.map((node) => node.row + 1)),
+      },
+      density,
+      cardMode,
+    )
+    const oldRects = new Map<string, Rect>()
+    const newRects = new Map<string, Rect>()
+    const movedNodes: Array<{ id: string; oldRect: Rect; newRect: Rect }> = []
+    for (const node of model.nodes) {
+      const prevNode = prevNodeById.get(node.id)
+      if (!prevNode) continue
+      const oldRect = nodeRect(prevNode, prevGeometry)
+      const newRect = nodeRect(node, geometry)
+      oldRects.set(node.id, oldRect)
+      newRects.set(node.id, newRect)
+      if (
+        Math.abs(oldRect.left - newRect.left) > 0.01 ||
+        Math.abs(oldRect.top - newRect.top) > 0.01 ||
+        Math.abs(oldRect.width - newRect.width) > 0.01 ||
+        Math.abs(oldRect.height - newRect.height) > 0.01
+      ) {
+        movedNodes.push({ id: node.id, oldRect, newRect })
+      }
+    }
+    if (movedNodes.length === 0) return
+    lastReorgAtRef.current = at
+    if (prefersReducedMotion()) return
+
+    const cards = new Map<string, HTMLElement>()
+    layer.querySelectorAll<HTMLElement>('.draw-card:not([data-live-ghost])').forEach((el) => {
+      const id = el.dataset.nodeId
+      if (id) cards.set(id, el)
+    })
+    const edgePaths = new Map<
+      string,
+      { main: SVGPathElement | null; hit: SVGPathElement | null }
+    >()
+    layer
+      .querySelectorAll<SVGGElement>('.draw-edge-group:not(.is-ghost)')
+      .forEach((group) => {
+        const key = group.dataset.edgeKey
+        if (!key) return
+        edgePaths.set(key, {
+          main: group.querySelector<SVGPathElement>(
+            'path.draw-edge:not(.draw-edge--live-update):not(.draw-edge--live-delete)',
+          ),
+          hit: group.querySelector<SVGPathElement>('path.draw-edge-hit'),
+        })
+      })
+
+    if (reorgRafRef.current !== null) cancelAnimationFrame(reorgRafRef.current)
+    for (const animation of reorgAnimsRef.current) animation.cancel()
+    reorgAnimsRef.current = []
+
+    for (const moved of movedNodes) {
+      const card = cards.get(moved.id)
+      if (!card || typeof card.animate !== 'function') continue
+      card.classList.add('is-reorging')
+      const animation = card.animate(
+        [
+          {
+            left: `${moved.oldRect.left * scale}px`,
+            top: `${moved.oldRect.top * scale}px`,
+            width: `${moved.oldRect.width * scale}px`,
+            height: `${moved.oldRect.height * scale}px`,
+          },
+          {
+            left: `${moved.newRect.left * scale}px`,
+            top: `${moved.newRect.top * scale}px`,
+            width: `${moved.newRect.width * scale}px`,
+            height: `${moved.newRect.height * scale}px`,
+          },
+        ],
+        { duration: DRAW_REORG_MS, easing: DRAW_REORG_EASE },
+      )
+      reorgAnimsRef.current.push(animation)
+    }
+
+    const edgeAnims: Array<{
+      main: SVGPathElement | null
+      hit: SVGPathElement | null
+      fromId: string
+      toId: string
+      vertical: boolean
+      newD: string
+    }> = []
+    edges.forEach(({ edge, d }, index) => {
+      const edgeKey = edgeKeys[index]
+      if (!edgeKey) return
+      const targets = edgePaths.get(edgeKey)
+      if (!targets) return
+      const from = model.nodeById.get(edge.from)
+      const to = model.nodeById.get(edge.to)
+      if (!from || !to) return
+      const oldFrom = oldRects.get(edge.from)
+      const oldTo = oldRects.get(edge.to)
+      const newFrom = newRects.get(edge.from)
+      const newTo = newRects.get(edge.to)
+      if (!oldFrom || !oldTo || !newFrom || !newTo) return
+      const vertical = from.col === to.col
+      const oldD = edgePathFromRects(oldFrom, oldTo, vertical)
+      if (oldD === d) return
+      targets.main?.setAttribute('d', oldD)
+      targets.hit?.setAttribute('d', oldD)
+      edgeAnims.push({
+        main: targets.main,
+        hit: targets.hit,
+        fromId: edge.from,
+        toId: edge.to,
+        vertical,
+        newD: d,
+      })
+    })
+
+    const startedAt = performance.now()
+    const step = (now: number) => {
+      const progress = Math.min(1, Math.max(0, (now - startedAt) / DRAW_REORG_MS))
+      const eased = reorgEase(progress)
+      for (const item of edgeAnims) {
+        const oldFrom = oldRects.get(item.fromId) as Rect
+        const oldTo = oldRects.get(item.toId) as Rect
+        const newFrom = newRects.get(item.fromId) as Rect
+        const newTo = newRects.get(item.toId) as Rect
+        const fromRect: Rect = {
+          left: easeValue(oldFrom.left, newFrom.left, eased),
+          top: easeValue(oldFrom.top, newFrom.top, eased),
+          width: easeValue(oldFrom.width, newFrom.width, eased),
+          height: easeValue(oldFrom.height, newFrom.height, eased),
+        }
+        const toRect: Rect = {
+          left: easeValue(oldTo.left, newTo.left, eased),
+          top: easeValue(oldTo.top, newTo.top, eased),
+          width: easeValue(oldTo.width, newTo.width, eased),
+          height: easeValue(oldTo.height, newTo.height, eased),
+        }
+        const d = edgePathFromRects(fromRect, toRect, item.vertical)
+        item.main?.setAttribute('d', d)
+        item.hit?.setAttribute('d', d)
+      }
+      if (progress < 1) {
+        reorgRafRef.current = requestAnimationFrame(step)
+        return
+      }
+      reorgRafRef.current = null
+      for (const item of edgeAnims) {
+        item.main?.setAttribute('d', item.newD)
+        item.hit?.setAttribute('d', item.newD)
+      }
+      for (const moved of movedNodes) {
+        cards.get(moved.id)?.classList.remove('is-reorging')
+      }
+      reorgAnimsRef.current = []
+    }
+    reorgRafRef.current = requestAnimationFrame(step)
+  }, [liveNodes, model, model.nodes, edges, edgeKeys, geometry, density, cardMode, scale])
+
+  useEffect(
+    () => () => {
+      if (reorgRafRef.current !== null) cancelAnimationFrame(reorgRafRef.current)
+      for (const animation of reorgAnimsRef.current) animation.cancel()
+      reorgAnimsRef.current = []
+    },
+    [],
+  )
+
   // Delete ghosts keep their pre-change coordinates for one exit transition;
   // the live model itself has already dropped them.
   const liveGhosts = useMemo(() => {
@@ -201,6 +407,7 @@ export const GraphLayer = memo(function GraphLayer({
   )
   return (
     <div
+      ref={layerRef}
       className={`draw-layer ${className ?? ''}`.trim()}
       data-layer-depth={depth}
       data-expansion-id={expansionId}

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   diffDrawDocuments,
   drawEdgeKeys,
+  isPositionOnlyReorg,
   liveFeedRowsFromDiff,
 } from '../draw/live-crud'
 import type { DrawDocument, DrawEdge, DrawNode } from '../draw/types'
@@ -156,6 +157,33 @@ describe('draw live CRUD diff', () => {
     expect(diffDrawDocuments(before, before).total).toBe(0)
     const boardWithRuns = { ...before, revision: 9, runs: { 'flow:a': { taskId: 't1' } } }
     expect(diffDrawDocuments(before, boardWithRuns as DrawDocument).total).toBe(0)
+  })
+
+  it('marks position-only updates as reorg moves with a compact feed row', () => {
+    const before = doc([node('a', 'A', { col: 0, row: 0 }), node('b', 'B', { col: 4, row: 2 })])
+    const after = doc([node('a', 'A', { col: 0, row: 0 }), node('b', 'B', { col: 1, row: 0 })])
+    const diff = diffDrawDocuments(before, after)
+    expect(diff.nodeChanges).toHaveLength(1)
+    expect(diff.nodeChanges[0].positionOnly).toBe(true)
+    expect(diff.nodeChanges[0].changedFields).toEqual(['col', 'row'])
+    expect(diff.nodeChanges[0].previousGraph?.nodes).toHaveLength(2)
+    expect(isPositionOnlyReorg(diff)).toBe(true)
+    expect(liveFeedRowsFromDiff(diff)).toEqual([
+      {
+        key: 'layout:reorg',
+        kind: 'update',
+        entity: 'layout',
+        title: '整理布局',
+        detail: '1 张卡片',
+      },
+    ])
+
+    // Mixed edits (title + position) keep individual rows and the full update flash.
+    const mixed = diffDrawDocuments(before, doc([node('a', 'A2', { col: 0, row: 0 }), node('b', 'B', { col: 1, row: 0 })]))
+    expect(isPositionOnlyReorg(mixed)).toBe(false)
+    expect(mixed.nodeChanges.some((change) => change.positionOnly)).toBe(true)
+    expect(mixed.nodeChanges.some((change) => !change.positionOnly)).toBe(true)
+    expect(liveFeedRowsFromDiff(mixed).some((row) => row.entity === 'layout')).toBe(false)
   })
 
   it('keeps duplicate edges distinct with stable occurrence keys', () => {

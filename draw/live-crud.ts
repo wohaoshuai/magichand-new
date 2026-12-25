@@ -24,7 +24,9 @@ export interface DrawLiveNodeChange {
   node: DrawNode
   previous?: DrawNode
   changedFields?: string[]
-  /** Graph snapshot before the change, used to place delete ghosts. */
+  /** True when only layout coordinates (col/row) changed (a reorg/move). */
+  positionOnly?: boolean
+  /** Graph snapshot before the change, used for ghosts and reorg motion. */
   previousGraph?: DrawGraphDef
 }
 
@@ -81,7 +83,7 @@ export interface DrawLiveEdgeMark extends DrawLiveEdgeChange {
 export interface DrawLiveFeedRow {
   key: string
   kind: DrawLiveCrudKind
-  entity: 'node' | 'edge' | 'graph' | 'document'
+  entity: 'node' | 'edge' | 'graph' | 'document' | 'layout'
   title: string
   detail?: string
 }
@@ -366,6 +368,7 @@ export function diffDrawDocuments(
       }
       const fields = changedNodeFields(prevNode, node)
       if (fields.length > 0) {
+        const positionOnly = fields.every((field) => field === 'col' || field === 'row')
         diff.nodeChanges.push({
           kind: 'update',
           graphId,
@@ -375,6 +378,8 @@ export function diffDrawDocuments(
           node,
           previous: prevNode,
           changedFields: fields,
+          ...(positionOnly ? { positionOnly: true } : {}),
+          previousGraph: prevGraph,
         })
       }
     }
@@ -453,7 +458,31 @@ export function diffDrawDocuments(
   return diff
 }
 
+/** True when a diff is purely a layout tidy/reorg (only node coordinates moved). */
+export function isPositionOnlyReorg(diff: DrawLiveDiff): boolean {
+  return (
+    diff.nodeChanges.length > 0 &&
+    diff.edgeChanges.length === 0 &&
+    diff.graphChanges.length === 0 &&
+    diff.documentFields.length === 0 &&
+    diff.nodeChanges.every(
+      (change) => change.kind === 'update' && change.positionOnly === true,
+    )
+  )
+}
+
 export function liveFeedRowsFromDiff(diff: DrawLiveDiff): DrawLiveFeedRow[] {
+  if (isPositionOnlyReorg(diff)) {
+    return [
+      {
+        key: 'layout:reorg',
+        kind: 'update',
+        entity: 'layout',
+        title: '整理布局',
+        detail: `${diff.nodeChanges.length} 张卡片`,
+      },
+    ]
+  }
   const rows: DrawLiveFeedRow[] = []
   for (const change of diff.nodeChanges) {
     rows.push({

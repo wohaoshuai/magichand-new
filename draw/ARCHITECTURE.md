@@ -17,6 +17,7 @@ a pure helper or graph data file.
 | Archived graph boards | `components/DrawArchivePanel.tsx`, `boards.ts` | `styles/archive.css`, `styles/topbar.css` | archive/restore boards, hidden from switcher/composer |
 | Tree binding + node RUN | `node-runs.ts`, `use-node-runs.ts`, `run-aggregate.ts`, `components/DrawTreeBindModal.tsx`, `components/DrawNodeMenu.tsx`, `long-press.ts` | `styles/node-run.css`, `styles/run-aggregate.css` | board↔tree binding, right-click / mobile touch long-press node menu, Cmd/Ctrl+Enter, live task progress and parent aggregate status on cards |
 | Live CRUD diff + transitions | `live-crud.ts`, `components/DrawLiveFeed.tsx` | `styles/live-crud.css` | dynamic node/edge create/update/delete from tree, Agent or another tab, per-CRUD card/edge transitions and live delta feed |
+| Dynamic tidy / reorg | `tidy-layout.ts`, `reorg-motion.ts`, `scripts/draw-tidy.ts` | `styles/live-crud.css` | compact grid / layered auto-layout for board cards, position-only reorg glide (cards + edge interpolation) and CLI tidy |
 | Tree expansion / layer labels | `expansion.ts`, `tree-layout.ts`, `layer-scene.ts` | `stage.css`, `overlays.css` | multi-branch expansion tree, tree links, band labels, camera |
 | Tree camera math, remembered scale | `tree-layout.ts`, `layer-scene.ts`, `scale.ts`, `focus.ts` | — | camera focus curves, fit/focus geometry, persisted zoom scale |
 | Graph model & derived data | `types.ts`, `graph-model.ts` | — | node schema, runtime `loadDocument`, derived contract/item graphs |
@@ -115,6 +116,13 @@ phases[], graphs }`; each graph is `{ title, subtitle?, nodes[], edges[] }`.
   chip label and tooltip summary. It recomputes from `nodeRunsByGraph` (live snapshots included),
   so a leaf inside a hidden layer still surfaces task creation/execution progress on the visible
   parent card; graph cycles and runs for deleted cards are harmless.
+- Board tidy uses `tidyDrawGraph`/`tidyBoardLayout` (`tidy-layout.ts`): edge-less graphs pack by `order`
+  into compact rows preserving their column count (max 5), edge graphs layer left-to-right by longest-path
+  rank with isolated notes below. Position-only `col`/`row` updates are marked `positionOnly` by
+  `live-crud.ts`; `GraphLayer` runs a layout effect that animates moved cards from their previous
+  geometry (WAAPI) and interpolates edge paths with `reorg-motion.ts` on the same cubic-bezier curve,
+  while the LIVE feed collapses the batch into one `布局 · 整理布局` row. `npm run draw:tidy` applies
+  the same engine to explicit local files (server envelope or raw store/board).
 - Agent file CRUD goes through [`AGENTS.md`](AGENTS.md) and `npm run draw:crud -- ...`; the CLI
   operates only on explicit local/untracked JSON paths and reuses the board normalization rules
   in `boards.ts` for validation (`validate --fix`).

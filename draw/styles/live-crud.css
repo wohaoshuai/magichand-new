@@ -2,6 +2,11 @@
 
 /* ---------------------------------------------------------------- cards */
 
+.draw-card.is-reorging {
+  z-index: 5;
+  box-shadow: 0 16px 34px -26px rgb(var(--ink-rgb) / 0.55);
+}
+
 .draw-card.is-live-create:not(.is-live-ghost) {
   overflow: visible;
   border-color: rgb(var(--live-rgb) / 0.5);

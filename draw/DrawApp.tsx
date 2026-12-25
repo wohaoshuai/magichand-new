@@ -100,6 +100,7 @@ import {
 } from './node-runs'
 import { useDrawRunTracker } from './use-node-runs'
 import { syncTreeTasksToBoard } from './tree-todo-sync'
+import { tidyBoardLayout } from './tidy-layout'
 import { aggregateChildRuns } from './run-aggregate'
 import { DRAW_LONG_PRESS_MS, isLongPressPointer, longPressMoved } from './long-press'
 import { buildExpansionLayout, type ExpansionTreeLayout } from './tree-layout'
@@ -2119,6 +2120,19 @@ export default function DrawApp() {
     if (updated.id === activeBoardIdRef.current) syncBoardToCanvas(updated)
   }
 
+  const tidyActiveBoard = () => {
+    const board = activeBoardRef.current
+    const result = tidyBoardLayout(board)
+    if (!result.changed) {
+      showNotice('当前 Board 已经很整齐了')
+      return
+    }
+    pendingLiveSourceRef.current = 'live'
+    setBoards((current) =>
+      current.map((item) => (item.id === board.id ? result.board : item)),
+    )
+  }
+
   const handleBoardSession = (boardId: string, sessionId: string) => {
     setBoards((current) =>
       current.map((board) =>
@@ -2228,6 +2242,7 @@ export default function DrawApp() {
     archiveBoard,
     restoreBoard,
     handleBoardUpdated,
+    tidyActiveBoard,
     handleBoardSession,
     goBack,
     activateCrumb,
@@ -2242,6 +2257,7 @@ export default function DrawApp() {
     archiveBoard,
     restoreBoard,
     handleBoardUpdated,
+    tidyActiveBoard,
     handleBoardSession,
     goBack,
     activateCrumb,
@@ -2269,6 +2285,7 @@ export default function DrawApp() {
     (board: DrawBoard) => actionsRef.current.handleBoardUpdated(board),
     [],
   )
+  const stableTidyBoard = useCallback(() => actionsRef.current.tidyActiveBoard(), [])
   const stableBoardSession = useCallback(
     (boardId: string, sessionId: string) => actionsRef.current.handleBoardSession(boardId, sessionId),
     [],
@@ -2544,6 +2561,7 @@ export default function DrawApp() {
         onFit={fitCurrent}
         onDensityStep={stableDensityStep}
         onCardModeChange={stableCardModeChange}
+        onTidyLayout={stableTidyBoard}
         onExpandModeChange={stableExpandModeChange}
         onToggleTheme={toggleTheme}
         graphComposerOpen={composerOpen}

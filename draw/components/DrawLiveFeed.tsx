@@ -17,6 +17,7 @@ const ENTITY_LABEL: Record<DrawLiveFeedRow['entity'], string> = {
   edge: '连线',
   graph: '图',
   document: '图表',
+  layout: '布局',
 }
 
 const KIND_LABEL: Record<DrawLiveCrudKind, string> = {

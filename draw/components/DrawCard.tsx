@@ -91,6 +91,8 @@ export const DrawCard = memo(function DrawCard({
           height: metrics.height,
         })
   const ultraWrap = ultra && metrics.height > ULTRA_CARD_H_SINGLE
+  // Position-only updates animate as a reorg glide, not an UPD flash/badge.
+  const visibleLive = live && !live.positionOnly ? live : null
   const phase = phaseById.get(node.phase)
   const isNote = node.kind === 'note'
   const isContract = node.kind === 'contract'
@@ -160,9 +162,9 @@ export const DrawCard = memo(function DrawCard({
   return (
     <button
       type="button"
-      className={`draw-card${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${node.optional ? ' is-optional' : ''}${isNote ? ' is-note' : ''}${isContract ? ' is-contract' : ''}${isItem ? ' is-item' : ''}${isPoints ? ' is-points' : ''}${isWorkflow ? ' is-workflow' : ''}${ultra ? ' is-ultra' : ''}${ultraWrap ? ' is-ultra-wrap' : ''}${run ? ` is-run-${run.status}` : ''}${runActive ? ' is-running' : ''}${agg ? ` is-agg-${agg.status}${aggActive ? ' is-agg-active' : ''}` : ''}${live ? ` is-live-${live.kind}` : ''}${ghost ? ' is-live-ghost' : ''}`}
+      className={`draw-card${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${node.optional ? ' is-optional' : ''}${isNote ? ' is-note' : ''}${isContract ? ' is-contract' : ''}${isItem ? ' is-item' : ''}${isPoints ? ' is-points' : ''}${isWorkflow ? ' is-workflow' : ''}${ultra ? ' is-ultra' : ''}${ultraWrap ? ' is-ultra-wrap' : ''}${run ? ` is-run-${run.status}` : ''}${runActive ? ' is-running' : ''}${agg ? ` is-agg-${agg.status}${aggActive ? ' is-agg-active' : ''}` : ''}${visibleLive ? ` is-live-${visibleLive.kind}` : ''}${ghost ? ' is-live-ghost' : ''}`}
       data-node-id={node.id}
-      data-live-kind={live?.kind}
+      data-live-kind={visibleLive?.kind}
       data-live-ghost={ghost ? 'true' : undefined}
       data-phase={node.phase}
       data-card-mode={cardMode}
@@ -296,21 +298,21 @@ export const DrawCard = memo(function DrawCard({
           />
         </span>
       )}
-      {live && (
+      {visibleLive && (
         <span
-          key={`live-flash-${live.at}`}
-          className={`draw-card__live-flash is-${live.kind}`}
+          key={`live-flash-${visibleLive.at}`}
+          className={`draw-card__live-flash is-${visibleLive.kind}`}
           aria-hidden="true"
         />
       )}
-      {live && (
+      {visibleLive && (
         <span
-          key={`live-badge-${live.at}`}
-          className={`draw-card__live-badge is-${live.kind}`}
+          key={`live-badge-${visibleLive.at}`}
+          className={`draw-card__live-badge is-${visibleLive.kind}`}
           aria-hidden="true"
         >
-          <i aria-hidden="true">{live.kind === 'create' ? '+' : live.kind === 'update' ? '~' : '−'}</i>
-          {live.kind === 'create' ? 'NEW' : live.kind === 'update' ? 'UPD' : 'DEL'}
+          <i aria-hidden="true">{visibleLive.kind === 'create' ? '+' : visibleLive.kind === 'update' ? '~' : '−'}</i>
+          {visibleLive.kind === 'create' ? 'NEW' : visibleLive.kind === 'update' ? 'UPD' : 'DEL'}
         </span>
       )}
     </button>
