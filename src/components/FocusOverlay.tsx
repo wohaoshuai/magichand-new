@@ -927,7 +927,11 @@ export const FocusOverlay = memo(function FocusOverlay({
                 ) : (
                   <p className="focus-empty">
                     {node.status === 'queued'
-                      ? node.resumeRequested
+                      ? node.queueAfterId
+                        ? node.conflictQueue
+                          ? `Auto-queued: ${node.conflictQueue.reason} · Waiting for: ${[node.queueAfterId, ...(node.queueAlsoAfter ?? [])].map(id => sessionNodes?.find(item => item.id === id)?.title ?? id).join(' · ')}`
+                          : 'Waiting for the parent task to succeed. If stopped or failed, resume or retry it first.'
+                        : node.resumeRequested
                         ? isNote
                           ? 'Continuing after restart — the agent will read this node.'
                           : 'Continuing after restart — picking up from saved progress.'

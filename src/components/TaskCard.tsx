@@ -8,6 +8,7 @@ import {
 } from 'react'
 import type { TaskNode } from '../../shared/types'
 import { useBloomEntrance } from '../hooks/useBloomEntrance'
+import { useNearViewport } from '../hooks/useNearViewport'
 import {
   SPRING_GROW,
   SPRING_GROW_DOWN,
@@ -60,6 +61,7 @@ interface TaskCardProps {
   quickEnter?: boolean
   /** True when a direct locate opens the tree: show the card at rest, never blank. */
   skipEntrance?: boolean
+  deferSummary?: boolean
   /** Center the anchor on its target point (Perspective layer); Bloom nodes
    *  pass false because the wrapper box already places the card. */
   centered?: boolean
@@ -102,9 +104,11 @@ export function TaskCard({
   quickEnter = false,
   skipEntrance = false,
   centered = true,
+  deferSummary = false,
   fold,
 }: TaskCardProps) {
   const anchorRef = useRef<HTMLDivElement>(null)
+  const near = useNearViewport(anchorRef, deferSummary)
   const bloomRef = useRef<HTMLDivElement>(null)
   // Bloom progress is written straight to the inner wrapper by the hook; React
   // only re-renders this card for hover growth, not on every entrance frame.
@@ -298,14 +302,16 @@ export function TaskCard({
       >
         <span className="task-card__plate">
           <TaskArt node={node} index={artIndex} variant="card" />
-          <TaskSummary
-            node={node}
-            index={artIndex}
-            width={width}
-            height={height}
-            scale={textScale}
-            current={current}
-          />
+          {(near || hovered || adding) && (
+            <TaskSummary
+              node={node}
+              index={artIndex}
+              width={width}
+              height={height}
+              scale={textScale}
+              current={current}
+            />
+          )}
         </span>
         {node.status === 'running' && (
           <span className="task-live" aria-hidden="true">

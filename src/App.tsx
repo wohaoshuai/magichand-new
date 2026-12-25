@@ -1038,7 +1038,7 @@ export default function App() {
   }, [])
 
   const handleCreate = useCallback(
-    async (prompt: string, mode: 'inherit' | 'new', references: ReferenceFile[] = []) => {
+    async (prompt: string, mode: 'inherit' | 'new' | 'queue', references: ReferenceFile[] = []) => {
       if (!state) return false
       try {
         let optimisticNodeId: string | null = null
@@ -1046,7 +1046,7 @@ export default function App() {
           {
             prompt,
             mode,
-            sessionId: mode === 'inherit' ? activeSession?.id ?? null : null,
+            sessionId: mode !== 'new' ? activeSession?.id ?? null : null,
             ...(references.length > 0 ? { references } : {}),
           },
           {
@@ -1061,6 +1061,10 @@ export default function App() {
         // real card once the response lands.
         if (response.node.id !== optimisticNodeId) {
           locateCreatedNode(response.node, response.state?.nodes ?? state.nodes)
+        }
+        if (mode === 'queue') {
+          const previous = (response.state?.nodes ?? state.nodes).find(item => item.id === response.node.queueAfterId)
+          showToast(previous ? `Queued after “${previous.title}”` : response.node.queueAfterId ? 'Queued' : 'No pending task — starting now.')
         }
         return true
       } catch (error) {
@@ -1501,6 +1505,7 @@ export default function App() {
       </div>
 
       <Composer
+        supportsQueue={state?.runtime.supportsQueue === true}
         activeSession={activeSession}
         activeNodes={activeNodes}
         onCreate={handleCreate}

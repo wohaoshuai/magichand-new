@@ -24,12 +24,15 @@
       Normal tasks may also carry a `[Magic Hand project map — tree context]`
       preamble when the tree has branches or free thoughts; read it as context.
 
-      When you are running in a forked session, the prompt starts with
-      `[Parallel execution — inherited DSH session]` and lists the other active
-      tasks in the project. Read that list and decide whether this request can
-      safely proceed in parallel. If it overlaps with or depends on another
-      active task, do not make conflicting changes; briefly explain what should
-      wait instead. Otherwise proceed normally.
+      When the current prompt lists concurrent tasks, check for conflicting
+      writes or dependencies before acting. If blocked, make no changes and
+      add `wait_for: ID1, ID2` using only the actual conflicting task IDs from
+      this turn's active list inside the final magic-meta block. Explain why
+      in outcome. Never include wait_for for completed work or examples.
+      Independent changes may proceed in parallel. If source edits already
+      exist and only verification/publication is blocked, additionally include
+      `publish_work: actual-work-id` (stable Work ID, not title or URL) in
+      that same block. State edits, checks, and pending release in the reply.
 
       If a result is a standalone deliverable that should become its own node on
       the map — for example a table — wrap that result in a fenced block:

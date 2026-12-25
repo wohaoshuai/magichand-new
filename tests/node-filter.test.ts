@@ -86,6 +86,38 @@ describe('node filter system', () => {
     expect(nodeFilterKind(nodes[8])).toBe('result')
   })
 
+  it('filters link cards without narrowing Results or duplicating shared matches', () => {
+    const link = (url: string) => node(url, {
+      kind: 'artifact', artifact: { kind: 'link', title: 'Open', url },
+    })
+    const links = [link('https://example.org'), link('/workspace/report.html')]
+    const items = [node('inline', { result: 'https://example.org' }), nodes[8], ...links]
+    const only = toggleNodeFilterKind(EMPTY_NODE_FILTER, 'link')
+    const results = toggleNodeFilterKind(EMPTY_NODE_FILTER, 'result')
+    expect(filterNodes(items, parseNodeFilter(serializeNodeFilter(only)))).toEqual(links)
+    expect(filterNodes(items, results)).toEqual(items.slice(1))
+    expect(filterNodes(items, toggleNodeFilterKind(results, 'link'))).toEqual(items.slice(1))
+    expect(filterNodes(items, toggleNodeFilterStatus(only, 'active'))).toEqual([])
+    expect(countNodeFilters(items).kinds).toMatchObject({ result: 3, link: 2 })
+  })
+
+  it('excludes selected types per project, preserving tables when only Links is excluded', () => {
+    const items = [...nodes, node('link', {
+      kind: 'artifact', artifact: { kind: 'link', title: 'Example', url: 'https://example.org' },
+    })]
+    const draft = setNodeFilterForProject({}, 's', { ...EMPTY_NODE_FILTER, excludeKinds: true }).s
+    expect(isNodeFilterActive(draft)).toBe(false)
+    expect(filterNodes(items, draft)).toEqual(items)
+    const withoutLinks = toggleNodeFilterKind(draft, 'link')
+    const saved = serializeNodeFiltersByProject(setNodeFilterForProject({}, 's', withoutLinks))
+    expect(filterNodes(items, parseNodeFiltersByProject(saved).s)).toEqual(nodes)
+    expect(filterNodes(items, toggleNodeFilterKind(draft, 'result'))).toEqual(nodes.slice(0, 8))
+    const multiple = toggleNodeFilterKind(withoutLinks, 'task')
+    expect(filterNodes(items, multiple)).toEqual(nodes.slice(6))
+    expect(filterNodes(items, toggleNodeFilterStatus(multiple, 'active'))).toEqual([])
+    expect(toggleKindPreset(toggleNodeFilterKind(draft, 'task'), ['task'])).toEqual({ ...EMPTY_NODE_FILTER, kinds: ['task'] })
+  })
+
   it('filters by any selected status', () => {
     const active = filterNodes(nodes, { statuses: ['active'], kinds: [], timeRange: 'all' })
     expect(active.map((item) => item.id)).toEqual(['running', 'queued'])
@@ -178,7 +210,7 @@ describe('node filter system', () => {
       failed: 1,
       stopped: 1,
     })
-    expect(counts.kinds).toEqual({ task: 6, 'human-note': 1, 'agent-note': 0, thought: 1, result: 1 })
+    expect(counts.kinds).toEqual({ task: 6, 'human-note': 1, 'agent-note': 0, thought: 1, result: 1, link: 0 })
   })
 
   it('toggles rules in a stable order and updates the rule count', () => {

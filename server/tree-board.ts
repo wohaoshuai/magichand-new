@@ -46,6 +46,16 @@ function nodeBlock(node: TaskNode, chats: BoardChatMap): string[] {
     lines.push(`- prompt: ${clip(stripMarkdown(node.prompt), 1200)}`)
   }
   if (node.outcome) lines.push(`- outcome: ${clip(stripMarkdown(node.outcome), 800)}`)
+  if (node.queueAfterId) {
+    lines.push(`- waiting for: ${[node.queueAfterId, ...(node.queueAlsoAfter ?? [])].join(', ')}`)
+    if (node.conflictQueue) lines.push(`- conflict: ${stripMarkdown(node.conflictQueue.reason)}`)
+  }
+  if (node.conflictQueue?.publishWork && node.status !== 'done') {
+    lines.push(`- pending Work publication: ${node.conflictQueue.publishWork}`)
+  }
+  for (const entry of node.conflictQueue?.history ?? []) {
+    lines.push(`- deferred ${entry.at ?? '(legacy)'} behind ${entry.taskIds.join(', ')}: ${stripMarkdown(entry.reason)}`)
+  }
   if (node.error) lines.push(`- error: ${clip(stripMarkdown(node.error), 400)}`)
   if (node.result) {
     const result = stripMarkdown(node.result.replace(/\[Result node:[^\]]*\]/g, ' '))

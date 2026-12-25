@@ -15,6 +15,7 @@ import type {
 import type { HistoricalTurnCost } from './integration'
 import { deriveSessionTitle, deriveTaskTitle, stripMarkdown } from '../shared/title'
 import { isPrintedNote } from '../shared/node-kind'
+import { barriers, replaceBarrier, waitingFor } from '../shared/queue'
 import { approvalRuleKey } from './approvals'
 import {
   MAX_EXPANSION_NODES_PER_RESULT,
@@ -243,12 +244,14 @@ export class ForestStore {
    * boot and strip the raw envelope so the link lives on the map instead of
    * hiding in the result detail.
    */
-  private migrateInteractionLinks(): void {
+  private migrateInteractionLinks(resolved?: Map<string, string>, onlyId?: string): void {
     let changed = false
     const added: TaskNode[] = []
     for (const node of [...this.data.nodes]) {
+      if (onlyId && node.id !== onlyId) continue
+      if (resolved && node.status !== 'done') continue
       if (typeof node.result !== 'string' || !node.result.includes('<interaction-json>')) continue
-      const extracted = extractInteractionLinks(node.result)
+      const extracted = extractInteractionLinks(node.result, id => resolved?.get(id))
       if (extracted.artifacts.length === 0) continue
       const seen = new Set<string>()
       for (const child of this.data.nodes) {
@@ -291,7 +294,27 @@ export class ForestStore {
         })
       }
     }
-    if (changed) this.data.nodes = [...this.data.nodes, ...added]
+    if (changed) {
+      this.data.nodes = [...this.data.nodes, ...added]
+      if (resolved) this.notify()
+    }
+  }
+
+  async recoverWorkLinks(resolve: (id: string) => Promise<string | undefined>, onlyId?: string): Promise<void> {
+    const ids = new Set<string>()
+    for (const node of this.data.nodes) {
+      if ((onlyId && node.id !== onlyId) || node.status !== 'done' || !node.result?.includes('<interaction-json>')) continue
+      extractInteractionLinks(node.result, id => { ids.add(id); return undefined })
+    }
+    const resolved = new Map<string, string>()
+    for (const id of ids) {
+      try {
+        const url = await resolve(id)
+        if (url) resolved.set(id, url)
+      } catch { /* Keep unresolved envelopes for a later boot. */ }
+    }
+    // Reparse current results after I/O: a task may have been retried or deleted.
+    if (resolved.size) this.migrateInteractionLinks(resolved, onlyId)
   }
 
   private normalizeSessionTitles(): void {
@@ -603,7 +626,7 @@ export class ForestStore {
 
   createTask(input: {
     prompt: string
-    mode: 'inherit' | 'new'
+    mode: 'inherit' | 'new' | 'queue'
     sessionId?: string | null
     references?: ReferenceFile[]
     nodeId?: string
@@ -616,7 +639,7 @@ export class ForestStore {
     const now = new Date().toISOString()
     let session: SessionRecord | undefined
 
-    if (input.mode === 'inherit') {
+    if (input.mode !== 'new') {
       session = this.data.sessions.find((item) => item.id === input.sessionId)
       if (!session) throw new HttpError(404, 'The selected session no longer exists.')
       if (session.archivedAt) {
@@ -649,7 +672,13 @@ export class ForestStore {
       this.data.sessions.push(session)
     }
 
-    const previous = this.latestTaskNode(session.id)
+    // Resolve atomically in submission order, not by last activity or client selection.
+    const blocker = input.mode === 'queue'
+      ? this.sessionsFor(session.id).reverse().find((item) =>
+          item.kind !== 'artifact' && item.kind !== 'thought' &&
+          (item.status === 'queued' || item.status === 'running'))
+      : undefined
+    const previous = blocker ?? this.latestTaskNode(session.id)
     let nodeId = `task_${randomUUID().slice(0, 12)}`
     if (input.nodeId !== undefined) {
       const requested = clientGeneratedId(input.nodeId, 'task')
@@ -662,7 +691,8 @@ export class ForestStore {
     const node: TaskNode = {
       id: nodeId,
       sessionId: session.id,
-      parentId: input.mode === 'inherit' ? previous?.id ?? null : null,
+      parentId: previous?.id ?? null,
+      ...(blocker ? { queueAfterId: blocker.id } : {}),
       title: deriveTaskTitle(prompt),
       prompt,
       kind: 'task',
@@ -1124,7 +1154,9 @@ export class ForestStore {
     }
 
     if (node.status === 'queued') {
-      return { session, node: this.updateNode(id, { ...wording, needsReevaluation: false }) }
+      // Keep the wait barriers, but never publish a superseded request from its old checkpoint.
+      return { session, node: this.updateNode(id, { ...wording, needsReevaluation: false,
+        ...(content !== node.prompt ? { conflictQueue: undefined } : {}) }) }
     }
 
     if (node.status === 'running') {
@@ -1140,6 +1172,7 @@ export class ForestStore {
 
     const updated = this.updateNode(id, {
       ...wording,
+      conflictQueue: undefined,
       status: 'queued',
       execModel: undefined,
       execBadge: undefined,
@@ -1317,6 +1350,7 @@ export class ForestStore {
       throw new HttpError(409, 'This tree is archived. Restore it before retrying a node.')
     }
     const updated = this.updateNode(id, {
+      conflictQueue: undefined,
       status: 'queued',
       result: '',
       error: null,
@@ -1462,6 +1496,53 @@ export class ForestStore {
     }
   }
 
+  /** Only admit dependencies that were executing in this tree at dispatch. */
+  deferConflict(id: string, requested: string[], eligible: ReadonlySet<string>, reason: string,
+    progress: { checkpoint?: string; publishWork?: string } = {}): void {
+    const node = this.nodeById(id)
+    if (!node || (node.status !== 'running' && node.status !== 'queued')) return
+    const taskIds = [...new Set(requested)]
+    const attempts = (node.conflictQueue?.attempts ?? 0) + 1
+    if (attempts > 3 || !taskIds.length || taskIds.some(key => key === id || !eligible.has(key))) {
+      this.setTaskError(id, attempts > 3 ? 'Conflict retry limit reached. Review before retrying.'
+        : 'Invalid conflict target. Review the active tasks before retrying.', 'queue-conflict')
+      return
+    }
+    const byId = new Map(this.sessionsFor(node.sessionId).map(item => [item.id, item]))
+    const pending = taskIds.filter(key => byId.get(key)?.status !== 'done')
+    // A previous flight may itself have deferred while this turn was running.
+    const seen = new Set<string>()
+    const stack = [...pending]
+    while (stack.length) {
+      const key = stack.pop()!
+      if (seen.has(key)) continue
+      seen.add(key)
+      const other = byId.get(key)
+      if (!other || key === id || other.kind === 'thought' || other.kind === 'artifact') {
+        this.setTaskError(id, 'Missing or circular conflict dependency. Review before retrying.', 'queue-conflict')
+        return
+      }
+      stack.push(...waitingFor(other))
+    }
+    // Preserve work already performed before a publish conflict, even across chat rotation.
+    const previous = node.conflictQueue
+    const history = previous?.history ?? (previous ? [{ reason: previous.reason, taskIds: previous.taskIds }] : [])
+    const summary = reason.slice(0, 360)
+    const checkpoint = progress.checkpoint?.trim().slice(0, 900)
+    const publishWork = progress.publishWork ?? previous?.publishWork
+    // If every blocker finished during inspection, the next pump can retry immediately.
+    this.updateNode(id, {
+      ...barriers(pending), conflictQueue: {
+        attempts, taskIds, reason: summary, publishWork,
+        history: [...history.slice(-2), { at: new Date().toISOString(), taskIds, reason: summary, checkpoint }],
+      },
+      status: 'queued', result: '', outcome: undefined, error: null, finishReason: null,
+      startedAt: null, completedAt: null, durationMs: null, lastResponseAt: undefined,
+      dshMessageId: null, resumeRequested: undefined, resumeReason: undefined,
+      todos: [], activity: [], resultReadAt: undefined,
+    })
+  }
+
   updateNode(id: string, patch: Partial<TaskNode>, notify = true): TaskNode {
     const index = this.data.nodes.findIndex((node) => node.id === id)
     if (index < 0) throw new HttpError(404, 'Task not found.')
@@ -1482,6 +1563,10 @@ export class ForestStore {
       }
     }
     this.data.nodes = [...this.data.nodes.slice(0, index), updated, ...this.data.nodes.slice(index + 1)]
+    // Release once, even if the predecessor is re-evaluated before the next pump.
+    if (updated.status === 'done' && node.status !== 'done') {
+      this.data.nodes = this.data.nodes.map(item => replaceBarrier(item, id, [], updated.updatedAt))
+    }
     const session = this.data.sessions.find((item) => item.id === updated.sessionId)
     if (session) session.updatedAt = updated.updatedAt
     if (notify) this.notify()
@@ -1506,9 +1591,10 @@ export class ForestStore {
     this.data.nodes = this.data.nodes
       .filter((node) => node.id !== id)
       .map((node) => {
-        if (node.parentId !== id) return node
+        const rewired = replaceBarrier(node, id, waitingFor(target), now)
+        if (node.parentId !== id) return rewired
         reparentedIds.push(node.id)
-        return { ...node, parentId, updatedAt: now }
+        return { ...rewired, parentId, updatedAt: now }
       })
     const session = this.data.sessions.find((item) => item.id === target.sessionId)
     if (session) session.updatedAt = now

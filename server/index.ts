@@ -124,6 +124,7 @@ let integration: Awaited<ReturnType<typeof connectIntegration>>
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
+const conflictCandidates = new Map<string, Set<string>>()
 /**
  * Sessions whose active node's own prompt turn has started (its real
  * `user/message` was seen). Events before this belong to earlier background
@@ -144,6 +145,16 @@ function localActivityId(prefix: string): string {
  * marked busy. Retain ownership solely to attribute a late cost, never output.
  */
 const detachedDshSessions = new Map<string, string>()
+// Held from RPC admission through actual turn end, including locally stopped turns.
+const publishingBySession = new Map<string, string>()
+
+function finishDetached(sessionId: string): void {
+  armedDshSessions.delete(sessionId)
+  latestReasoningBySession.delete(sessionId)
+  detachedDshSessions.delete(sessionId)
+  publishingBySession.delete(sessionId)
+  scheduleQueuePump()
+}
 const unavailableDshSessions = new Set<string>()
 const dispatchingNodes = new Set<string>()
 let queuePumpScheduled = false
@@ -155,6 +166,7 @@ let restartRuntime: (() => void) | null = null
 function runtimeBase(mode: RuntimeInfo['mode'], label: string, error: string | null = null): RuntimeInfo {
   return {
     mode,
+    supportsQueue: true,
     status: 'ready',
     label,
     error,
@@ -296,8 +308,8 @@ function scheduleQueuePump(): void {
 }
 
 /**
- * Any queued node (human notes, notes kept across a restart, or nodes queued
- * for re-evaluation) is dispatched immediately. If the inherited DSH session is
+ * Dispatch ready nodes only. Explicit Queue dependencies survive restarts
+ * and are released by the store on success. If the inherited DSH session is
  * busy, dispatchLive forks a new inherited session instead of waiting.
  */
 function pumpQueuedNodes(): void {
@@ -310,8 +322,10 @@ function pumpQueuedNodes(): void {
     for (const node of nodes) {
       const kind = node.kind ?? 'task'
       if (kind === 'thought' || kind === 'artifact') continue
-      if (node.status !== 'queued') continue
-      if (dispatchingNodes.has(node.id)) continue
+      if (node.status !== 'queued' || node.queueAfterId) continue
+      if (dispatchingNodes.has(node.id) || [...detachedDshSessions.values()].includes(node.id)) continue
+      const work = node.conflictQueue?.publishWork
+      if (work && [...publishingBySession.values()].includes(work)) continue
       dispatchNode(node, session)
     }
   }
@@ -319,6 +333,12 @@ function pumpQueuedNodes(): void {
 
 function completeWithResult(node: TaskNode, raw: string, finishReason: string): void {
   const parsed = parseMapResult(raw ?? '')
+  if (parsed.waitFor) {
+    store.deferConflict(node.id, parsed.waitFor, conflictCandidates.get(node.id) ?? new Set(),
+      parsed.outcome || parsed.text || 'Concurrent edits',
+      { checkpoint: parsed.text, publishWork: parsed.publishWork })
+    return // Not a completed result: no artifacts, expansions or dependent releases.
+  }
   const result =
     parsed.text ||
     parsed.outcome ||
@@ -337,6 +357,9 @@ function completeWithResult(node: TaskNode, raw: string, finishReason: string): 
     ...(parsed.outcome ? { outcome: parsed.outcome } : {}),
   })
   if (parsed.artifacts.length > 0) store.addArtifacts(node.id, parsed.artifacts)
+  if (integration?.resolveWork && result.includes('<interaction-json>')) {
+    void store.recoverWorkLinks(integration.resolveWork, node.id)
+  }
   if (parsed.notes?.length) store.addPrintedNotes(node.id, parsed.notes)
   if (parsed.expansions && parsed.expansions.length > 0) {
     store.applyTreeExpansions(parsed.expansions)
@@ -395,7 +418,9 @@ function activeNode(sessionId: string): TaskNode | undefined {
 function finishActive(sessionId: string, nodeId: string): void {
   if (activeByDshSession.get(sessionId) === nodeId) {
     activeByDshSession.delete(sessionId)
-    armedDshSessions.delete(sessionId)
+    if (!detachedDshSessions.has(sessionId)) publishingBySession.delete(sessionId)
+    conflictCandidates.delete(nodeId)
+    if (!detachedDshSessions.has(sessionId)) armedDshSessions.delete(sessionId)
     latestReasoningBySession.delete(sessionId)
   }
 }
@@ -446,9 +471,7 @@ function handleDshEvent(sessionId: string, event: any): void {
       return
     }
     if (decideTurnEvent(event, { armed: true }) === 'end') {
-      armedDshSessions.delete(sessionId)
-      detachedDshSessions.delete(sessionId)
-      latestReasoningBySession.delete(sessionId)
+      finishDetached(sessionId)
       store.recordTurnCost(detachedId, event.data?.cost)
     }
     return
@@ -619,10 +642,7 @@ function handleRuntimeNotification(method: string, params: Record<string, any>):
     } else if (method === 'session.status') {
       const sessionId = String(params.sessionId ?? '')
       if (detachedDshSessions.has(sessionId)) {
-        if (params.status === 'idle') {
-          detachedDshSessions.delete(sessionId)
-          armedDshSessions.delete(sessionId)
-        }
+        if (params.status === 'idle') finishDetached(sessionId)
         return
       }
       const node = activeNode(sessionId)
@@ -665,7 +685,7 @@ function dispatchNode(node: TaskNode, session: SessionRecord): void {
   dispatchingNodes.add(node.id)
   if (store.state.runtime.mode === 'demo') {
     try {
-      dispatchDemo(node, session)
+      dispatchDemo(node)
     } catch (error) {
       store.setTaskError(node.id, cleanError(error))
       console.error('[magichand] task dispatch failed:', error)
@@ -677,6 +697,10 @@ function dispatchNode(node: TaskNode, session: SessionRecord): void {
   try {
     dispatchLive(node, session)
   } catch (error) {
+    // Adapter parameter construction may throw before the prompt promise exists.
+    for (const [sessionId, activeId] of activeByDshSession) {
+      if (activeId === node.id) finishActive(sessionId, node.id)
+    }
     dispatchingNodes.delete(node.id)
     store.setTaskError(node.id, cleanError(error))
     console.error('[magichand] task dispatch failed:', error)
@@ -736,6 +760,9 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     ...snapshot,
     helperPath: CONTEXT_HELPER,
   })
+  // Include in-flight prompt RPCs but never later submissions or waiting dependents.
+  const admitted = new Set(activeByDshSession.values())
+  const concurrent = plan.activeNodes.filter(item => admitted.has(item.id))
   rememberBoardSession(
     session,
     store.state.nodes.filter((item) => item.sessionId === session.id),
@@ -744,7 +771,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     forked: plan.forked,
     sessionSeeded: seededForkSession,
     poolReused: plan.poolReused,
-    activeNodes: plan.activeNodes,
+    activeNodes: concurrent,
     resume: resuming,
     reusedSession: resuming ? reusedInterruptedSession : undefined,
     boardPath: boardPathFor(STORE_DIR, session.id),
@@ -761,6 +788,8 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
   // transcript through a native turn fork.
   const forkFromSessionId =
     !policy.nativeFork || plan.compactReset || existingSession ? undefined : plan.preferredDshSessionId
+  conflictCandidates.set(node.id, new Set(concurrent.map(item => item.id)))
+  if (node.conflictQueue?.publishWork) publishingBySession.set(plan.dshSessionId, node.conflictQueue.publishWork)
   markActiveNode(plan.dshSessionId, node.id)
   bridge
     .prompt(plan.dshSessionId, prompt, integration?.promptParams?.({ forkFromSessionId, model, provider }))
@@ -790,8 +819,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     .catch((error) => {
       // A detached session never started a turn if the prompt itself failed.
       if (detachedDshSessions.has(plan.dshSessionId)) {
-        detachedDshSessions.delete(plan.dshSessionId)
-        armedDshSessions.delete(plan.dshSessionId)
+        finishDetached(plan.dshSessionId)
         return
       }
       if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
@@ -809,13 +837,10 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     })
 }
 
-function dispatchDemo(node: TaskNode, session: SessionRecord): void {
+function dispatchDemo(node: TaskNode): void {
   if (!demo) return
   const inherited = node.parentId !== null
-  const previous =
-    session.id && inherited
-      ? store.sessionsFor(session.id).filter((item) => item.id !== node.id).at(-1)?.title ?? null
-      : null
+  const previous = node.parentId ? store.nodeById(node.parentId)?.title ?? null : null
   demo.run(node, inherited, previous)
 }
 
@@ -886,6 +911,7 @@ async function bootstrap(): Promise<void> {
     integrationId: integration?.id,
   })
   integration?.initialize?.(store)
+  if (integration?.resolveWork) void store.recoverWorkLinks(integration.resolveWork)
   const initialBoardExtras = currentBoardExtras()
   writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, initialBoardExtras)
   boardExtrasKey = JSON.stringify(initialBoardExtras)
@@ -942,8 +968,10 @@ async function bootstrap(): Promise<void> {
       }
     }
     activeByDshSession.clear()
+    conflictCandidates.clear()
     armedDshSessions.clear()
     detachedDshSessions.clear()
+    publishingBySession.clear()
   }
 
   // Reattach every DSH session this tree has used (main plus inherited forks).
@@ -1116,8 +1144,10 @@ function createApp(): express.Express {
         clientSessionId?: unknown
       }
       const prompt = typeof body.prompt === 'string' ? body.prompt : ''
-      const mode = body.mode === 'new' ? 'new' : body.mode === 'inherit' ? 'inherit' : null
-      if (!mode) throw new HttpError(400, 'mode must be "inherit" or "new".')
+      const mode = body.mode
+      if (mode !== 'new' && mode !== 'inherit' && mode !== 'queue') {
+        throw new HttpError(400, 'mode must be "inherit", "queue" or "new".')
+      }
       const sessionId = typeof body.sessionId === 'string' ? body.sessionId : null
       if (store.state.runtime.mode === 'live' && !bridge?.isReady) {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
@@ -1139,7 +1169,8 @@ function createApp(): express.Express {
         : { session, node, state: slimStateForClient(store.state) }
       response.status(201).json(reply)
 
-      setImmediate(() => dispatchNode(node, session))
+      // Use the same readiness check for submissions, restarts and completions.
+      scheduleQueuePump()
     } catch (error) {
       next(error)
     }
@@ -1343,11 +1374,11 @@ function createApp(): express.Express {
       // Detach any in-flight live run so late events cannot overwrite the
       // stopped node or a later resumed run. The old DSH session stays busy
       // until its turn ends or the agent goes idle.
-      if (existing && existing.status === 'running') {
+      if (existing && (existing.status === 'running' || existing.status === 'queued')) {
         for (const [dshSessionId, nodeId] of activeByDshSession) {
           if (nodeId === node.id) {
-            activeByDshSession.delete(dshSessionId)
             detachedDshSessions.set(dshSessionId, node.id)
+            finishActive(dshSessionId, node.id)
           }
         }
       }

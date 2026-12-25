@@ -73,6 +73,14 @@ function snapshot(): ForestState {
 }
 
 describe('optimistic task creation', () => {
+  it('previews Queue under the pending task even with a newer completed sibling', () => {
+    const state = snapshot()
+    state.nodes[0].status = 'running'
+    state.nodes.push(node('done', 'sess_a'), node('other', 'sess_b', { status: 'queued' }))
+    const prepared = prepareOptimisticTask(state, { mode: 'queue', sessionId: 'sess_a', prompt: 'next' })
+    expect(prepared?.node).toMatchObject({ parentId: 'task_a1', queueAfterId: 'task_a1' })
+  })
+
   it('builds a stable client id and attaches under the latest non-artifact node', () => {
     const prepared = prepareOptimisticTask(snapshot(), {
       prompt: '  Fix submit   lag  ',

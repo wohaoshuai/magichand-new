@@ -63,6 +63,18 @@ export interface TaskNode {
   id: string
   sessionId: string
   parentId: string | null
+  /** One-shot dispatch barrier, removed when the predecessor succeeds. */
+  queueAfterId?: string
+  /** Extra barriers for multi-writer conflicts; queueAfterId always holds the first. */
+  queueAlsoAfter?: string[]
+  conflictQueue?: {
+    attempts: number
+    reason: string
+    taskIds: string[]
+    /** Explicit stable Work ID for retries waiting to verify/publish edited sources. */
+    publishWork?: string
+    history?: { at?: string; taskIds: string[]; reason: string; checkpoint?: string }[]
+  }
   title: string
   prompt: string
   status: TaskStatus
@@ -154,6 +166,7 @@ export type RuntimeMode = 'live' | 'demo'
 export type RuntimeStatus = 'starting' | 'ready' | 'offline' | 'error'
 
 export interface RuntimeInfo {
+  supportsQueue?: boolean
   /** Set only by a live handshake, never inferred from persisted chats. */
   integrationId?: string
   mode: RuntimeMode
@@ -189,7 +202,7 @@ export interface ForestStateDelta {
 
 export interface CreateTaskRequest {
   prompt: string
-  mode: 'inherit' | 'new'
+  mode: 'inherit' | 'new' | 'queue'
   sessionId?: string | null
   references?: ReferenceFile[]
   /** Client-generated id so an optimistic card and the confirmed node share identity. */

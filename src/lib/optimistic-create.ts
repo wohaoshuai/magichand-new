@@ -71,9 +71,14 @@ export function prepareOptimisticTask(
     request.nodeId && !state.nodes.some((node) => node.id === request.nodeId)
       ? request.nodeId
       : nextId('task')
-  const parentId =
-    request.mode === 'inherit' ? latestTaskNodeId(state.nodes, session.id) : null
+  const blocker = request.mode === 'queue'
+    ? [...state.nodes].reverse().find(item => item.sessionId === session.id &&
+        item.kind !== 'artifact' && item.kind !== 'thought' &&
+        (item.status === 'queued' || item.status === 'running'))
+    : undefined
+  const parentId = request.mode === 'new' ? null : blocker?.id ?? latestTaskNodeId(state.nodes, session.id)
   const node: TaskNode = {
+    ...(blocker ? { queueAfterId: blocker.id } : {}),
     id: nodeId,
     sessionId: session.id,
     parentId,

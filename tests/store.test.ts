@@ -46,6 +46,146 @@ function store(seed = false): ForestStore {
   return forest
 }
 
+describe('Work link recovery', () => {
+  const block = (id: string) => `<interaction-json>\n${JSON.stringify({ version: 1, fallback: '打开作品', component: {
+    kind: 'link', target: { type: 'work', workId: id }, presentation: { name: '作品' },
+  } })}\n</interaction-json>`
+
+  it('restores ID-only links once, leaves failures and code samples intact, and retries on boot', async () => {
+    const f = store()
+    const { node } = f.createTask({ mode: 'new', prompt: 'Publish' })
+    const sample = '```text\n' + block('example') + '\n```'
+    const broken = block('a').replace('}\n</interaction-json>', '\n</interaction-json>')
+    f.updateNode(node.id, { status: 'done', result: [sample, broken, block('a'), block('b')].join('\n') })
+    const calls: string[] = []
+    await f.recoverWorkLinks(async id => {
+      calls.push(id)
+      if (id === 'b') throw Error('offline')
+      return 'https://example.org/a'
+    }, node.id)
+    expect(calls).toEqual(['a', 'b'])
+    expect(f.state.nodes.filter(n => n.parentId === node.id)).toHaveLength(1)
+    expect(f.nodeById(node.id)?.result).toContain(block('b'))
+    f.persist()
+    const restored = store()
+    await restored.recoverWorkLinks(async () => '/workspace/image.jpg')
+    await restored.recoverWorkLinks(async () => '/workspace/image.jpg')
+    expect(restored.state.nodes.filter(n => n.parentId === node.id)).toHaveLength(2)
+    expect(restored.nodeById(node.id)?.result).toBe(sample)
+  })
+
+  it('does not attach stale lookup results after a task changes', async () => {
+    const f = store()
+    const { node } = f.createTask({ mode: 'new', prompt: 'Publish' })
+    f.updateNode(node.id, { status: 'done', result: block('a') })
+    await f.recoverWorkLinks(async () => {
+      f.updateNode(node.id, { result: block('b') })
+      return 'https://example.org/a'
+    })
+    expect(f.state.nodes.filter(n => n.parentId === node.id)).toHaveLength(0)
+  })
+})
+
+describe('Queue mode', () => {
+  it('keeps release checkpoints across deferrals and restart but drops stale content after edits', () => {
+    const f = store()
+    const { session, node: a } = f.createTask({ mode: 'new', prompt: 'Grid' })
+    const b = f.createTask({ mode: 'inherit', sessionId: session.id, prompt: 'Filter' }).node
+    const c = f.createTask({ mode: 'inherit', sessionId: session.id, prompt: 'Header' }).node
+    f.deferConflict(c.id, [a.id], new Set([a.id]), 'Layout conflict')
+    f.updateNode(a.id, { status: 'done' })
+    f.deferConflict(c.id, [b.id], new Set([b.id]), 'Not yet live', { checkpoint: 'Divider removed', publishWork: 'wiki' })
+    f.persist()
+    const restored = store()
+    expect(restored.nodeById(c.id)?.conflictQueue).toMatchObject({ publishWork: 'wiki', history: [
+      { reason: 'Layout conflict' }, { checkpoint: 'Divider removed' },
+    ] })
+    restored.updateNodeContent(c.id, { content: 'Read only' })
+    expect(restored.nodeById(c.id)?.conflictQueue).toBeUndefined()
+    expect(restored.nodeById(c.id)?.queueAfterId).toBe(b.id)
+  })
+  it('defers to multiple writers, survives restart and never releases downstream early', () => {
+    const f = store()
+    const { session, node: a } = f.createTask({ mode: 'new', prompt: 'Remove directory' })
+    const sessionId = session.id
+    const b = f.createTask({ mode: 'inherit', sessionId, prompt: 'Mobile layout' }).node
+    const c = f.createTask({ mode: 'inherit', sessionId, prompt: 'Header' }).node
+    const d = f.createTask({ mode: 'queue', sessionId, prompt: 'Publish' }).node
+    for (const item of [a,b,c]) f.updateNode(item.id, { status: 'running' })
+    f.recordTurnCost(c.id, { turnId: 'inspection', usd: 0.12 })
+    f.deferConflict(c.id, [a.id, b.id, a.id], new Set([a.id,b.id]), 'Header overlap')
+    f.persist()
+    const r = store()
+    expect(r.nodeById(c.id)).toMatchObject({ status: 'queued', parentId: b.id, queueAfterId: a.id,
+      queueAlsoAfter: [b.id], turnCosts: [{ turnId: 'inspection', usd: 0.12 }] })
+    r.updateNode(b.id, { status: 'done' })
+    r.setTaskError(a.id, 'failed')
+    expect(r.nodeById(c.id)?.queueAfterId).toBe(a.id)
+    r.updateNode(a.id, { status: 'done' })
+    expect(r.nodeById(c.id)?.queueAfterId).toBeUndefined()
+    expect(r.nodeById(d.id)?.queueAfterId).toBe(c.id)
+  })
+
+  it('handles races, stale IDs, cross-tree targets, cycles and bounded retries', () => {
+    const f = store()
+    const { node: a, session } = f.createTask({ mode: 'new', prompt: 'A' })
+    const make = () => f.createTask({ mode: 'inherit', sessionId: session.id, prompt: 'B' }).node
+    const foreign = f.createTask({ mode: 'new', prompt: 'X' }).node
+    for (const [key, eligible] of [[foreign.id, [foreign.id]], [a.id, []], ['missing', ['missing']]] as const) {
+      const target = make()
+      f.deferConflict(target.id, [key], new Set<string>(eligible), 'bad')
+      expect(f.nodeById(target.id)?.status).toBe('error')
+    }
+    const b = make()
+    f.deferConflict(b.id, [a.id], new Set([a.id]), 'header')
+    f.deferConflict(a.id, [b.id], new Set([b.id]), 'cycle')
+    expect(f.nodeById(a.id)?.status).toBe('error')
+    f.updateNode(a.id, { status: 'done' })
+    const c = make()
+    for (let i = 1; i <= 4; i++) {
+      f.deferConflict(c.id, [a.id], new Set([a.id]), 'already finished')
+      expect(f.nodeById(c.id)?.queueAfterId).toBeUndefined()
+      expect(f.nodeById(c.id)?.status).toBe(i > 3 ? 'error' : 'queued')
+    }
+  })
+  it('chains by submission within one tree and releases one link per success', () => {
+    const forest = store()
+    const { node: a, session } = forest.createTask({ mode: 'new', prompt: 'A' })
+    const sessionId = session.id
+    forest.updateNode(a.id, { status: 'running' })
+    forest.createTask({ mode: 'new', prompt: 'unrelated' })
+    const b = forest.createTask({ mode: 'queue', sessionId, prompt: 'B' }).node
+    const c = forest.createTask({ mode: 'queue', sessionId, prompt: 'C' }).node
+    expect(b).toMatchObject({ queueAfterId: a.id, parentId: a.id })
+    expect(c).toMatchObject({ queueAfterId: b.id, parentId: b.id })
+    expect(forest.createTask({ mode: 'inherit', sessionId, prompt: 'Parallel' }).node.queueAfterId).toBeUndefined()
+    forest.persist()
+    const restored = store()
+    restored.setTaskError(a.id, 'retry me')
+    expect(restored.nodeById(b.id)?.queueAfterId).toBe(a.id)
+    restored.updateNode(a.id, { status: 'done' })
+    expect(restored.nodeById(b.id)?.queueAfterId).toBeUndefined()
+    expect(restored.nodeById(c.id)?.queueAfterId).toBe(b.id)
+    restored.updateNode(b.id, { status: 'done' })
+    expect(restored.nodeById(c.id)?.queueAfterId).toBeUndefined()
+  })
+
+  it('splices deleted links and starts immediately on idle trees', () => {
+    const forest = store()
+    const { node: a, session } = forest.createTask({ mode: 'new', prompt: 'A' })
+    const queue = (prompt: string) => forest.createTask({ mode: 'queue', sessionId: session.id, prompt }).node
+    const b = queue('B')
+    const c = queue('C')
+    forest.deleteNode(b.id)
+    expect(forest.nodeById(c.id)).toMatchObject({ queueAfterId: a.id, parentId: a.id })
+    forest.updateNode(a.id, { status: 'cancelled' })
+    expect(forest.nodeById(c.id)?.queueAfterId).toBe(a.id)
+    forest.updateNode(a.id, { status: 'done' })
+    forest.updateNode(c.id, { status: 'done' })
+    expect(queue('D').queueAfterId).toBeUndefined()
+  })
+})
+
 describe('ForestStore task growth', () => {
   it('starts a tree, then inherits from its latest node', () => {
     const forest = store()

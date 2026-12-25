@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { parseLooseTables, parseMapResult } from '../server/map-protocol'
 
 describe('map result protocol', () => {
+  it('only treats terminal metadata as a conflict request, not prose or quoted examples', () => {
+    const meta = '```magic-meta\noutcome: 顶栏冲突\nwait_for: task_a, note_b\n```'
+    expect(parseMapResult(meta).waitFor).toEqual(['task_a', 'note_b'])
+    expect(parseMapResult(`${meta}\nMore text`).waitFor).toBeUndefined()
+    expect(parseMapResult('需要等待，未发布。wait_for: task_a').waitFor).toBeUndefined()
+  })
+  it('accepts only explicit stable publication keys on deferred turns', () => {
+    const meta = (key: string, wait = 'wait_for: task_a') => parseMapResult(`\`\`\`magic-meta\n${wait}\npublish_work: ${key}\n\`\`\``)
+    expect(meta('one-piece-wiki').publishWork).toBe('one-piece-wiki')
+    expect(meta('one-piece-wiki', '').publishWork).toBeUndefined()
+    expect(meta('https://example.org').publishWork).toBeUndefined()
+  })
   it('leaves ordinary answers unchanged', () => {
     expect(parseMapResult('The build passed.\n\n```ts\nconst x = 1\n```')).toEqual({
       text: 'The build passed.\n\n```ts\nconst x = 1\n```',
@@ -166,6 +178,17 @@ describe('map result protocol', () => {
         description: 'Internal review',
       },
     ])
+  })
+
+  it('accepts a bare Work URL but does not turn a fallback sentence into a path', () => {
+    const card = (fallback: string) => `<interaction-json>\n${JSON.stringify({ fallback, component: {
+      kind: 'link', target: { type: 'work', workId: 'wiki' }, presentation: { name: 'Wiki' },
+    } })}\n</interaction-json>`
+    const unresolved = card('打开 Wiki / 首页')
+    const url = 'https://neta.art/w/user/world/wiki'
+    const parsed = parseMapResult([card(url), unresolved].join('\n'))
+    expect(parsed.artifacts).toEqual([{ kind: 'link', title: 'Wiki', url }])
+    expect(parsed.text).toBe(unresolved)
   })
 
   it('keeps non-link interaction blocks and fenced examples untouched', () => {
