@@ -8,6 +8,10 @@ export interface FocusActivityItem {
   target?: string
   /** Why the agent took this step, from its reasoning or active plan item. */
   reason?: string
+  /** Short preview of the tool result or error text. */
+  output?: string
+  /** True when the tool call reported an error. */
+  failed?: boolean
   /** Human-readable label shown in Focus, e.g. "Running tests". */
   label: string
   /** How many consecutive identical steps this entry represents. */
@@ -24,30 +28,45 @@ export function focusActivityLog(activity: TaskActivity[], limit = 8): FocusActi
   const items: FocusActivityItem[] = []
   let index = activity.length - 1
   let previousKey = ''
+  let previousReason = ''
   while (index >= 0 && items.length < limit) {
     const entry = activity[index]
     const summary = describeActivity(entry)
-    const key = `${summary.action}|${summary.target ?? ''}`
+    const key =
+      summary.action === 'Thinking'
+        ? `${summary.action}|${entry.reason ?? ''}`
+        : `${summary.action}|${summary.target ?? ''}`
+    const stepKey = (item: TaskActivity) => {
+      const itemSummary = describeActivity(item)
+      return itemSummary.action === 'Thinking'
+        ? `${itemSummary.action}|${item.reason ?? ''}`
+        : `${itemSummary.action}|${itemSummary.target ?? ''}`
+    }
     let count = 1
     while (index - 1 >= 0) {
       const previous = activity[index - 1]
-      const previousSummary = describeActivity(previous)
-      const previousStepKey = `${previousSummary.action}|${previousSummary.target ?? ''}`
-      if (previousStepKey !== key) break
+      if (stepKey(previous) !== key) break
       count += 1
       index -= 1
     }
     if (key !== previousKey) {
+      // A reasoning excerpt is often shared by several tool calls in the same
+      // step; show it once on the newest row instead of repeating a wall of text.
+      const reason =
+        entry.reason && entry.reason !== previousReason ? entry.reason : undefined
       items.push({
         id: entry.id,
         at: entry.at,
         action: summary.action,
         target: summary.target,
-        ...(entry.reason ? { reason: entry.reason } : {}),
+        ...(reason ? { reason } : {}),
+        ...(entry.output ? { output: entry.output } : {}),
+        ...(entry.failed ? { failed: true } : {}),
         label: activityLabel(summary),
         count,
       })
     }
+    previousReason = entry.reason ?? ''
     previousKey = key
     index -= 1
   }

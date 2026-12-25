@@ -21,6 +21,18 @@ import type {
 import { clip } from '../shared/title'
 import { AccessGate, parsePublicOrigins } from './access'
 import { DshBridge } from './dsh-bridge'
+import {
+  MAX_ACTIVITY_ITEMS,
+  attachToolResult,
+  conciseReasoning,
+  countToolCallBlocks,
+  decideTurnEvent,
+  extractReasoning,
+  extractText,
+  resolveToolReason,
+  summarizeToolResult,
+  toolResultCallId,
+} from './dsh-events'
 import { PasswordService } from './password'
 import { DemoRuntime } from './demo-runtime'
 import { seedDemoForest } from './demo-seed'
@@ -37,7 +49,8 @@ import { parseMapResult } from './map-protocol'
 import { connectIntegration, type HistoricalTurnCost } from './integration'
 import { contextPolicy } from './context-policy'
 import { MAX_REFERENCE_BYTES, referencesDir, sanitizeReferences, saveReference } from './references'
-import { SseBroadcaster } from './sse-broadcast'
+import { SseBroadcaster, SseDeltaBroadcaster } from './sse-broadcast'
+import { slimStateForClient } from './client-state'
 import { defaultContextHelper, readContextCommand } from './context-command'
 import { buildNodeContext } from './node-context'
 import {
@@ -46,7 +59,7 @@ import {
   launchRestartHelper,
 } from './runtime-restart'
 import { buildNodePrompt } from './tree-context'
-import { boardPathFor, writeTreeBoards } from './tree-board'
+import { boardPathFor, writeTreeBoards, writeTreeBoardsAsync } from './tree-board'
 import { ForestStore, HttpError } from './store'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -104,12 +117,27 @@ const SESSION_COLD_MIN_TOKENS = (() => {
 let accessGate: AccessGate
 let store: ForestStore
 const sseClients = new SseBroadcaster(
-  () => `event: state\ndata: ${JSON.stringify(store.state)}\n\n`,
+  () => `event: state\ndata: ${JSON.stringify(slimStateForClient(store.state))}\n\n`,
 )
+const deltaSseClients = new SseDeltaBroadcaster(() => store.state)
 let integration: Awaited<ReturnType<typeof connectIntegration>>
 let bridge: DshBridge | null = null
 let demo: DemoRuntime | null = null
 const activeByDshSession = new Map<string, string>()
+/**
+ * Sessions whose active node's own prompt turn has started (its real
+ * `user/message` was seen). Events before this belong to earlier background
+ * notification turns and must not be attributed to the queued node.
+ */
+const armedDshSessions = new Set<string>()
+/** Latest DSH reasoning text per active session, attached as `why` to its tool calls. */
+const latestReasoningBySession = new Map<string, string>()
+let localActivitySeq = 0
+
+function localActivityId(prefix: string): string {
+  localActivitySeq += 1
+  return `${prefix}-${Date.now()}-${localActivitySeq}`
+}
 /**
  * DSH sessions whose task was stopped locally while the SDK turn was still in
  * flight. The SDK profile cannot abort a single turn, so these sessions stay
@@ -143,22 +171,113 @@ function cleanError(error: unknown): string {
 }
 
 let boardSyncTimer: NodeJS.Timeout | null = null
+let boardSyncRunning = false
+let boardSyncDirty = false
+let boardExtrasKey = ''
+const boardSessionCache = new Map<
+  string,
+  { sessionKey: string; nodes: TaskNode[] }
+>()
 
-/** Refresh the shared tree boards after state changes (debounced). */
+function boardSessionKey(session: SessionRecord): string {
+  return `${session.title}\u0001${session.dshSessionId}\u0001${session.updatedAt}\u0001${session.archivedAt ?? ''}`
+}
+
+function currentBoardExtras(): Record<string, unknown> {
+  return {
+    ...integration?.snapshot?.(),
+    helperPath: CONTEXT_HELPER,
+  }
+}
+
+function rememberBoardSession(session: SessionRecord, nodes: TaskNode[]): void {
+  if (session.archivedAt) {
+    boardSessionCache.delete(session.id)
+    return
+  }
+  boardSessionCache.set(session.id, {
+    sessionKey: boardSessionKey(session),
+    nodes: [...nodes],
+  })
+}
+
+function rememberBoardSessions(sessions: SessionRecord[], nodes: TaskNode[]): void {
+  for (const session of sessions) {
+    if (session.archivedAt) continue
+    rememberBoardSession(
+      session,
+      nodes.filter((node) => node.sessionId === session.id),
+    )
+  }
+}
+
+/** Sessions whose rendered board content changed since the last write. */
+function dirtyBoardSessions(extrasKey: string): SessionRecord[] {
+  if (!store) return []
+  const currentIds = new Set(store.state.sessions.map((session) => session.id))
+  for (const id of boardSessionCache.keys()) {
+    if (!currentIds.has(id)) boardSessionCache.delete(id)
+  }
+  const allDirty = extrasKey !== boardExtrasKey
+  if (allDirty) boardExtrasKey = extrasKey
+  const dirty: SessionRecord[] = []
+  for (const session of store.state.sessions) {
+    if (session.archivedAt) {
+      boardSessionCache.delete(session.id)
+      continue
+    }
+    const nodes = store.sessionsFor(session.id)
+    const cached = boardSessionCache.get(session.id)
+    const sessionKey = boardSessionKey(session)
+    const unchanged =
+      !allDirty &&
+      cached !== undefined &&
+      cached.sessionKey === sessionKey &&
+      cached.nodes.length === nodes.length &&
+      nodes.every((node, index) => node === cached.nodes[index])
+    if (!unchanged) dirty.push(session)
+  }
+  return dirty
+}
+
+async function flushBoardSync(): Promise<void> {
+  if (!store || boardSyncRunning) return
+  const extras = currentBoardExtras()
+  const dirty = dirtyBoardSessions(JSON.stringify(extras))
+  if (dirty.length === 0) return
+  boardSyncRunning = true
+  try {
+    await writeTreeBoardsAsync(
+      STORE_DIR,
+      dirty,
+      store.state.nodes,
+      extras,
+      rememberBoardSession,
+    )
+  } finally {
+    boardSyncRunning = false
+    if (boardSyncDirty) {
+      boardSyncDirty = false
+      scheduleBoardSync()
+    }
+  }
+}
+
+/** Refresh shared tree boards after state changes: throttled, async and only dirty trees. */
 function scheduleBoardSync(): void {
-  if (boardSyncTimer) return
+  boardSyncDirty = true
+  if (boardSyncTimer || boardSyncRunning) return
   boardSyncTimer = setTimeout(() => {
     boardSyncTimer = null
-    if (!store) return
-    writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
-      ...integration?.snapshot?.(),
-      helperPath: CONTEXT_HELPER,
-    })
-  }, 150)
+    boardSyncDirty = false
+    void flushBoardSync()
+  }, 500)
+  boardSyncTimer.unref?.()
 }
 
 function broadcast(): void {
   sseClients.schedule()
+  deltaSseClients.schedule()
   scheduleBoardSync()
   scheduleQueuePump()
 }
@@ -224,17 +343,6 @@ function completeWithResult(node: TaskNode, raw: string, finishReason: string): 
   }
 }
 
-function extractText(content: unknown): string {
-  if (!content) return ''
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter((block) => block && typeof block === 'object' && (block as any).type === 'text')
-    .map((block) => String((block as any).text ?? ''))
-    .filter(Boolean)
-    .join('\n\n')
-}
-
 function normalizeTodos(input: unknown): TodoItem[] {
   if (!Array.isArray(input)) return []
   return input
@@ -285,10 +393,16 @@ function activeNode(sessionId: string): TaskNode | undefined {
 }
 
 function finishActive(sessionId: string, nodeId: string): void {
-  if (activeByDshSession.get(sessionId) === nodeId) activeByDshSession.delete(sessionId)
+  if (activeByDshSession.get(sessionId) === nodeId) {
+    activeByDshSession.delete(sessionId)
+    armedDshSessions.delete(sessionId)
+    latestReasoningBySession.delete(sessionId)
+  }
 }
 
 function markActiveNode(sessionId: string, nodeId: string): void {
+  // A new prompt has not started its own turn yet.
+  armedDshSessions.delete(sessionId)
   activeByDshSession.set(sessionId, nodeId)
 }
 
@@ -326,8 +440,15 @@ function handleDshEvent(sessionId: string, event: any): void {
   const type = String(event?.type ?? '')
   const detachedId = detachedDshSessions.get(sessionId)
   if (detachedId) {
-    if (type === 'turn/end') {
+    if (!armedDshSessions.has(sessionId)) {
+      const decision = decideTurnEvent(event, { armed: false })
+      if (decision === 'arm') armedDshSessions.add(sessionId)
+      return
+    }
+    if (decideTurnEvent(event, { armed: true }) === 'end') {
+      armedDshSessions.delete(sessionId)
       detachedDshSessions.delete(sessionId)
+      latestReasoningBySession.delete(sessionId)
       store.recordTurnCost(detachedId, event.data?.cost)
     }
     return
@@ -350,10 +471,29 @@ function handleDshEvent(sessionId: string, event: any): void {
       })
     }
   }
+  if (!armedDshSessions.has(sessionId)) {
+    const decision = decideTurnEvent(event, {
+      armed: false,
+      expectedMessageId: node.dshMessageId,
+    })
+    if (decision !== 'arm') return
+    armedDshSessions.add(sessionId)
+    markRunning()
+    latestReasoningBySession.delete(sessionId)
+    const current = store.nodeById(node.id)
+    if (current && !current.dshMessageId && typeof data?.id === 'string' && data.id) {
+      store.updateNode(node.id, { dshMessageId: data.id })
+    }
+    return
+  }
+  if (decideTurnEvent(event, { armed: true, expectedMessageId: node.dshMessageId }) === 'ignore') {
+    return
+  }
 
   switch (type) {
     case 'turn/start': {
       markRunning()
+      latestReasoningBySession.delete(sessionId)
       break
     }
     case 'user/message': {
@@ -362,11 +502,51 @@ function handleDshEvent(sessionId: string, event: any): void {
     }
     case 'assistant/message': {
       markRunning()
-      const text = extractText(data?.message?.content).trim()
+      const content = data?.message?.content
+      const text = extractText(content).trim()
+      const reasoning = extractReasoning(content)
+      const toolCalls = countToolCallBlocks(content)
+      const now = new Date().toISOString()
+      // reasoning is the native DSH source of `why` for the tool calls in this
+      // step; clear it when a step has no reasoning so stale thoughts are not
+      // attributed to later calls.
+      latestReasoningBySession.set(
+        sessionId,
+        reasoning ? conciseReasoning(reasoning) : '',
+      )
+      const current = store.nodeById(node.id)
+      const entries: TaskActivity[] = []
       if (text) {
+        entries.push({
+          id: localActivityId('response'),
+          kind: 'step',
+          name: 'assistant/message',
+          detail: clip(text, 220),
+          ...(reasoning ? { reason: conciseReasoning(reasoning) } : {}),
+          at: now,
+        })
+      } else if (reasoning && toolCalls === 0) {
+        // A reasoning-only step with no tool call still deserves a visible row.
+        entries.push({
+          id: localActivityId('reasoning'),
+          kind: 'step',
+          name: 'reasoning',
+          detail: conciseReasoning(reasoning),
+          reason: conciseReasoning(reasoning),
+          at: now,
+        })
+      }
+      if (text || reasoning) {
         store.updateNode(node.id, {
-          result: text,
-          lastResponseAt: new Date().toISOString(),
+          ...(text ? { result: text } : {}),
+          ...(entries.length > 0
+            ? {
+                activity: [...(current?.activity ?? []), ...entries].slice(
+                  -MAX_ACTIVITY_ITEMS,
+                ),
+              }
+            : {}),
+          lastResponseAt: now,
         })
       }
       break
@@ -375,11 +555,12 @@ function handleDshEvent(sessionId: string, event: any): void {
       markRunning()
       const name = String(data?.name ?? 'tool')
       const current = store.nodeById(node.id)
-      const explicitReason =
-        typeof data?.reason === 'string' ? clip(data.reason.replace(/\s+/g, ' ').trim(), 600) : ''
       const activeTodo = current?.todos.find((todo) => todo.status === 'in_progress')?.content
-      const reason =
-        explicitReason || (activeTodo ? `Plan: ${clip(activeTodo.replace(/\s+/g, ' ').trim(), 220)}` : '')
+      const reason = resolveToolReason(
+        data?.reason,
+        latestReasoningBySession.get(sessionId),
+        activeTodo,
+      )
       const entry = toolActivity(
         String(data?.callId ?? ''),
         name,
@@ -387,8 +568,26 @@ function handleDshEvent(sessionId: string, event: any): void {
         reason || undefined,
       )
       store.updateNode(node.id, {
-        activity: [...(current?.activity ?? []), entry].slice(-40),
+        activity: [...(current?.activity ?? []), entry].slice(-MAX_ACTIVITY_ITEMS),
         lastResponseAt: entry.at,
+      })
+      break
+    }
+    case 'tool/result': {
+      markRunning()
+      const current = store.nodeById(node.id)
+      if (!current) break
+      const callId = toolResultCallId(data)
+      const summary = summarizeToolResult(data)
+      const nextActivity = attachToolResult(
+        current.activity,
+        callId,
+        summary.output,
+        summary.failed,
+      )
+      store.updateNode(node.id, {
+        ...(nextActivity ? { activity: nextActivity } : {}),
+        lastResponseAt: new Date().toISOString(),
       })
       break
     }
@@ -420,11 +619,17 @@ function handleRuntimeNotification(method: string, params: Record<string, any>):
     } else if (method === 'session.status') {
       const sessionId = String(params.sessionId ?? '')
       if (detachedDshSessions.has(sessionId)) {
-        if (params.status === 'idle') detachedDshSessions.delete(sessionId)
+        if (params.status === 'idle') {
+          detachedDshSessions.delete(sessionId)
+          armedDshSessions.delete(sessionId)
+        }
         return
       }
       const node = activeNode(sessionId)
       if (!node) return
+      // A background notice turn can flip the session status between turns
+      // before the queued prompt starts; only trust status for our own turn.
+      if (!armedDshSessions.has(sessionId)) return
       if (params.status === 'running') {
         if (node.status === 'queued') {
           const now = new Date().toISOString()
@@ -531,6 +736,10 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
     ...snapshot,
     helperPath: CONTEXT_HELPER,
   })
+  rememberBoardSession(
+    session,
+    store.state.nodes.filter((item) => item.sessionId === session.id),
+  )
   const prompt = buildNodePrompt(updated, session, sessionNodes, {
     forked: plan.forked,
     sessionSeeded: seededForkSession,
@@ -582,6 +791,7 @@ function dispatchLive(node: TaskNode, session: SessionRecord): void {
       // A detached session never started a turn if the prompt itself failed.
       if (detachedDshSessions.has(plan.dshSessionId)) {
         detachedDshSessions.delete(plan.dshSessionId)
+        armedDshSessions.delete(plan.dshSessionId)
         return
       }
       if (activeByDshSession.get(plan.dshSessionId) !== node.id) return
@@ -676,10 +886,10 @@ async function bootstrap(): Promise<void> {
     integrationId: integration?.id,
   })
   integration?.initialize?.(store)
-  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, {
-    ...integration?.snapshot?.(),
-    helperPath: CONTEXT_HELPER,
-  })
+  const initialBoardExtras = currentBoardExtras()
+  writeTreeBoards(STORE_DIR, store.state.sessions, store.state.nodes, initialBoardExtras)
+  boardExtrasKey = JSON.stringify(initialBoardExtras)
+  rememberBoardSessions(store.state.sessions, store.state.nodes)
   store.subscribe(broadcast)
 
   bridge.onNotification = handleRuntimeNotification
@@ -708,7 +918,7 @@ async function bootstrap(): Promise<void> {
               detail: `${approval.toolName}: ${approval.reason}`,
               at: new Date().toISOString(),
             },
-          ].slice(-40),
+          ].slice(-MAX_ACTIVITY_ITEMS),
         })
       }
     }
@@ -732,6 +942,7 @@ async function bootstrap(): Promise<void> {
       }
     }
     activeByDshSession.clear()
+    armedDshSessions.clear()
     detachedDshSessions.clear()
   }
 
@@ -806,7 +1017,7 @@ function createApp(): express.Express {
   })
 
   app.get('/api/state', (_request, response) => {
-    response.json(store.state)
+    response.json(slimStateForClient(store.state))
   })
 
   if (integration?.routes) {
@@ -881,13 +1092,16 @@ function createApp(): express.Express {
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no',
     })
-    addSseClient(response)
+    const delta = request.query.delta === '1'
+    const broadcaster = delta ? deltaSseClients : sseClients
+    if (delta) deltaSseClients.add(response)
+    else addSseClient(response)
     const heartbeat = setInterval(() => {
-      sseClients.ping(response)
+      broadcaster.ping(response)
     }, 15_000)
     request.on('close', () => {
       clearInterval(heartbeat)
-      sseClients.remove(response)
+      broadcaster.remove(response)
     })
   })
 
@@ -898,6 +1112,8 @@ function createApp(): express.Express {
         mode?: unknown
         sessionId?: unknown
         references?: unknown
+        nodeId?: unknown
+        clientSessionId?: unknown
       }
       const prompt = typeof body.prompt === 'string' ? body.prompt : ''
       const mode = body.mode === 'new' ? 'new' : body.mode === 'inherit' ? 'inherit' : null
@@ -912,8 +1128,15 @@ function createApp(): express.Express {
         mode,
         sessionId,
         ...(references.length > 0 ? { references } : {}),
+        ...(typeof body.nodeId === 'string' ? { nodeId: body.nodeId } : {}),
+        ...(typeof body.clientSessionId === 'string'
+          ? { clientSessionId: body.clientSessionId }
+          : {}),
       })
-      const reply: CreateTaskResponse = { session, node, state: store.state }
+      const light = request.query.light === '1'
+      const reply: CreateTaskResponse = light
+        ? { session, node, revision: store.state.revision }
+        : { session, node, state: slimStateForClient(store.state) }
       response.status(201).json(reply)
 
       setImmediate(() => dispatchNode(node, session))
@@ -941,7 +1164,10 @@ function createApp(): express.Express {
         parentId,
         ...(references.length > 0 ? { references } : {}),
       })
-      const reply: CreateNoteResponse = { node, state: store.state }
+      const reply: CreateNoteResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.status(201).json(reply)
       scheduleQueuePump()
     } catch (error) {
@@ -982,7 +1208,10 @@ function createApp(): express.Express {
         mode,
         ...(references.length > 0 ? { references } : {}),
       })
-      const reply: CreateNodeResponse = { node, state: store.state }
+      const reply: CreateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.status(201).json(reply)
       if (mode === 'agent') scheduleQueuePump()
     } catch (error) {
@@ -996,7 +1225,10 @@ function createApp(): express.Express {
       const body = (request.body ?? {}) as { title?: unknown }
       const title = typeof body.title === 'string' ? body.title : undefined
       const { session } = store.createEmptySession({ title })
-      const reply: CreateSessionResponse = { session, state: store.state }
+      const reply: CreateSessionResponse =
+        request.query.light === '1'
+          ? { session, revision: store.state.revision }
+          : { session, state: slimStateForClient(store.state) }
       response.status(201).json(reply)
     } catch (error) {
       next(error)
@@ -1009,7 +1241,10 @@ function createApp(): express.Express {
       const body = (request.body ?? {}) as { title?: unknown }
       if (typeof body.title !== 'string') throw new HttpError(400, 'title must be a string.')
       const session = store.renameSession(request.params.id, body.title)
-      const reply: SessionUpdateResponse = { session, state: store.state }
+      const reply: SessionUpdateResponse =
+        request.query.light === '1'
+          ? { session, revision: store.state.revision }
+          : { session, state: slimStateForClient(store.state) }
       response.json(reply)
     } catch (error) {
       next(error)
@@ -1020,7 +1255,10 @@ function createApp(): express.Express {
   app.post('/api/sessions/:id/archive', (request, response, next) => {
     try {
       const session = store.archiveSession(request.params.id)
-      const reply: SessionUpdateResponse = { session, state: store.state }
+      const reply: SessionUpdateResponse =
+        request.query.light === '1'
+          ? { session, revision: store.state.revision }
+          : { session, state: slimStateForClient(store.state) }
       response.json(reply)
     } catch (error) {
       next(error)
@@ -1031,7 +1269,10 @@ function createApp(): express.Express {
   app.post('/api/sessions/:id/restore', (request, response, next) => {
     try {
       const session = store.restoreSession(request.params.id)
-      const reply: SessionUpdateResponse = { session, state: store.state }
+      const reply: SessionUpdateResponse =
+        request.query.light === '1'
+          ? { session, revision: store.state.revision }
+          : { session, state: slimStateForClient(store.state) }
       response.json(reply)
       scheduleQueuePump()
     } catch (error) {
@@ -1046,7 +1287,10 @@ function createApp(): express.Express {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
       const { node } = store.queueNodeForAgent(request.params.id)
-      const reply: CreateNodeResponse = { node, state: store.state }
+      const reply: CreateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
       scheduleQueuePump()
     } catch (error) {
@@ -1061,7 +1305,10 @@ function createApp(): express.Express {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
       const { node } = store.retryFailedNode(request.params.id)
-      const reply: UpdateNodeResponse = { node, state: store.state }
+      const reply: UpdateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
       scheduleQueuePump()
     } catch (error) {
@@ -1076,7 +1323,10 @@ function createApp(): express.Express {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
       const { node } = store.continueInterruptedNode(request.params.id)
-      const reply: UpdateNodeResponse = { node, state: store.state }
+      const reply: UpdateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
       scheduleQueuePump()
     } catch (error) {
@@ -1101,7 +1351,10 @@ function createApp(): express.Express {
           }
         }
       }
-      const reply: UpdateNodeResponse = { node, state: store.state }
+      const reply: UpdateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
     } catch (error) {
       next(error)
@@ -1115,7 +1368,10 @@ function createApp(): express.Express {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
       const { node } = store.resumeNode(request.params.id)
-      const reply: UpdateNodeResponse = { node, state: store.state }
+      const reply: UpdateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
       scheduleQueuePump()
     } catch (error) {
@@ -1139,7 +1395,7 @@ function createApp(): express.Express {
         throw new HttpError(409, 'Stop the running task before deleting this node.')
       }
       const { removedIds, reparentedIds } = store.deleteNode(request.params.id)
-      const reply: DeleteNodeResponse = { removedIds, reparentedIds, state: store.state }
+      const reply: DeleteNodeResponse = { removedIds, reparentedIds, state: slimStateForClient(store.state) }
       response.json(reply)
     } catch (error) {
       next(error)
@@ -1150,7 +1406,10 @@ function createApp(): express.Express {
   app.post('/api/nodes/:id/read', (request, response, next) => {
     try {
       const { node } = store.markResultRead(request.params.id)
-      const reply: UpdateNodeResponse = { node, state: store.state }
+      const reply: UpdateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
     } catch (error) {
       next(error)
@@ -1170,7 +1429,10 @@ function createApp(): express.Express {
         throw new HttpError(503, 'The local DSH runtime is offline. Restart the local API and retry.')
       }
       const { node } = store.updateNodeContent(request.params.id, { content, reevaluate })
-      const reply: UpdateNodeResponse = { node, state: store.state }
+      const reply: UpdateNodeResponse =
+        request.query.light === '1'
+          ? { node, revision: store.state.revision }
+          : { node, state: slimStateForClient(store.state) }
       response.json(reply)
       if (reevaluate) scheduleQueuePump()
     } catch (error) {
@@ -1240,7 +1502,7 @@ function createApp(): express.Express {
     }
   })
 
-  const fileRoots = [...defaultFileRoots(WORKDIR), referencesDir(STORE_DIR)]
+  const fileRoots = [...defaultFileRoots(WORKDIR), ROOT, referencesDir(STORE_DIR)]
 
   app.get('/api/files', async (request, response, next) => {
     try {
@@ -1327,8 +1589,14 @@ function createApp(): express.Express {
 
   const dist = path.join(ROOT, 'dist')
   const indexHtml = path.join(dist, 'index.html')
+  const drawHtml = path.join(dist, 'draw.html')
   if (fs.existsSync(indexHtml)) {
     app.use(express.static(dist, { index: false }))
+    app.get(/^\/draw(?:\/.*)?$/, (_request, response) => {
+      // /draw is a separate HTML entry so draw-only changes never require
+      // importing draw code or styles into the main app bundle.
+      response.sendFile(fs.existsSync(drawHtml) ? drawHtml : indexHtml, { dotfiles: 'allow' })
+    })
     app.get(/^(?!\/api).*/, (_request, response) => {
       // dist may live under a dot-prefixed directory; allow that fixed path.
       response.sendFile(indexHtml, { dotfiles: 'allow' })
@@ -1394,6 +1662,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return
     shuttingDown = true
     sseClients.closeAll()
+    deltaSseClients.closeAll()
     demo?.dispose()
     store.markInterrupted()
     store.persist()

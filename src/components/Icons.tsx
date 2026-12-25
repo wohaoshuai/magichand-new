@@ -61,6 +61,16 @@ export function TreeIcon(props: IconProps) {
   )
 }
 
+export function DrawIcon(props: IconProps) {
+  return (
+    <svg {...base({ ...props, size: props.size ?? 14 })}>
+      <rect x="2.7" y="3.2" width="6" height="4.4" rx="1" />
+      <rect x="11.3" y="12.4" width="6" height="4.4" rx="1" />
+      <path d="M8.7 5.4h1.8a2 2 0 0 1 2 2v3.2a2 2 0 0 0 2 2M5.7 7.6v2.8a2 2 0 0 0 2 2h2.3" />
+    </svg>
+  )
+}
+
 export function GridIcon(props: IconProps) {
   return (
     <svg {...base(props)}>

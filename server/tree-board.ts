@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { Worker } from 'node:worker_threads'
 import type { SessionRecord, TaskNode } from '../shared/types'
 import { isPrintedNote } from '../shared/node-kind'
 import { clip, stripMarkdown } from '../shared/title'
@@ -191,4 +192,105 @@ export function writeTreeBoards(
   } catch (error) {
     console.error('[magichand] could not write tree boards:', error)
   }
+}
+
+
+/**
+ * Non-blocking variant used by the live server. Rendering stays in the Node
+ * process (cheap per tree), while file writes use async I/O and the loop yields
+ * between sessions so a board refresh never blocks an HTTP/SSE tick for long.
+ */
+/** Project only the fields renderTreeBoard reads so the worker payload stays tiny. */
+function slimBoardNode(node: TaskNode): TaskNode {
+  return {
+    id: node.id,
+    sessionId: node.sessionId,
+    parentId: node.parentId,
+    title: node.title,
+    prompt: node.prompt,
+    kind: node.kind,
+    author: node.author,
+    status: node.status,
+    result: node.result,
+    summary: node.summary,
+    outcome: node.outcome,
+    error: node.error,
+    artifact: node.artifact,
+    references: node.references,
+    todos: node.todos,
+    activity: node.activity.slice(-5),
+    execDshSessionId: node.execDshSessionId,
+    forked: node.forked,
+  } as TaskNode
+}
+
+/**
+ * Off-main-thread board refresh used by the live server. Sessions are
+ * snapshotted on the main thread, rendered and written in a worker, and only
+ * dirty trees are included. The callback receives the original node references
+ * so the server's dirty-session cache stays valid.
+ */
+export async function writeTreeBoardsAsync(
+  storeDir: string,
+  sessions: SessionRecord[],
+  nodes: TaskNode[],
+  options: WriteTreeBoardsOptions = {},
+  onWritten?: (session: SessionRecord, sessionNodes: TaskNode[]) => void,
+): Promise<void> {
+  const prepared = sessions
+    .filter((session) => !session.archivedAt)
+    .map((session) => {
+      const originalNodes = nodes.filter((node) => node.sessionId === session.id)
+      return {
+        sessionSnapshot: { ...session },
+        originalNodes,
+        renderNodes: originalNodes.map(slimBoardNode),
+      }
+    })
+  if (prepared.length === 0) return
+  const byId = new Map(prepared.map((entry) => [entry.sessionSnapshot.id, entry]))
+  await new Promise<void>((resolve) => {
+    let worker: Worker
+    try {
+      worker = new Worker(new URL('./board-worker.ts', import.meta.url))
+    } catch (error) {
+      console.error('[magichand] could not start board worker:', error)
+      resolve()
+      return
+    }
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      void worker.terminate()
+      resolve()
+    }
+    worker.once('message', (reply: { ok: boolean; written?: string[]; error?: string }) => {
+      if (!reply.ok) {
+        console.error('[magichand] could not write tree boards:', reply.error)
+      } else {
+        for (const id of reply.written ?? []) {
+          const entry = byId.get(id)
+          if (entry) onWritten?.(entry.sessionSnapshot, entry.originalNodes)
+        }
+      }
+      finish()
+    })
+    worker.once('error', (error) => {
+      console.error('[magichand] board worker failed:', error)
+      finish()
+    })
+    worker.once('exit', (code) => {
+      if (!settled) {
+        if (code !== 0) console.error('[magichand] board worker exited with code', code)
+        finish()
+      }
+    })
+    worker.postMessage({
+      storeDir,
+      sessions: prepared.map((entry) => entry.sessionSnapshot),
+      nodes: prepared.flatMap((entry) => entry.renderNodes),
+      options,
+    })
+  })
 }

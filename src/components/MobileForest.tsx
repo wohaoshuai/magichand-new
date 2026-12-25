@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useCardKeyboardNavigation } from '../hooks/useCardKeyboardNavigation'
 import type { ForestState, NodeCreateMode, SessionRecord, TaskNode } from '../../shared/types'
 import {
@@ -40,8 +40,8 @@ import {
   workingElapsedMs,
 } from '../lib/timing'
 import { FilterMenu } from './FilterMenu'
-import { FlowFilterToggle, AgentNotesToggle } from './FlowFilterToggle'
-import { ArchiveIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon } from './Icons'
+import { FlowFilterToggle } from './FlowFilterToggle'
+import { ArchiveIcon, DrawIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon } from './Icons'
 import { NodeComposer } from './NodeComposer'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
@@ -76,7 +76,7 @@ interface MobileForestProps {
   onToggleFold: (nodeId: string) => void
 }
 
-export function MobileForest({
+export const MobileForest = memo(function MobileForest({
   state,
   selectedSessionId,
   onSelectSession,
@@ -232,6 +232,12 @@ export function MobileForest({
               <TaskArt node={node} index={index} variant="card" />
               <TaskSummary node={node} index={index} current={node.id === currentId} />
             </span>
+            {node.status === 'running' && (
+              <span className="task-live mobile-task__live" aria-hidden="true">
+                <span className="task-live__scan" />
+                <span className="task-live__progress" />
+              </span>
+            )}
             {hasUnreadResult(node) && (
               <span className="unread-badge" title="Result not read yet" aria-hidden="true">
                 <span className="unread-badge__dot" />
@@ -416,6 +422,18 @@ export function MobileForest({
           Activity
           {activeCount > 0 && <span>{activeCount}</span>}
         </button>
+        <a
+          className="mobile-tab mobile-tab--draw"
+          href="/draw"
+          target="_blank"
+          rel="noreferrer noopener"
+          title="Open Draw in a new tab"
+          aria-label="Open Draw in a new tab"
+        >
+          <DrawIcon size={13} />
+          Draw
+          <span aria-hidden="true">↗</span>
+        </a>
         {sessions.map((session) => {
           const count = state.nodes.filter((node) => node.sessionId === session.id).length
           const latest = latestBySession.get(session.id)
@@ -494,7 +512,6 @@ export function MobileForest({
                   count={quickCount}
                   onToggle={() => onFilterChange(toggleActiveNewQuickFilter(filter))}
                 />
-                <AgentNotesToggle filter={filter} onChange={onFilterChange} />
                 <FilterMenu
                   filter={filter}
                   counts={filterCounts}
@@ -694,3 +711,4 @@ export function MobileForest({
     </main>
   )
 }
+)

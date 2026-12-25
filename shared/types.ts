@@ -46,6 +46,10 @@ export interface TaskActivity {
   detail?: string
   /** Why the agent took this step, taken from its reasoning or active todo. */
   reason?: string
+  /** Short preview of the tool result or error text, when the runtime reports it. */
+  output?: string
+  /** True when the tool call ended with an error. */
+  failed?: boolean
   at: string
 }
 
@@ -73,6 +77,8 @@ export interface TaskNode {
   durationMs: number | null
   todos: TodoItem[]
   activity: TaskActivity[]
+  /** Set only on slim initial client snapshots; full activity is hydrated on demand. */
+  activityTruncated?: boolean
   /** Missing on state written before the map model existed; treat as `task`. */
   kind?: TaskNodeKind
   author?: TaskNodeAuthor
@@ -116,6 +122,8 @@ export interface TaskNode {
    * predates read tracking (or has no result) and is treated as read.
    */
   resultReadAt?: string | null
+  /** Client-only flag for a task inserted optimistically before the server confirms it. */
+  optimistic?: boolean
 }
 
 export interface SessionRecord {
@@ -165,17 +173,38 @@ export interface ForestState {
   revision: number
 }
 
+/**
+ * Incremental SSE update. Only changed nodes and session metadata are sent;
+ * clients keep the rest of the forest by identity instead of parsing a full
+ * multi-megabyte snapshot after every status change.
+ */
+export interface ForestStateDelta {
+  revision: number
+  runtime: RuntimeInfo
+  sessions?: SessionRecord[]
+  nodes?: TaskNode[]
+  nodeOrder?: string[]
+  removedNodeIds?: string[]
+}
+
 export interface CreateTaskRequest {
   prompt: string
   mode: 'inherit' | 'new'
   sessionId?: string | null
   references?: ReferenceFile[]
+  /** Client-generated id so an optimistic card and the confirmed node share identity. */
+  nodeId?: string
+  /** Client-generated tree id used when mode is `new`. */
+  clientSessionId?: string
 }
 
 export interface CreateTaskResponse {
   session: SessionRecord
   node: TaskNode
-  state: ForestState
+  /** Omitted for lightweight creation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export interface CreateNoteRequest {
@@ -188,7 +217,10 @@ export interface CreateNoteRequest {
 
 export interface CreateNoteResponse {
   node: TaskNode
-  state: ForestState
+  /** Omitted for lightweight mutation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export type NodeCreateMode = 'thought' | 'agent'
@@ -202,7 +234,10 @@ export interface CreateNodeRequest {
 
 export interface CreateNodeResponse {
   node: TaskNode
-  state: ForestState
+  /** Omitted for lightweight mutation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export interface UpdateNodeRequest {
@@ -213,19 +248,28 @@ export interface UpdateNodeRequest {
 
 export interface UpdateNodeResponse {
   node: TaskNode
-  state: ForestState
+  /** Omitted for lightweight mutation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export interface DeleteNodeResponse {
   removedIds: string[]
   /** Direct children that survived and were reattached to the deleted node's parent. */
   reparentedIds: string[]
-  state: ForestState
+  /** Omitted for lightweight mutation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export interface SessionUpdateResponse {
   session: SessionRecord
-  state: ForestState
+  /** Omitted for lightweight mutation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export interface CreateSessionRequest {
@@ -234,7 +278,10 @@ export interface CreateSessionRequest {
 
 export interface CreateSessionResponse {
   session: SessionRecord
-  state: ForestState
+  /** Omitted for lightweight mutation responses (`?light=1`). */
+  state?: ForestState
+  /** State revision for a lightweight response. */
+  revision?: number
 }
 
 export interface ImportSessionRequest {
