@@ -1,0 +1,167 @@
+{
+  "title": "Draft & Assets",
+  "subtitle": "大纲与正文 → 内链 / 外链 → 图片与 CTA",
+  "nodes": [
+    {
+      "id": "outline",
+      "order": 1,
+      "kicker": "WRITE",
+      "phase": "write",
+      "title": "大纲与正文写作",
+      "summary": "H1、作者/日期、40–60 词 TL;DR、H2/H3、表格、列表、Key Takeaways、FAQ、Sources、CTA。",
+      "col": 0,
+      "row": 0,
+      "inputs": [
+        "证据与 PAA",
+        "关键词与意图",
+        "品牌语气与事实",
+        "word_count_target（可选）"
+      ],
+      "outputs": [
+        "完整文章 Markdown 草稿",
+        "大纲与章节结构",
+        "可见 FAQ 与直接回答"
+      ],
+      "reads": [
+        "branding.md",
+        "keyword-tracker.md",
+        "调研笔记"
+      ],
+      "writes": [
+        "草稿（内存；保存见 Save & Track）"
+      ],
+      "apis": [],
+      "forbidden": [
+        "关键词堆砌",
+        "泛化占位标题",
+        "虚假紧迫感 / 排名承诺",
+        "正文放 JSON-LD"
+      ],
+      "rules": [
+        "TL;DR 40–60 词，直接回答并自然提到已验证品牌",
+        "至少 1 个实质对比 / 决策表格 + 1 个真实列表",
+        "不注水、不删必需 section；质量优先于任意字数"
+      ],
+      "gates": [
+        "结构完整",
+        "intent 匹配",
+        "无 filler / clickbait",
+        "直接回答在开头"
+      ],
+      "failures": [
+        "字数目标冲突 → 以质量与完整结构优先",
+        "缺必需内容 → 不保存"
+      ]
+    },
+    {
+      "id": "links",
+      "order": 2,
+      "kicker": "LINKS",
+      "phase": "write",
+      "title": "内链与外链引用",
+      "summary": "嵌入 2–3 个已验证内链与 ≥2 个权威行内引用，并附 Sources 列表。",
+      "col": 1,
+      "row": 0,
+      "inputs": [
+        "草稿",
+        "sitemap / 已验证 URL",
+        "外部权威来源"
+      ],
+      "outputs": [
+        "2–3 个内链",
+        "≥2 个行内权威外链",
+        "Sources 列表"
+      ],
+      "reads": [
+        "项目 sitemap / 已存在页面",
+        "公开权威来源"
+      ],
+      "writes": [
+        "草稿中的链接与 Sources section"
+      ],
+      "apis": [
+        "WebFetch（验证目标 URL）"
+      ],
+      "forbidden": [
+        "编造 URL",
+        "裸 URL 贴正文",
+        "社交 / 论坛引用",
+        "链接挤在同一段"
+      ],
+      "rules": [
+        "只用打开验证过的 URL；锚文本描述目的地或支持的论断",
+        "把引用嵌在论断旁边，文末 bibliography 不等于行内引用",
+        "链接分散到不同 section"
+      ],
+      "gates": [
+        "2–3 个已验证存在的内链",
+        "≥2 个权威行内引用",
+        "无社交 / 论坛引用"
+      ],
+      "failures": [
+        "无 sitemap → 只用已验证现有页面；不猜路径"
+      ]
+    },
+    {
+      "id": "media",
+      "order": 3,
+      "kicker": "MEDIA",
+      "phase": "write",
+      "title": "图片与 CTA",
+      "summary": "Pexels 主图 + 可选配图（alt + 摄影师署名）；追加官网验证过的品牌 CTA。",
+      "col": 2,
+      "row": 0,
+      "inputs": [
+        "草稿",
+        "primary keyword",
+        "品牌官网联系信息",
+        "enable_images"
+      ],
+      "outputs": [
+        "images：url / alt / photographer / pexels_url",
+        "可见署名 markdown",
+        "CTA section"
+      ],
+      "reads": [
+        "品牌官网",
+        "已配置图片供应商"
+      ],
+      "writes": [
+        "草稿中的图片与 CTA"
+      ],
+      "apis": [
+        "Pexels（已配置图片供应商）"
+      ],
+      "forbidden": [
+        "擅自切换图片供应商",
+        "编造摄影师 / 联系方式",
+        "图片失败时静默保存"
+      ],
+      "rules": [
+        "主图放 H1 正下方；可选在相关 H2 下最多再放 2 张",
+        "每张图有描述性 alt + 可见署名",
+        "CTA 只用官网验证的联系页；有公开邮箱才加 mailto"
+      ],
+      "gates": [
+        "要求图片的模式图片存在且有署名",
+        "CTA 已核实"
+      ],
+      "failures": [
+        "Pexels 失败 → 不保存不完整文章，返回可重试错误",
+        "无已验证联系方式 → 省略或回落官网 URL"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "outline",
+      "to": "links",
+      "label": "draft"
+    },
+    {
+      "from": "links",
+      "to": "media",
+      "label": "anchors + sources"
+    }
+  ]
+}

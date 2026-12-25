@@ -1,0 +1,275 @@
+# Magic Hand Draw — Article Production Graph
+
+A standalone graph view served at **`/draw`**.
+
+It reuses Magic Hand's frontend shell, visual tokens, paper/ink board language, hairline bezier
+links, pan/zoom canvas and focus dialog. The graph itself is editable through a Magic Hand-style
+prompt composer: the Magic Hand agent can create a new graph (like creating a tree) or rewrite
+cards, edges, phases and nested graphs by prompt. Graph boards persist in the browser and each
+graph maps to one Magic Hand tree through the existing `/api/sessions`, `/api/tasks` and
+`/api/events` endpoints; the renderer never reads the Magic Hand forest/Todo state.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `data/graphs/*.json` | One workflow graph per JSON file (nodes, edges, grid layout); the filename is the graph id. `data/article-production.ts` auto-discovers every file via `import.meta.glob` |
+| `types.ts` | Graph/node/view/navigation types shared by draw modules |
+| `graph-model.ts` | Builds graph models, derived contract/item graphs, phase labels and grid geometry; `loadDocument` swaps the active graph document at runtime |
+| `tree-layout.ts` | Builds the expanded single-path / multi-branch row layout and separated straight tree-link channels (`buildTreeLayout`, `buildExpansionLayout`) |
+| `expansion.ts` | Pure multi-branch expansion-tree state helpers (create / add / find / collapse, active path) |
+| `focus.ts`, `utils.ts`, `density.ts`, `card-mode.ts`, `scale.ts` | Focus target geometry, focus copy text, clipboard/theme/motion helpers, card-density bounds and storage, standard/ultra card-mode storage, remembered canvas zoom scale |
+| `DrawApp.tsx` | State/wiring shell: graph boards, expansion tree, camera view, hover/keyboard/pointer events |
+| `components/DrawTopBar.tsx` | Breadcrumbs, graph-prompt toggle, expand mode, card-density and zoom controls and day/night toggle (`styles/topbar.css`) |
+| `components/DrawGraphLayer.tsx`, `components/DrawCard.tsx` | Layer SVG edges and card plates (`styles/stage.css`, `styles/cards.css`, `styles/overlays.css`) |
+| `components/DrawFocusOverlay.tsx` | Focus detail dialog and focus rail (`styles/focus.css`) |
+| `boards.ts`, `graph-agent.ts` | Prompt-editable graph board model, validation/localStorage, `magic-graph` prompt/parse, and the client that edits a graph through the existing Magic Hand Agent API |
+| `components/DrawGraphComposer.tsx` | Bottom Magic Hand-style prompt composer: graph switcher, new graph (`+`), reset built-in, Agent status and graph prompt input (`styles/graph-composer.css`) |
+| `layer-scene.ts` | Pure tree layout/camera helpers for expanded layers |
+| `draw.css`, `styles/*.css` | `draw.css` imports per-surface partials; edit only your surface partial |
+| `bootstrap.tsx`, `draw.html` | Dedicated Vite HTML entry for `/draw` — not imported by the main app bundle |
+| `ARCHITECTURE.md` | Ownership map, isolated dev/build workflow and conflict-avoidance rules for parallel todos |
+
+## Routing / serving
+
+`draw.html` is a second Vite entry, so the draw bundles (`assets/bootstrap-*.js/css`, shared
+`theme-*` chunks) are independent from the main app's `assets/main-*` bundle. `npm run build`
+emits both `dist/index.html` and `dist/draw.html`. `server/index.ts` serves `dist/draw.html` for
+`/draw` before the SPA fallback; older servers without that route still work because
+`src/main.tsx` lazy-imports `draw/bootstrap.tsx` for `/draw`.
+
+- Dev (draw only, no API needed): `MAGICHAND_DRAW_DEV_PORT=5184 npm run dev:draw` → open
+  `http://127.0.0.1:5184/draw`. Vite rewrites `/draw` to `/draw.html` in dev and preview.
+- Production/dev full app: `http://127.0.0.1:5173/draw`.
+- Isolated verification build (does not touch `dist`):
+  `MAGICHAND_BUILD_OUT_DIR=.tmp/draw-build-<todo> npm run build`.
+
+See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and parallel-todo workflow.
+
+> Access: `/draw` is still under Magic Hand's existing password gate (`/__gate`). It is a
+> frontend-only page, so if it should be public later, exempt `/draw` and its bundled assets in
+> `server/access.ts`.
+
+## Layout / interaction
+
+- **Multi-level drill-down with two expansion modes**: a card with `graph: "<id>"` is a workflow
+  card. Clicking it expands that target graph as a child expansion; the renderer keeps an
+  **expansion tree**, so nesting can be any depth.
+  - **单个 (single, default)**: only the active branch path stays open; expanding/switching a card
+    replaces the previous branch. This is the classic focused drill path.
+  - **多个 (multi)**: multiple branches / leaves remain expanded at once. Use the `单个 | 多个`
+    segmented control in the top bar to switch (`localStorage['magichand.draw-expand-mode']`).
+  - **Temporarily disabled**: `MULTI_EXPAND_ENABLED = false` in `expansion.ts`. The app always
+    starts and runs in single mode, ignores any stored `multi` value, and hides the mode toggle;
+    the multi-branch layout/code is kept in place so it can be re-enabled by flipping the flag.
+- The article example drills through several generated levels (overview → workflow → contract detail → item graph → focus):
+  1. `overview`: 5 workflow cards (`Brief & Context → Research & Evidence → Draft & Assets →
+     Ship & Track → Publish & Measure`) plus the standalone **Guardrails** note.
+  2. Each workflow opens its detail graph (3 step cards, or 2 optional cards for Publish & Measure).
+  3. `Research & Evidence → PAA 与 FAQ 调研` opens a deeper `paa` graph with 3 cards
+     (`请求 PAA 数据 → 解析问题与来源 → 保存 Provenance 与 FAQ`).
+- **Transitions**: expanding a card adds a child panel under its anchor card with a light
+  fade/slide-in, without changing the card scale; collapsing removes only that card's subtree.
+  The camera keeps its current scale and pans to focus the active branch/panel. Interactive state
+  changes across the UI (cards, edges, top-bar controls, tree links) use Magic Hand's
+  `--archive-ease` curve (`cubic-bezier(0.22, 1, 0.36, 1)`), disabled under
+  `prefers-reduced-motion`.
+- **Top bar**: only functional controls (130% scale by default). The top-left breadcrumb pill
+  starts with the current graph name, and **that name is a dropdown trigger on every layer**: on
+  the home layer it is the whole pill, and after drilling it is the first crumb (`Article
+  Production Graph / …`). Clicking it opens the same glass dropdown listing every graph board
+  (`默认` / `自定义`, revision, current check) so you can switch graphs, plus `＋ 新建图表`; on a
+  drilled layer, picking the current graph returns to its root layer. The dropdown closes on
+  selection, outside click, `Esc` or navigation; `↑ / ↓` move between its items and `Esc` returns
+  focus to the trigger. As you drill or switch branches the pill grows to include the back arrow
+  (`←`) and clickable ancestors, and its measured width animates with `--archive-ease` (new crumbs
+  fade/slide in). Graph prompt (`编辑图表`), expansion mode
+  (`单个 | 多个`, hidden while `MULTI_EXPAND_ENABLED` is `false`), ultra-compact card mode
+  (`超紧凑`), card density (`密度 − % +`), zoom (`− / % / + / Fit`) and the `Day / Night` pill stay
+  on the right.
+  On narrow screens the top bar becomes two rows (breadcrumbs first, controls second) and the mode
+  buttons/density label collapse to compact forms. `Esc` exits one level when no detail dialog is
+  open. `← / →` navigate steps inside a dialog.
+- **Card density**: the `密度` strip adjusts how tightly cards pack from **50% to 300%** in 10%
+  steps (100% is the default; the value persists in `localStorage['magichand.draw-density']`).
+  Density scales both grid gaps and the panel edge padding (`layoutPad`/`layoutGapX`/`layoutGapY`),
+  so 300% makes panels noticeably more compact while cards stay 228×92 and readable in standard
+  mode. Card size, the current expansion tree and the canvas zoom scale never change; the camera
+  only glides to keep the active branch in view. On narrow screens the value and text label
+  collapse to the `− / +` buttons while staying usable.
+- **Ultra-compact card mode**: the `超紧凑` toggle in the top bar swaps every card to a
+  **title-only** label: the ordinal/phase head, footer summary, border and card background are all
+  removed. Each label **hugs its own title** instead of reserving a fixed plate: single-line titles
+  are 24px high with a width measured from the text (36px–228px), and long titles clamp at 228px
+  and wrap to two lines (36px). Every grid column widens to its widest title and every row to its
+  tallest label, so short titles no longer leave large empty gaps; edges, tree links and safe-area
+  focus follow this adaptive geometry. Each label carries the page `--paper` color as an invisible
+  background (still no visible plate or border) so straight edges that skip columns are masked
+  behind the title text instead of striking through it. It is independent of `密度` and canvas
+  zoom, persists in
+  `localStorage['magichand.draw-card-mode']`, and restores the full plates when toggled off.
+  On narrow screens the label collapses to the icon while keeping its accessible name.
+- **Remembered zoom scale**: the canvas zoom (`− / +` or `Fit`) is saved in
+  `localStorage['magichand.draw-scale']` and restored on the next open/reload at the same scale
+  (panned to keep the active graph in view) instead of always resetting to Fit. Switching or
+  updating graph boards also keeps the current scale rather than fitting again. Invalid or
+  out-of-range stored values fall back to Fit / clamp to the allowed scale range.
+- **Graph prompt editing** (`编辑图表` button in the top bar): toggles a Magic Hand-style prompt
+  space pinned to the bottom of the canvas. The graph stays visible and interactive behind it, so
+  prompt edits appear live; the composer stays mounted while hidden, so an Agent request keeps
+  running and applies its result if the composer is closed. `Enter` sends and `Shift+Enter` adds a
+  newline (IME composition is respected); the send button shows a spinner while running. Opening
+  the composer reserves bottom camera space (`cameraInsetsForViewport`) so active cards sit above
+  it; on Focus detail the composer hides.
+  - **Create a graph like creating a tree**: the `＋` button creates a new empty graph board
+    (`新图表`, or `新图表 N`) and switches to it; an empty-graph hint points at the prompt field,
+    which receives focus. Creating the graph also opens its own Magic Hand tree
+    (`POST /api/sessions`, title `图表 · <graph title>`) immediately, just like Magic Hand's
+    "New tree". The prompt field then creates the graph from scratch (`"创建一个 3 步流程图…"`).
+    The graph picker in the composer switches between the built-in `Article Production Graph` and
+    every created graph; the built-in graph can be restored with `恢复默认`.
+  - **Prompt editing**: sending a prompt posts the complete current graph JSON and the instruction
+    to `POST /api/tasks` (`mode: inherit`) in that graph's Magic Hand tree and asks the agent to
+    reply with one `magic-graph` fenced JSON block (`version/title/subtitle/startGraph/phases/graphs`
+    with nodes/edges). The UI follows `/api/events` SSE (falling back to `/api/state` polling)
+    until the task settles, parses the fence (or a JSON fence / raw JSON fallback), validates and
+    normalizes it in `boards.ts` (unique node ids, valid edge endpoints, phase reconciliation,
+    auto-placed `col`/`row`, dangling `graph` refs removed, size caps) and applies the updated
+    document. The canvas re-renders at the graph root, the board revision becomes `v2`, `v3`, …,
+    and the agent `outcome` appears in the status pill and as `上次 AGENT`. Invalid JSON or API
+    errors leave the current graph untouched and keep the prompt for retry. While a graph's Agent
+    request runs, its prompt input is disabled and the status pill shows the latest activity.
+  - **Persistence**: all graph boards (including prompt-edited copies of the built-in graph),
+    their Magic Hand `sessionId`, revision and last agent note are saved to
+    `localStorage['magichand.draw-boards.v1']`; the active board id is restored on reload. Built-in
+    source data under `data/graphs/*.json` is never modified.
+- **Keyboard navigation**: `↑ / ↓ / ← / →` move focus between visible cards (spatial navigation;
+  the focused card uses Magic Hand's 1.5px yellow `--highlight` ring in both light and dark themes;
+  `↑` first prefers a card directly above in the same layer, otherwise the parent anchor card that
+  opened the current expansion). Focusing a non-item card from the keyboard (Tab or arrows)
+  **auto-expands** its child graph; in multi mode every already-expanded branch stays open, while in
+  single mode the active path switches like a card click. DOM focus stays on the focused card and
+  the camera keeps the focused card plus its new child in view, only nudging when the focused card
+  leaves the safe area (card scale stays unchanged). The horizontal safe margin is symmetric —
+  at least 20% of the viewport width on both left and right — so extreme cases near either edge
+  stay fully visible. Item cards are leaves:
+  focusing them only activates their branch, and `Enter` opens the focus overlay. Text inputs keep
+  their native arrow-key behaviour, and mouse clicks never trigger focus auto-expand.
+- **Tree expansion** (two modes implemented, but multi mode is temporarily disabled via
+  `MULTI_EXPAND_ENABLED = false`; single mode is the only active mode for now; tidy
+  one-row-per-depth layout; no bottom panel and no global footer):
+  - **Single mode**: only the active path is expanded; clicking/focusing another branch replaces
+    the previous expansion, breadcrumb jumps collapse deeper nodes, and the layout is the classic
+    anchor-centered vertical chain. This is the default for a focused view.
+  - **Multi mode**: every non-item card is independently expandable. Clicking a collapsed card adds
+    its child graph; clicking an already-expanded card collapses only that subtree; other branches
+    stay open. Breadcrumb clicks activate an ancestor without collapsing other branches; `Esc` /
+    back collapses the active branch. Expanded cards show `▾`, a stronger border and
+    `aria-expanded`.
+  - **Row layout** (`buildExpansionLayout` in `tree-layout.ts`): every depth is a single row.
+    In multi mode sibling panels sit side by side on the same depth row, anchored under their
+    parent cards and packed left-to-right with the density-scaled panel gap, so the tree stays
+    orderly instead of scattering panels above/below or sideways. A simple chain keeps the exact
+    original anchor-centered geometry.
+  - **Straight link channels**: each parent→child link is an orthogonal straight path from the
+    anchor card's bottom center through its column gutter and a horizontal bus to the child cards'
+    top centers. Bus lanes in the gutter between two rows are separated by `LINK_LANE_GAP = 12px`
+    and kept clear of panels by `LINK_LANE_EDGE = 14px`; the row gap grows automatically when a row
+    has more links, and panels that fan out to multiple children route each stem through its own
+    gutter. Lines stay straight and parallel instead of crossing, with small endpoint dots.
+  - **Active branch vs. expanded branches**: the last interacted branch is active and drives the
+    top-bar breadcrumb/title, the highlighted (`is-frontier`) panel, and Focus detail resolution.
+    In multi mode clicking a card in another branch switches active without closing the others;
+    Focus detail opened from any visible item card activates that branch and closing keeps all
+    branches.
+  - **Crisp scale (Magic Hand style)**: canvas scale is applied explicitly when laying out the
+  graph instead of with CSS `zoom` or a CSS transform scale on text. Each layer is sized at
+  `world width/height × scale`; card positions, dimensions, padding and typography use the same
+  `--draw-scale` multiplier (like Magic Hand's `--ui-font-scale` / `--ui-scale` pattern), with
+  font sizes written as `calc(<base>px * var(--draw-scale))`. Text is therefore laid out and
+  rasterized at the final size on Chrome, Safari and iPadOS, grows with the canvas scale, and stays
+  crisp at high or restored scales. `translate3d` is reserved for panning, SVG edges and tree links
+  scale through their viewBox so `vector-effect: non-scaling-stroke` keeps every line exactly 1px
+  at any zoom, density or card mode, and the inner graph keeps `will-change` only while its
+  enter/leave animation runs.
+- **Camera**: expansion, collapse, branch switches, keyboard navigation, and density changes
+    **never change the card scale**; the shared camera animates/pan to focus the active panel so it
+    stays visible in the wide side-by-side row layout (keyboard auto-expand frames the focused
+    parent and new child span when they fit). `Fit` remains the explicit way to zoom the whole
+    expanded tree to fit. The canvas uses the full viewport below the top bar; the bottom-left
+    shortcut hint and bottom-right source line remain removed.
+- **Leaf cards** (no explicit `graph`) drill into an **auto-generated contract detail graph** built
+  from the card's own fields: `输入 / 数据权限 → 规则 → 质量门禁 → 输出`, with an optional
+  `失败与降级` branch. This makes every click a graph level — for example
+  `Article Production Graph → Brief & Context → 输入主题或关键词` shows `IN / PERM / RULE / GATE /
+  OUT / FAIL` cards connected as a flow.
+- **Contract cards** inside that detail graph (`kind: "contract"`) drill one more level into an
+  auto-generated **item graph**: a left-hand `ALL` root card fans out to one card per bullet
+  (`IN / RULE / GATE / OUT / FAIL`). The permissions contract card first splits into
+  `READ / WRITE / API / DENY` group cards, and each group then opens its item cards. The `ALL` root
+  card opens the full group in the focus dialog.
+- **Item cards** (`kind: "item"`) are the final atomic layer. Clicking one opens a Magic Hand-style
+  **focus overlay** that morphs out of the clicked card rect into a large reading surface sized by
+  the main page's 130% default scale (`focusTargetRect`, ~1064×686 on a 1440×900 viewport). The top
+  bar hides and the canvas blurs/dims while it is open, matching Magic Hand's focus state.
+  - Readable typography: title 25px × 1.3 = 32.5px, body lists 13px × 1.3 = 16.9px, section labels
+    and meta 9.5px × 1.3 = 12.35px. Mobile keeps a full-height panel with 20px × 1.3 = 26px titles
+    and 11.5px × 1.3 = 14.95px lists.
+  - Functional action bar above the figure: previous/next item, copy (writes the full detail text
+    and confirms `已复制`), and close. Clicking the dimmed canvas/backdrop or pressing `Esc` morphs
+    the figure back to its origin card and closes. `← / →` keys also move across sibling items.
+  - Desktop shows Magic Hand's sibling rail below the figure (clickable tiles jump to another item
+    in the same group); the rail is hidden on narrow screens.
+- An explicit `node.graph` always wins over the auto detail graph, so any card can be given a
+  hand-authored child graph when its internal process deserves its own layout.
+- Solid edges = required flow; dashed edges = optional steps. Intra-layer card edges are
+  straight cubic S-curves (52% horizontal control points; same-row edges are a straight horizontal
+  line). Inter-layer tree links are straight orthogonal channels. Both share the same 1px
+  `rgb(var(--ink-rgb) / 0.13)` hairline, `stroke-width: 1` and `vector-effect:
+  non-scaling-stroke`, so line thickness is identical at every canvas scale, card density and
+  ultra-compact mode. Edges that skip over intermediate cards stay straight and pass behind those
+  labels; ultra-compact labels are filled with the invisible page `--paper` color and paint above
+  the edge SVG, so the line is masked behind the text instead of showing through it. Every line
+  has a wide invisible hover target: hovering darkens the stroke and nudges it only to 1.4px
+  (never thick), while hovering a card continues to highlight its connected intra-layer edges.
+  No arrowheads or labels.
+- Cards mirror Magic Hand's `task-summary` plate: ordinal on the left, compact status pill on the
+  right, 11px two-line prompt, hairline divider, uppercase footer label (`Workflow · N steps ›`,
+  `Detail`, `Contract`, `Item`, `Group`, `Guardrails`) and a two-line semibold summary. Expanded
+  cards add a small `▾` badge in the head and a stronger border. Cards are 228×92 with the same
+  radius, surface opacity, hover lift and note-card tint; the footer divider sits directly under
+  the title (3px gap), and a two-line title keeps the summary to one line so the compact plate
+  never clips. In ultra-compact mode only the 11px title remains, vertically centered in a
+  transparent label whose width fits the title (24px single line, or 228×36 when wrapped to two
+  lines; no border, pill, footer or hover plate). The full detail is always available in the
+  focus overlay.
+- Drag canvas or scroll (mouse wheel / two-finger trackpad) to pan; plain wheel scrolls both axes (Shift + wheel scrolls horizontally). Panning is smooth like Magic Hand's canvas: wheel and drag updates apply `translate3d` transforms directly to the DOM from a camera ref (layers and tree links) without a React render per event; React state and the remembered view sync once after the gesture settles (or before any camera button/focus action). The whole map is draggable including cards and pills, for mouse and touch/pen alike: panning engages only after a 6px touch slop (4px for mouse), so a plain click/tap still clicks cards while a drag pans the canvas and suppresses the trailing click; coalesced pointer events feed pointer sampling, and a touch/pen flick coasts with Magic Hand's exponential friction (`decayAxis`) before settling. While panning, cards stay flat with transitions disabled, and the stage disables iOS callouts, tap highlights and overscroll. Scale is only changed with the zoom `− / +` buttons and `Fit`, and the last scale is remembered across reloads; trackpad pinch / Ctrl-wheel gestures are ignored instead of zooming. Card density is adjusted separately with the `密度` `− / +` buttons, and the `超紧凑` toggle switches cards to title-only labels without touching the scale.
+- Theme toggle respects `localStorage['magichand.theme']`; initial theme follows the existing
+  Magic Hand bootstrap script in `index.html`.
+
+## Editing the graph
+
+Graphs can be edited in the browser with the `编辑图表` prompt composer (see above; boards live in
+`localStorage`), or at the source level by adding/editing a single file under
+`data/graphs/<id>.json` (the filename is the graph id); each file is
+`{ title, subtitle?, nodes[], edges[] }` and no central registry needs editing.
+
+- Top-level metadata (`version`, `title`, `subtitle`, `description`, `sourceDoc`, `startGraph`,
+  `phases[]`) lives in `data/article-production.ts`; every `data/graphs/*.json` file becomes an
+  entry in `graphs`.
+- `node.graph` (string) points to another graph file id; the card becomes a workflow card that
+  drills into that graph. If omitted on a step/note card, the renderer synthesizes a contract detail
+  graph from `inputs`, `outputs`, `reads`/`writes`/`apis`/`forbidden`, `rules`, `gates` and
+  `failures`; those generated cards (`kind: "contract"`) drill into per-item graphs
+  (`kind: "item"`), where item cards open the final focus dialog.
+- `node.col` / `node.row` place a card on that graph's local grid (0-based; 228×92 cards).
+- `order` is the step number shown on the card (0 = standalone note such as Guardrails).
+- `optional: true` renders a dashed card, muted "Optional" pill and dashed edge.
+- `phase` must match `phases[].id` (`brief`, `research`, `write`, `ship`, `after`, `guardrail`).
+- `edges[]` connect node ids inside the same graph; `kind: "optional"` renders a dashed edge.
+- `inputs`, `outputs`, `reads`, `writes`, `apis`, `forbidden`, `rules`, `gates`, `failures` are
+  rendered as detail lists in the focus dialog on leaf cards; empty lists are omitted. The focus
+  dialog only renders content that exists: no summary paragraph when `summary`/desc is empty, no
+  detail-sections block when every list is empty, and no placeholder box.
+
+The flow mirrors `docs/agent-prompts/article-production.zh.md` in the HeyEmmett repository.

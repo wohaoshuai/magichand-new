@@ -1,0 +1,182 @@
+/* Magic Hand Draw — responsive styles. Edit this partial independently of other draw surfaces. */
+/* ---------- responsive ---------- */
+
+@media (max-width: 1280px) {
+  .draw-icon-btn {
+    width: calc(34px * var(--draw-topbar-scale));
+    padding: 0;
+  }
+
+  .draw-icon-btn__label {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .draw-density__text {
+    display: none;
+  }
+
+  .draw-compact-toggle {
+    width: calc(34px * var(--draw-topbar-scale));
+    padding: 0;
+  }
+
+  .draw-compact-toggle__label {
+    display: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .draw-crumbs__item {
+    max-width: calc(150px * var(--draw-topbar-scale));
+  }
+}
+
+@media (max-width: 900px) {
+  .draw-topbar {
+    padding: 14px 16px;
+  }
+
+  .draw-focus-rail {
+    display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .draw-topbar {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+    padding: 12px 16px;
+  }
+
+  .draw-topbar__left {
+    width: 100%;
+  }
+
+  .draw-topbar__right {
+    width: 100%;
+    justify-content: flex-start;
+    gap: calc(6px * var(--draw-topbar-scale));
+  }
+
+  .draw-expand-mode button {
+    padding: 0 calc(5px * var(--draw-topbar-scale));
+  }
+
+  .draw-expand-mode__full {
+    display: none;
+  }
+
+  .draw-expand-mode__short {
+    display: inline;
+  }
+
+  .draw-density__label {
+    display: none;
+  }
+
+  .draw-zoom__value,
+  .draw-density__value {
+    display: none;
+  }
+
+  .draw-zoom button.draw-zoom__fit {
+    padding: 0 calc(8px * var(--draw-topbar-scale));
+  }
+
+  .draw-focus-info {
+    padding: calc(22px * var(--draw-focus-scale)) calc(20px * var(--draw-focus-scale))
+      calc(30px * var(--draw-focus-scale));
+  }
+
+  .draw-focus-info__inner {
+    max-width: none;
+  }
+
+  .draw-focus-title {
+    font-size: calc(20px * var(--draw-focus-scale));
+    margin-bottom: calc(10px * var(--draw-focus-scale));
+  }
+
+  .draw-focus-summary {
+    font-size: calc(11.5px * var(--draw-focus-scale));
+  }
+
+  .draw-focus-meta,
+  .draw-focus-section h3 {
+    font-size: calc(9px * var(--draw-focus-scale));
+  }
+
+  .draw-list,
+  .draw-focus-empty {
+    font-size: calc(11.5px * var(--draw-focus-scale));
+  }
+
+  .draw-permissions {
+    grid-template-columns: 1fr;
+  }
+
+  .draw-focus-bar {
+    gap: 10px;
+  }
+
+  .draw-focus-bar__context {
+    gap: 6px;
+    font-size: calc(11px * var(--draw-focus-scale));
+  }
+
+  .draw-focus-bar__node,
+  .draw-focus-bar__slash {
+    display: none;
+  }
+
+  .draw-focus-bar__graph {
+    flex: 1 1 auto;
+    max-width: 100%;
+  }
+
+  .draw-focus-bar__actions {
+    gap: calc(10px * var(--draw-focus-scale));
+  }
+
+  .draw-focus-copy__label {
+    display: none;
+  }
+
+  .draw-crumbs__item {
+    max-width: 110px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .draw-topbar,
+  .draw-crumbs,
+  .draw-crumbs__group,
+  .draw-card,
+  .draw-edge,
+  .draw-graph,
+  .draw-layer.is-tree-entering .draw-graph,
+  .draw-tree-links path,
+  .draw-tree-links circle,
+  .draw-focus-figure,
+  .draw-focus-info,
+  .draw-focus-bar,
+  .draw-focus-rail,
+  .draw-zoom button,
+  .draw-density button,
+  .draw-compact-toggle,
+  .draw-icon-btn,
+  .draw-focus-copy,
+  .draw-focus-close,
+  .draw-crumbs__back,
+  .draw-crumbs__item,
+  .draw-crumbs__chevron,
+  .draw-graph-switcher,
+  .draw-graph-switcher__item,
+  .draw-graph-switcher__new {
+    transition: none !important;
+    animation: none !important;
+  }
+}

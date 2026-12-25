@@ -38,6 +38,8 @@ interface RuntimePopoverProps {
   theme: Theme
   themePreference: ThemePreference
   onThemePreferenceChange: (preference: ThemePreference) => void
+  performanceMode: boolean
+  onPerformanceModeChange: (enabled: boolean) => void
   timeZone: string
   timeZonePreference: string
   onTimeZoneChange: (next: string) => void
@@ -72,6 +74,8 @@ export function RuntimePopover({
   theme,
   themePreference,
   onThemePreferenceChange,
+  performanceMode,
+  onPerformanceModeChange,
   timeZone,
   timeZonePreference,
   onTimeZoneChange,
@@ -152,6 +156,29 @@ export function RuntimePopover({
             </div>
           )}
         </dl>
+
+        <div className="runtime-performance">
+          <div>
+            <div className="eyebrow">PERFORMANCE</div>
+            <p className="runtime-performance__hint">
+              Profiling mode: pauses animations, blur, hover motion and live timers.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={performanceMode}
+            aria-label="Performance mode"
+            className={`performance-switch${performanceMode ? ' is-on' : ''}`}
+            onClick={() => onPerformanceModeChange(!performanceMode)}
+            title={performanceMode ? 'Turn performance mode off' : 'Turn performance mode on'}
+          >
+            <span className="performance-switch__track" aria-hidden="true">
+              <span className="performance-switch__thumb" />
+            </span>
+            <span>{performanceMode ? 'On' : 'Off'}</span>
+          </button>
+        </div>
 
         {RuntimeSlot && <RuntimeSlot state={state} selectedSessionId={selectedSessionId} />}
 

@@ -291,8 +291,12 @@ function summarizeStep(entry: TaskActivity): ActivitySummary {
     case 'todo/write':
     case 'todo_write':
       return { action: 'Updating the plan' }
-    case 'assistant/message':
-      return { action: 'Writing the response' }
+    case 'reasoning':
+      return { action: 'Thinking' }
+    case 'assistant/message': {
+      const target = detail ? clipText(stripMarkdown(detail), 44) : undefined
+      return { action: 'Writing the response', ...(target ? { target } : {}) }
+    }
     case 'user/message':
       return { action: 'Reading your message' }
     case 'approval/request':

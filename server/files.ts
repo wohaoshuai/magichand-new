@@ -4,6 +4,8 @@ import path from 'node:path'
 
 /** Text files larger than this are returned truncated in the preview panel. */
 export const FILE_PREVIEW_LIMIT = 256 * 1024
+/** HTML reports are often self-contained and larger; preview them up to 8 MB. */
+export const HTML_PREVIEW_LIMIT = 8 * 1024 * 1024
 /** CSV/TSV files are parsed up to this size for the table browser. */
 export const CSV_PREVIEW_MAX_BYTES = 20 * 1024 * 1024
 export const CSV_DEFAULT_LIMIT = 100
@@ -12,6 +14,7 @@ const MAX_DIRECTORY_ENTRIES = 500
 const BINARY_SNIFF_BYTES = 8192
 
 const MARKDOWN_EXTENSIONS = new Set(['.md', '.markdown'])
+const HTML_EXTENSIONS = new Set(['.html', '.htm'])
 const CSV_EXTENSIONS = new Set(['.csv', '.tsv', '.tab'])
 const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.avif'])
 const PDF_EXTENSIONS = new Set(['.pdf'])
@@ -42,8 +45,6 @@ const TEXT_EXTENSIONS = new Set([
   '.css',
   '.scss',
   '.less',
-  '.html',
-  '.htm',
   '.xml',
   '.svg',
   '.sh',
@@ -73,7 +74,7 @@ const TEXT_EXTENSIONS = new Set([
   '.patch',
 ])
 
-export type FilePreviewKind = 'directory' | 'markdown' | 'csv' | 'text' | 'image' | 'pdf' | 'binary'
+export type FilePreviewKind = 'directory' | 'markdown' | 'html' | 'csv' | 'text' | 'image' | 'pdf' | 'binary'
 
 export interface FilePreviewEntry {
   name: string
@@ -196,6 +197,7 @@ export function resolveWorkspaceFile(raw: string, roots: string[]): ResolvedFile
 export function fileKindFor(filePath: string): FilePreviewKind {
   const extension = path.extname(filePath).toLowerCase()
   if (MARKDOWN_EXTENSIONS.has(extension)) return 'markdown'
+  if (HTML_EXTENSIONS.has(extension)) return 'html'
   if (CSV_EXTENSIONS.has(extension)) return 'csv'
   if (IMAGE_EXTENSIONS.has(extension)) return 'image'
   if (PDF_EXTENSIONS.has(extension)) return 'pdf'
@@ -510,11 +512,12 @@ export async function readFilePreview(filePath: string): Promise<FilePreview> {
       },
     }
   }
-  if (kind === 'markdown' || kind === 'text') {
+  if (kind === 'markdown' || kind === 'text' || kind === 'html') {
+    const limit = kind === 'html' ? HTML_PREVIEW_LIMIT : FILE_PREVIEW_LIMIT
     const handle = await fsp.open(filePath, 'r')
     let content: string
     try {
-      const length = Math.min(stat.size, FILE_PREVIEW_LIMIT)
+      const length = Math.min(stat.size, limit)
       const buffer = Buffer.alloc(length)
       const { bytesRead } = await handle.read(buffer, 0, length, 0)
       content = buffer.subarray(0, bytesRead).toString('utf8')
@@ -522,7 +525,7 @@ export async function readFilePreview(filePath: string): Promise<FilePreview> {
     } finally {
       await handle.close()
     }
-    const truncated = stat.size > FILE_PREVIEW_LIMIT
+    const truncated = stat.size > limit
     return { ...base, kind, content, ...(truncated ? { truncated: true } : {}) }
   }
   return { ...base, kind }
@@ -535,8 +538,10 @@ export function rawContentType(filePath: string, kind: FilePreviewKind): string 
       ? 'text/tab-separated-values; charset=utf-8'
       : 'text/csv; charset=utf-8'
   }
+  if (kind === 'html') return 'text/plain; charset=utf-8'
   if (kind === 'markdown' || kind === 'text') {
     if (extension === '.html' || extension === '.htm') return 'text/plain; charset=utf-8'
+    if (extension === '.css') return 'text/css; charset=utf-8'
     if (extension === '.svg') return 'text/plain; charset=utf-8'
     if (extension === '.json' || extension === '.jsonl' || extension === '.ndjson') {
       return 'text/plain; charset=utf-8'

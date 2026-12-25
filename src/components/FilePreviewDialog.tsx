@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { fileRawUrl, resolveFileLink } from '../lib/file-links'
+import { sanitizeHtmlPreview } from '../lib/html-preview'
 import { useModalDismiss } from '../hooks/useModalDismiss'
 import { CloseIcon, CollapseIcon, ExpandIcon } from './Icons'
 import { CsvTable } from './CsvTable'
@@ -17,7 +18,7 @@ interface FilePreviewEntry {
 interface FilePreviewData {
   path: string
   name: string
-  kind: 'directory' | 'markdown' | 'csv' | 'text' | 'image' | 'pdf' | 'binary'
+  kind: 'directory' | 'markdown' | 'html' | 'csv' | 'text' | 'image' | 'pdf' | 'binary'
   size: number
   modifiedAt: string
   content?: string
@@ -111,6 +112,10 @@ export function FilePreviewDialog({ path, onClose }: FilePreviewDialogProps) {
   }, [])
 
   useEffect(() => {
+    if (fullscreen) cardRef.current?.focus({ preventScroll: true })
+  }, [fullscreen])
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault()
@@ -124,7 +129,11 @@ export function FilePreviewDialog({ path, onClose }: FilePreviewDialogProps) {
       if (!card) return
       const focusables = Array.from(
         card.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), iframe, [tabindex="0"]'),
-      ).filter((element) => element.getClientRects().length > 0)
+      ).filter((element) => {
+        if (element.getClientRects().length === 0) return false
+        if (element.closest('[aria-hidden="true"]')) return false
+        return window.getComputedStyle(element).visibility !== 'hidden'
+      })
       if (focusables.length === 0) return
       const first = focusables[0]
       const last = focusables[focusables.length - 1]
@@ -141,6 +150,10 @@ export function FilePreviewDialog({ path, onClose }: FilePreviewDialogProps) {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [fullscreen, requestClose])
 
+  const htmlPreview = useMemo(
+    () => (data?.kind === 'html' ? sanitizeHtmlPreview(data.content ?? '', data.path) : ''),
+    [data?.kind, data?.content, data?.path],
+  )
   const title = data?.name ?? fileNameFromPath(currentPath)
   const rawHref = data?.rawUrl ?? fileRawUrl(currentPath)
   const downloadHref = data?.downloadUrl ?? `${fileRawUrl(currentPath)}&download=1`
@@ -162,52 +175,67 @@ export function FilePreviewDialog({ path, onClose }: FilePreviewDialogProps) {
         className={`file-preview-card${fullscreen ? ' is-fullscreen' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-labelledby="file-preview-title"
+        aria-label={fullscreen ? title : undefined}
+        aria-labelledby={fullscreen ? undefined : 'file-preview-title'}
         tabIndex={-1}
       >
-        <header className="file-preview-card__head">
-          <div className="file-preview-card__identity">
-            <div className="eyebrow">FILE</div>
-            <h2 className="file-preview-card__title" id="file-preview-title">
-              {title}
-            </h2>
-            <div className="file-preview-card__path" title={data?.path ?? currentPath}>
-              {data?.path ?? currentPath}
-            </div>
-            {data && data.kind !== 'directory' && (
-              <div className="file-preview-card__meta">
-                {formatFileSize(data.size)}
-                <span aria-hidden="true">·</span>
-                {new Date(data.modifiedAt).toLocaleString()}
+        <header className="file-preview-card__head" aria-hidden={fullscreen}>
+          <div className="file-preview-card__head-inner">
+            <div className="file-preview-card__identity">
+              <div className="eyebrow">FILE</div>
+              <h2 className="file-preview-card__title" id="file-preview-title">
+                {title}
+              </h2>
+              <div className="file-preview-card__path" title={data?.path ?? currentPath}>
+                {data?.path ?? currentPath}
               </div>
-            )}
-          </div>
-          <div className="file-preview-card__actions">
-            <a className="file-preview-action" href={rawHref} target="_blank" rel="noreferrer noopener">
-              Raw
-            </a>
-            <a className="file-preview-action" href={downloadHref} download>
-              Download
-            </a>
-            <button
-              type="button"
-              className="icon-button"
-              onClick={() => setFullscreen(value => !value)}
-              aria-label={fullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview'}
-              title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-            >
-              {fullscreen ? <CollapseIcon size={16} /> : <ExpandIcon size={16} />}
-            </button>
-            <button
-              type="button"
-              className="icon-button"
-              onClick={requestClose}
-              aria-label="Close file preview"
-            >
-              <CloseIcon size={16} />
-            </button>
+              {data && data.kind !== 'directory' && (
+                <div className="file-preview-card__meta">
+                  {formatFileSize(data.size)}
+                  <span aria-hidden="true">·</span>
+                  {new Date(data.modifiedAt).toLocaleString()}
+                </div>
+              )}
+            </div>
+            <div className="file-preview-card__actions">
+              <a className="file-preview-action" href={rawHref} target="_blank" rel="noreferrer noopener">
+                Raw
+              </a>
+              <a className="file-preview-action" href={downloadHref} download>
+                Download
+              </a>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={() => setFullscreen(value => !value)}
+                aria-label={fullscreen ? 'Exit fullscreen preview' : 'Fullscreen preview'}
+                title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+              >
+                {fullscreen ? <CollapseIcon size={16} /> : <ExpandIcon size={16} />}
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                onClick={requestClose}
+                aria-label="Close file preview"
+              >
+                <CloseIcon size={16} />
+              </button>
+            </div>
           </div>
         </header>
+
+        {fullscreen && (
+          <button
+            type="button"
+            className="file-preview-floating-close"
+            onClick={requestClose}
+            aria-label="Close file preview"
+            title="Close preview (Esc exits fullscreen)"
+          >
+            <CloseIcon size={18} />
+          </button>
+        )}
 
         <div
           className={`file-preview-card__body${
@@ -278,6 +306,18 @@ export function FilePreviewDialog({ path, onClose }: FilePreviewDialogProps) {
             ) : (
               <p className="file-preview-state">This folder is empty.</p>
             )
+          ) : data?.kind === 'html' ? (
+            <>
+              {data.truncated && (
+                <p className="file-preview-truncated">Preview is truncated. Use Raw or Download for the full file.</p>
+              )}
+              <iframe
+                className="file-preview-html"
+                title={data.name}
+                sandbox="allow-same-origin"
+                srcDoc={htmlPreview}
+              />
+            </>
           ) : data?.kind === 'csv' ? (
             <CsvTable path={data.path} truncated={Boolean(data.truncated || data.table?.truncated)} />
           ) : data?.kind === 'markdown' ? (
@@ -288,6 +328,7 @@ export function FilePreviewDialog({ path, onClose }: FilePreviewDialogProps) {
               <Markdown
                 source={data.content ?? ''}
                 className="file-preview-markdown"
+                baseFilePath={data.path}
                 onOpenFile={(next) => setCurrentPath(resolveFileLink(data.path, next))}
               />
             </>

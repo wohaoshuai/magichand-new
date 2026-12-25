@@ -129,15 +129,18 @@ SDK 的 `session.event` 携带完整 `SessionEvent`：
 |---|---|
 | `turn/start` | 节点 `queued → running`，记录 `startedAt` |
 | `user/message`（source = user） | 确认任务进入执行 |
-| `assistant/message` | 只取 `content` 中 `type: "text"` 的块，忽略 `reasoning` 块；存到 `result` |
-| `tool/call` | 记录 `name` 与参数摘要，进入 `activity` |
+| `assistant/message` | 取 `content` 中 `type: "text"` 的块更新 `result`；`type: "reasoning"` 块作为后续 `tool/call` 的 `why`；有文本的 step 会记录一条可读的 `assistant/message` 活动（附带 reasoning） |
+| `tool/call` | 记录 `name` 与参数摘要，进入 `activity`；`why` 优先级：事件自带 `reason` → 当前 step 的 DSH reasoning → 当前 `in_progress` todo 的 `Plan: …` |
+| `tool/result` | 把工具结果/错误的短预览与失败标记回填到对应 `tool/call` 活动行（最多保留该行原始命令/参数） |
 | `todo/write` | 整表替换节点的 `todos`（DSH 的 todo 是 last-write-wins，不带 id） |
 | `turn/end` | `completed` → done；`error`/`blocked` → error；`aborted` → cancelled；`max-tokens` → done（保留 finishReason） |
 | `session.status` | `running` 纠正 queued；`idle` 在缺少 turn end 时做兜底收敛 |
 | `approval/request` | 进入 runtime 的待审批列表，UI 显示审批条 |
 | `session/title` | 目前忽略，避免标题在任务进行中闪动 |
 
-`assistant/message` 是 step 级的 durable 消息，不是 token stream。SDK 的 `session.event` 不会逐个 token 推送；所以运行期间 UI 主要展示状态点、todo 进度和工具活动，完成后显示结果文本。
+- **turn 归属**：只有收到与本次 `session/prompt` 的真实用户消息匹配的 `user/message`（`source.kind === 'user'`，id 与 `dshMessageId` 一致）后，才开始把该会话的后续事件归属到节点。DSH 后台任务完成通知（`source.kind === 'tool-jobs'`）、`runtime-context`、`time-context` 自动开启的 turn 会被忽略，避免把“预览服务已按预设超时退出，无需处理。”这类通知误记成当前任务的结果。
+
+`assistant/message` 是 step 级的 durable 消息，不是 token stream。SDK 只转发 committed `session.event`（`assistant/message`、`tool/call`、`tool/result` 等），不会逐个 token 推送 `agent/assistant-stream`；因此运行期间 UI 展示状态点、todo 进度、工具调用及其 `why`（DSH 原生 reasoning 块）、工具结果和中间 assistant 文本步骤，完成后显示最终结果文本。Thought/Reasoning 不会覆盖最终 `result`，而是进入 Focus/Activity 的中间过程记录。
 
 ### finishReason 映射
 
@@ -226,5 +229,5 @@ SDK 的 `session.event` 携带完整 `SessionEvent`：
 - 不处理 `user-question/ask`；`ask_user_question` 等需要用户回答的工具目前会走 DSH 的 NO_PROVIDER 路径。
 - 没有模型 / reasoning effort / 权限预设的 UI 切换，只通过环境变量配置。
 - 不读取 DSH 已存在的 session 列表；只展示由本 app 创建并写入本地状态文件的树。接入 DSH 的 `session.list` 是下一步的 session 管理能力。
-- 没有 token 级输出，也没有 per-prompt cancel。
+- 没有 token 级流式输出（SDK 只推送 durable session events），也没有 per-prompt cancel；DSH 原生 `tool/call` 事件本身不带 `reason` 字段，Magic Hand 从同一 step 的 `assistant/message.reasoning` 推导 `why`。
 - 审批流已实现但不同工具的审批触发路径还需要更多测试。

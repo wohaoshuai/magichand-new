@@ -1,0 +1,140 @@
+{
+  "title": "PAA & FAQ Research",
+  "subtitle": "请求 /articles/paa → 解析问题与来源 → 保存 provenance / 限制",
+  "nodes": [
+    {
+      "id": "paa-request",
+      "order": 1,
+      "kicker": "PAA REQUEST",
+      "phase": "research",
+      "title": "请求 PAA 数据",
+      "summary": "POST /todo_queue/articles/paa，传 query、location_code、language_code。",
+      "col": 0,
+      "row": 0,
+      "inputs": [
+        "query",
+        "location_code",
+        "language_code"
+      ],
+      "outputs": [
+        "原始响应 + retrieval receipt"
+      ],
+      "reads": [
+        "关键词与 locale"
+      ],
+      "writes": [
+        "无（仅内存）"
+      ],
+      "apis": [
+        "POST /todo_queue/articles/paa"
+      ],
+      "forbidden": [
+        "发明问题",
+        "把模型生成问题标成 Google PAA"
+      ],
+      "rules": [
+        "使用项目目标国家/语言；只有美国英语才用 2840/en"
+      ],
+      "gates": [
+        "请求参数合法"
+      ],
+      "failures": [
+        "接口不可用 → 记录 unavailable，不编造"
+      ]
+    },
+    {
+      "id": "paa-parse",
+      "order": 2,
+      "kicker": "PAA PARSE",
+      "phase": "research",
+      "title": "解析问题与来源",
+      "summary": "提取 people_also_ask 问题原文与 expanded_element source URLs；去重。",
+      "col": 1,
+      "row": 0,
+      "inputs": [
+        "原始 SERP 响应"
+      ],
+      "outputs": [
+        "问题列表 [{question, source_urls}]",
+        "去重后的来源 URL"
+      ],
+      "reads": [
+        "items[type=people_also_ask]"
+      ],
+      "writes": [
+        "无"
+      ],
+      "apis": [],
+      "forbidden": [
+        "补造问题",
+        "使用旧 fallback 模板问题"
+      ],
+      "rules": [
+        "逐字保留问题原文",
+        "source URL 只保留 http(s)"
+      ],
+      "gates": [
+        "问题去重",
+        "来源 URL 可追溯"
+      ],
+      "failures": [
+        "无 PAA → 返回 no_paa",
+        "字段缺失 → 跳过该 entry"
+      ]
+    },
+    {
+      "id": "paa-provenance",
+      "order": 3,
+      "kicker": "PAA PROVENANCE",
+      "phase": "research",
+      "title": "保存 Provenance 与 FAQ",
+      "summary": "记录 query / locale / 时间 / 问题 / 来源与状态；3–5 个问题作为 FAQ 标题。",
+      "col": 2,
+      "row": 0,
+      "inputs": [
+        "问题列表",
+        "retrieval receipt"
+      ],
+      "outputs": [
+        "provenance 记录",
+        "可见 FAQ 标题候选（3–5）",
+        "限制说明（如 no_paa / unavailable）"
+      ],
+      "reads": [
+        "问题列表"
+      ],
+      "writes": [
+        "investigation/ 调研笔记"
+      ],
+      "apis": [],
+      "forbidden": [
+        "伪造 PAA 标签",
+        "无 PAA 时假装已检索"
+      ],
+      "rules": [
+        "有则选 3–5 个相关 PAA 原文",
+        "额外 editorial 问题在 notes 明确区分"
+      ],
+      "gates": [
+        "provenance 完整",
+        "无伪造问题",
+        "可见 FAQ 始终存在"
+      ],
+      "failures": [
+        "no_paa / unavailable → 写限制，使用明确标注的 editorial FAQ"
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "paa-request",
+      "to": "paa-parse",
+      "label": "raw response"
+    },
+    {
+      "from": "paa-parse",
+      "to": "paa-provenance",
+      "label": "questions + sources"
+    }
+  ]
+}

@@ -1,4 +1,5 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -107,7 +108,7 @@ function copyText(text: string): Promise<void> {
   })
 }
 
-export function FocusOverlay({
+export const FocusOverlay = memo(function FocusOverlay({
   node,
   sessionNodes,
   resultArtifacts = [],
@@ -994,6 +995,15 @@ export function FocusOverlay({
                           {item.reason && (
                             <ActivityReason className="focus-activity__reason" reason={item.reason} />
                           )}
+                          {item.output && (
+                            <span
+                              className={`focus-activity__output${item.failed ? ' is-error' : ''}`}
+                              title={item.output}
+                            >
+                              {item.failed ? 'Error: ' : ''}
+                              {item.output}
+                            </span>
+                          )}
                         </span>
                         <time className="focus-activity__time" dateTime={item.at}>
                           {formatRelative(item.at)}
@@ -1066,3 +1076,4 @@ export function FocusOverlay({
     </div>
   )
 }
+)

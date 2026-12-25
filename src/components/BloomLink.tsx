@@ -1,6 +1,12 @@
 import { memo } from 'react'
 import { useSpringValue } from '../hooks/useSpringValue'
-import { SPRING_BLOOM, bloomLinkPath, cardEntrance, type Vec2 } from '../lib/motion'
+import {
+  SPRING_BLOOM,
+  SPRING_BLOOM_FAST,
+  bloomLinkPath,
+  cardEntrance,
+  type Vec2,
+} from '../lib/motion'
 
 export type LinkTone = 'cool' | 'warm' | 'hot'
 
@@ -32,10 +38,11 @@ function BloomLinkComponent({
   // Share the card's entrance timing exactly: new and directly located nodes
   // paint together with their links on the first frame, and the initial bloom
   // springs and staggers in step with the cards.
+  const entrance = cardEntrance(rank, { quickEnter, skipEntrance })
   const p = useSpringValue(
     1,
-    SPRING_BLOOM,
-    cardEntrance(rank, { quickEnter, skipEntrance }),
+    entrance.quick ? SPRING_BLOOM_FAST : SPRING_BLOOM,
+    entrance,
   )
   return (
     <path
