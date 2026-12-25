@@ -14,6 +14,7 @@ import type {
   Vec2,
 } from '../types'
 import type { DrawNodeRun } from '../node-runs'
+import type { RunAggregate } from '../run-aggregate'
 import { DrawCard } from './DrawCard'
 
 const ROOT_LAYER_ID = '__root__'
@@ -39,6 +40,8 @@ export interface GraphLayerProps {
   expandedIds?: ReadonlySet<string>
   /** Latest RUN snapshots keyed by node id for this graph. */
   nodeRuns?: Record<string, DrawNodeRun>
+  /** Aggregated descendant RUN statuses keyed by parent node id for this graph. */
+  runAggregates?: Record<string, RunAggregate>
   /** Transient live CRUD node marks (create/update/delete transitions). */
   liveNodes?: Record<string, DrawLiveNodeMark>
   /** Transient live CRUD edge marks keyed by drawEdgeKeys(). */
@@ -70,6 +73,7 @@ export const GraphLayer = memo(function GraphLayer({
   offsetY = 0,
   expandedIds,
   nodeRuns,
+  runAggregates,
   liveNodes,
   liveEdges,
   onCardClick,
@@ -280,6 +284,7 @@ export const GraphLayer = memo(function GraphLayer({
             cardMode={cardMode}
             geometry={geometry}
             run={nodeRuns?.[node.id]}
+            runAggregate={runAggregates?.[node.id] ?? null}
             live={liveNodes?.[node.id] ?? null}
             onCardClick={handleCardClick}
             onCardHover={handleCardHover}
@@ -328,6 +333,7 @@ export const GraphLayer = memo(function GraphLayer({
     (previous.offsetY ?? 0) === (next.offsetY ?? 0) &&
     previous.expandedIds === next.expandedIds &&
     previous.nodeRuns === next.nodeRuns &&
+    previous.runAggregates === next.runAggregates &&
     previous.liveNodes === next.liveNodes &&
     previous.liveEdges === next.liveEdges &&
     previous.onCardClick === next.onCardClick &&

@@ -100,6 +100,8 @@ import {
 } from './node-runs'
 import { useDrawRunTracker } from './use-node-runs'
 import { syncTreeTasksToBoard } from './tree-todo-sync'
+import { aggregateChildRuns } from './run-aggregate'
+import { DRAW_LONG_PRESS_MS, isLongPressPointer, longPressMoved } from './long-press'
 import { buildExpansionLayout, type ExpansionTreeLayout } from './tree-layout'
 import type {
   CardDisplayMode,
@@ -144,6 +146,18 @@ function pushPanSample(state: DragState, x: number, y: number, t: number): void 
   state.samples.push({ x, y, t: time })
   const cutoff = time - PAN_SAMPLE_RETENTION_MS
   while (state.samples.length > 2 && state.samples[1].t < cutoff) state.samples.shift()
+}
+
+interface DrawLongPressState {
+  pointerId: number
+  timer: number
+  x: number
+  y: number
+  card: HTMLButtonElement
+  expansionId: string
+  nodeId: string
+  fired: boolean
+  onOtherPointerDown: (event: PointerEvent) => void
 }
 
 interface DrawTreeLinksProps {
@@ -196,6 +210,7 @@ const DrawTreeLinks = memo(function DrawTreeLinks({
 export default function DrawApp() {
   const stageRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<DragState | null>(null)
+  const longPressRef = useRef<DrawLongPressState | null>(null)
   const keyboardNavRef = useRef(false)
   const lastCardRef = useRef<{ expansionId: string; id: string } | null>(null)
   const focusRevealFrame = useRef<number | null>(null)
@@ -371,6 +386,12 @@ export default function DrawApp() {
     }
     return byGraph
   }, [activeBoard.runs, activeBoard.graphs, runSnapshots])
+  // Fold runs from hidden child graphs into their parent cards so activity on
+  // a leaf deep inside a layer still shows on the nearest visible parent.
+  const runAggregatesByGraph = useMemo(
+    () => aggregateChildRuns(activeBoard, nodeRunsByGraph),
+    [activeBoard.graphs, nodeRunsByGraph],
+  )
   const activeRunCount = useMemo(() => {
     let count = 0
     for (const stored of Object.values(activeBoard.runs ?? {})) {
@@ -1028,6 +1049,18 @@ export default function DrawApp() {
     [],
   )
 
+  useEffect(
+    () => () => {
+      const press = longPressRef.current
+      if (!press) return
+      window.clearTimeout(press.timer)
+      window.removeEventListener('pointerdown', press.onOtherPointerDown, true)
+      press.card.classList.remove('is-long-pressing')
+      longPressRef.current = null
+    },
+    [],
+  )
+
   // A right-click menu is transient: dismiss it on scroll, resize or Escape
   // (Escape itself is handled by the menu component) so no stale card action
   // stays floating after the canvas moves.
@@ -1681,7 +1714,109 @@ export default function DrawApp() {
     panInertiaFrame.current = requestAnimationFrame(step)
   }
 
+  const resetSuppressClickSoon = () => {
+    if (clickResetTimer.current !== null) window.clearTimeout(clickResetTimer.current)
+    clickResetTimer.current = window.setTimeout(() => {
+      suppressClickRef.current = false
+      clickResetTimer.current = null
+    }, 0)
+  }
+
+  const cancelLongPress = () => {
+    const press = longPressRef.current
+    if (!press) return
+    window.clearTimeout(press.timer)
+    window.removeEventListener('pointerdown', press.onOtherPointerDown, true)
+    press.card.classList.remove('is-long-pressing')
+    longPressRef.current = null
+  }
+
+  const openNodeContextMenu = (
+    expansionId: string,
+    nodeId: string,
+    x: number,
+    y: number,
+  ) => {
+    const expansion = expansionsRef.current[expansionId]
+    if (!expansion) return
+    const board = activeBoardRef.current
+    const node = board.graphs[expansion.graphId]?.nodes.find(
+      (item) => item.id === nodeId,
+    )
+    if (!node) return
+    lastCardRef.current = { expansionId, id: node.id }
+    hoveredTargetRef.current = {
+      expansionId,
+      graphId: expansion.graphId,
+      nodeId: node.id,
+    }
+    setContextMenu({
+      boardId: board.id,
+      graphId: expansion.graphId,
+      expansionId,
+      nodeId: node.id,
+      x,
+      y,
+    })
+  }
+
+  const armLongPress = (
+    event: ReactPointerEvent<HTMLDivElement>,
+    card: HTMLButtonElement,
+  ) => {
+    cancelLongPress()
+    const pointerType = event.pointerType || 'mouse'
+    if (!isLongPressPointer(pointerType)) return
+    if (event.button !== 0 || !event.isPrimary) return
+    if (card.dataset.liveGhost === 'true') return
+    const expansionId =
+      card.closest<HTMLElement>('.draw-layer')?.dataset.expansionId ?? ''
+    const nodeId = card.dataset.nodeId ?? ''
+    if (!expansionId || !nodeId) return
+    const state: DrawLongPressState = {
+      pointerId: event.pointerId,
+      timer: 0,
+      x: event.clientX,
+      y: event.clientY,
+      card,
+      expansionId,
+      nodeId,
+      fired: false,
+      onOtherPointerDown: (other: PointerEvent) => {
+        // Tapping anywhere else (or a second finger) cancels the pending press.
+        if (other.pointerId !== state.pointerId) cancelLongPress()
+      },
+    }
+    state.timer = window.setTimeout(() => {
+      if (longPressRef.current !== state) return
+      state.fired = true
+      card.classList.remove('is-long-pressing')
+      // Suppress the click/tap that follows a long press: it should open the
+      // node menu, not expand/collapse the card.
+      suppressClickRef.current = true
+      if (clickResetTimer.current !== null) {
+        window.clearTimeout(clickResetTimer.current)
+        clickResetTimer.current = null
+      }
+      try {
+        if (typeof navigator.vibrate === 'function') navigator.vibrate(10)
+      } catch {
+        // Haptic feedback is best-effort.
+      }
+      // Some mobile browsers fire their own contextmenu around the same time.
+      // If it already opened the menu, keep its position instead of reopening.
+      if (!contextMenuOpenRef.current) {
+        openNodeContextMenu(state.expansionId, state.nodeId, state.x, state.y)
+      }
+    }, DRAW_LONG_PRESS_MS)
+    card.classList.add('is-long-pressing')
+    window.addEventListener('pointerdown', state.onOtherPointerDown, true)
+    longPressRef.current = state
+  }
+
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const pendingPress = longPressRef.current
+    if (pendingPress && pendingPress.pointerId !== event.pointerId) cancelLongPress()
     if (event.button !== 0 || !event.isPrimary || dragRef.current) return
     const target = event.target instanceof Element ? event.target : null
     const pointerType = event.pointerType || 'mouse'
@@ -1737,11 +1872,21 @@ export default function DrawApp() {
       active: false,
       samples: [{ x: event.clientX, y: event.clientY, t: performance.now() }],
     }
+    const card = target?.closest<HTMLButtonElement>('.draw-card')
+    if (card) armLongPress(event, card)
   }
 
   const onPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current
     if (!drag || drag.pointerId !== event.pointerId) return
+    const press = longPressRef.current
+    if (
+      press &&
+      press.pointerId === event.pointerId &&
+      longPressMoved(press.x, press.y, event.clientX, event.clientY)
+    ) {
+      cancelLongPress()
+    }
     if (drag.pointerType === 'mouse' && event.buttons === 0) {
       endDrag(event)
       return
@@ -1770,6 +1915,7 @@ export default function DrawApp() {
       const distance = Math.hypot(dx, dy)
       if (distance <= drag.slop) return
       drag.active = true
+      cancelLongPress()
       // Start at the slop boundary so the pan eases in instead of jumping.
       const ratio = drag.slop / distance
       drag.anchorX = drag.startX + dx * ratio
@@ -1794,8 +1940,16 @@ export default function DrawApp() {
   }
 
   const endDrag = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
+    const press = longPressRef.current
+    const longPressFired = Boolean(
+      press && press.pointerId === event.pointerId && press.fired,
+    )
+    if (press && press.pointerId === event.pointerId) cancelLongPress()
     const drag = dragRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
+    if (!drag || drag.pointerId !== event.pointerId) {
+      if (longPressFired) resetSuppressClickSoon()
+      return
+    }
     dragRef.current = null
     if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
       try {
@@ -1804,7 +1958,10 @@ export default function DrawApp() {
         // The browser may already have released capture on cancel.
       }
     }
-    if (!drag.active) return
+    if (!drag.active) {
+      if (longPressFired) resetSuppressClickSoon()
+      return
+    }
     setPanning(false)
     if (clickResetTimer.current !== null) window.clearTimeout(clickResetTimer.current)
     clickResetTimer.current = window.setTimeout(() => {
@@ -2185,20 +2342,7 @@ export default function DrawApp() {
   )
   const handleCardContextMenuRef = useRef(
     (expansionId: string, node: DrawNode, x: number, y: number) => {
-      const expansion = expansionsRef.current[expansionId]
-      if (!expansion) return
-      const board = activeBoardRef.current
-      if (!board.graphs[expansion.graphId]?.nodes.some((item) => item.id === node.id)) return
-      lastCardRef.current = { expansionId, id: node.id }
-      hoveredTargetRef.current = { expansionId, graphId: expansion.graphId, nodeId: node.id }
-      setContextMenu({
-        boardId: board.id,
-        graphId: expansion.graphId,
-        expansionId,
-        nodeId: node.id,
-        x,
-        y,
-      })
+      openNodeContextMenu(expansionId, node.id, x, y)
     },
   )
   const stableCardContextMenu = useCallback(
@@ -2454,6 +2598,7 @@ export default function DrawApp() {
               density={density}
               cardMode={cardMode}
               nodeRuns={nodeRunsByGraph[band.graphId]}
+              runAggregates={runAggregatesByGraph[band.graphId]}
               liveNodes={liveNodeMarks[band.graphId]}
               liveEdges={liveEdgeMarks[band.graphId]}
               onCardClick={stableCardClick}

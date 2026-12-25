@@ -6,6 +6,34 @@ import {
   type DrawNodeRun,
 } from '../node-runs'
 
+/**
+ * Swallow the click synthesized by the pointer gesture that just dismissed the
+ * menu, so closing on pointerdown never activates the card/canvas underneath.
+ */
+function swallowNextClick(): void {
+  let fallback = 0
+  let done = false
+  const cleanup = () => {
+    if (done) return
+    done = true
+    window.removeEventListener('click', swallow, true)
+    window.removeEventListener('pointerdown', cleanupOnNext, true)
+    window.removeEventListener('pointercancel', cleanupOnNext, true)
+    window.clearTimeout(fallback)
+  }
+  const swallow = (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    cleanup()
+  }
+  const cleanupOnNext = () => cleanup()
+  window.addEventListener('click', swallow, true)
+  window.addEventListener('pointerdown', cleanupOnNext, true)
+  window.addEventListener('pointercancel', cleanupOnNext, true)
+  // Fallback for gestures that never synthesize a click (e.g. a drag).
+  fallback = window.setTimeout(cleanup, 800)
+}
+
 interface DrawNodeMenuProps {
   node: DrawNode
   run?: DrawNodeRun
@@ -28,6 +56,9 @@ export function DrawNodeMenu({
   onClose,
 }: DrawNodeMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
+  // Closing on pointerdown makes "tap anywhere else" cancel the menu
+  // immediately. The trailing click from the gesture that opened the menu has
+  // no catcher pointerdown (and is swallowed), so it cannot close/reopen it.
   const [position, setPosition] = useState({ left: x, top: y })
   const active = isDrawRunActive(run?.status)
 
@@ -66,7 +97,18 @@ export function DrawNodeMenu({
         type="button"
         className="draw-node-menu-catcher"
         aria-label="关闭节点菜单"
-        onClick={onClose}
+        onPointerDown={(event) => {
+          if (event.pointerType === 'mouse' && event.button !== 0) return
+          event.preventDefault()
+          event.stopPropagation()
+          swallowNextClick()
+          onClose()
+        }}
+        onClick={(event) => {
+          // Keyboard activation (Enter/Space) has detail 0; pointer clicks were
+          // already handled on pointerdown.
+          if (event.detail === 0) onClose()
+        }}
         onContextMenu={(event) => {
           event.preventDefault()
           onClose()

@@ -15,7 +15,7 @@ a pure helper or graph data file.
 | Focus detail overlay | `components/DrawFocusOverlay.tsx` | `styles/focus.css` | detail content, focus morph, copy/prev/next |
 | Graph prompt editing (boards + Agent composer) | `components/DrawGraphComposer.tsx`, `boards.ts`, `graph-agent.ts` | `styles/graph-composer.css` | graph board model/validation, prompt parse, graph prompt UI |
 | Archived graph boards | `components/DrawArchivePanel.tsx`, `boards.ts` | `styles/archive.css`, `styles/topbar.css` | archive/restore boards, hidden from switcher/composer |
-| Tree binding + node RUN | `node-runs.ts`, `use-node-runs.ts`, `components/DrawTreeBindModal.tsx`, `components/DrawNodeMenu.tsx` | `styles/node-run.css` | board↔tree binding, right-click menu, Cmd/Ctrl+Enter, live task progress on cards |
+| Tree binding + node RUN | `node-runs.ts`, `use-node-runs.ts`, `run-aggregate.ts`, `components/DrawTreeBindModal.tsx`, `components/DrawNodeMenu.tsx`, `long-press.ts` | `styles/node-run.css`, `styles/run-aggregate.css` | board↔tree binding, right-click / mobile touch long-press node menu, Cmd/Ctrl+Enter, live task progress and parent aggregate status on cards |
 | Live CRUD diff + transitions | `live-crud.ts`, `components/DrawLiveFeed.tsx` | `styles/live-crud.css` | dynamic node/edge create/update/delete from tree, Agent or another tab, per-CRUD card/edge transitions and live delta feed |
 | Tree expansion / layer labels | `expansion.ts`, `tree-layout.ts`, `layer-scene.ts` | `stage.css`, `overlays.css` | multi-branch expansion tree, tree links, band labels, camera |
 | Tree camera math, remembered scale | `tree-layout.ts`, `layer-scene.ts`, `scale.ts`, `focus.ts` | — | camera focus curves, fit/focus geometry, persisted zoom scale |
@@ -109,6 +109,11 @@ phases[], graphs }`; each graph is `{ title, subtitle?, nodes[], edges[] }`.
   ghost exit, edge draw/update/delete), while `DrawLiveFeed` shows the incremental counts and
   source (`TREE` / `AGENT` / `SYNC`). Delete ghosts use the pre-change geometry snapshot and are
   removed by timer; marks never persist into saved board data.
+- `run-aggregate.ts` folds runs from child graphs (`node.graph`) into every ancestor card
+  (`runAggregates` → `DrawCard.runAggregate`): active/queued/error/done/cancelled counts, compact
+  chip label and tooltip summary. It recomputes from `nodeRunsByGraph` (live snapshots included),
+  so a leaf inside a hidden layer still surfaces task creation/execution progress on the visible
+  parent card; graph cycles and runs for deleted cards are harmless.
 - Agent file CRUD goes through [`AGENTS.md`](AGENTS.md) and `npm run draw:crud -- ...`; the CLI
   operates only on explicit local/untracked JSON paths and reuses the board normalization rules
   in `boards.ts` for validation (`validate --fix`).

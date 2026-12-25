@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, type CSSProperties } from 'react'
 import type { DrawLiveNodeMark } from '../live-crud'
+import type { RunAggregate } from '../run-aggregate'
 import type { CardDisplayMode, DrawNode, Rect } from '../types'
 import {
   drawRunProgressPercent,
@@ -38,6 +39,8 @@ interface DrawCardProps {
   expanded?: boolean
   /** Latest RUN/task progress for this node, when it has been run. */
   run?: DrawNodeRun | null
+  /** Aggregated RUN state of cards inside this card's child graph (and deeper). */
+  runAggregate?: RunAggregate | null
   /** Transient live CRUD mark (create/update/delete transition). */
   live?: DrawLiveNodeMark | null
   /** Ghost copy rendered only while a deleted card plays its exit transition. */
@@ -62,6 +65,7 @@ export const DrawCard = memo(function DrawCard({
   geometry,
   expanded = false,
   run,
+  runAggregate,
   live,
   ghost = false,
   rectOverride,
@@ -95,6 +99,8 @@ export const DrawCard = memo(function DrawCard({
   const isPoints = !isWorkflow && !isItem && !isContract && Boolean(node.points?.length)
   const steps = isWorkflow && node.graph ? graphStepCounts[node.graph] ?? 0 : 0
   const runActive = run ? isDrawRunActive(run.status) : false
+  const agg = runAggregate ?? null
+  const aggActive = agg ? isDrawRunActive(agg.status) : false
   const runPercent = run ? drawRunProgressPercent(run) : null
   const runLabel = run
     ? `${drawRunStatusLabel(run.status)}${run.detail ? ` · ${run.detail}` : ''}${
@@ -154,13 +160,15 @@ export const DrawCard = memo(function DrawCard({
   return (
     <button
       type="button"
-      className={`draw-card${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${node.optional ? ' is-optional' : ''}${isNote ? ' is-note' : ''}${isContract ? ' is-contract' : ''}${isItem ? ' is-item' : ''}${isPoints ? ' is-points' : ''}${isWorkflow ? ' is-workflow' : ''}${ultra ? ' is-ultra' : ''}${ultraWrap ? ' is-ultra-wrap' : ''}${run ? ` is-run-${run.status}` : ''}${runActive ? ' is-running' : ''}${live ? ` is-live-${live.kind}` : ''}${ghost ? ' is-live-ghost' : ''}`}
+      className={`draw-card${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${node.optional ? ' is-optional' : ''}${isNote ? ' is-note' : ''}${isContract ? ' is-contract' : ''}${isItem ? ' is-item' : ''}${isPoints ? ' is-points' : ''}${isWorkflow ? ' is-workflow' : ''}${ultra ? ' is-ultra' : ''}${ultraWrap ? ' is-ultra-wrap' : ''}${run ? ` is-run-${run.status}` : ''}${runActive ? ' is-running' : ''}${agg ? ` is-agg-${agg.status}${aggActive ? ' is-agg-active' : ''}` : ''}${live ? ` is-live-${live.kind}` : ''}${ghost ? ' is-live-ghost' : ''}`}
       data-node-id={node.id}
       data-live-kind={live?.kind}
       data-live-ghost={ghost ? 'true' : undefined}
       data-phase={node.phase}
       data-card-mode={cardMode}
       data-run-status={run?.status}
+      data-agg-status={agg?.status}
+      data-agg-total={agg ? agg.total : undefined}
       aria-expanded={isItem ? undefined : Boolean(expanded)}
       style={{
         left: rect.left * scale,
@@ -186,7 +194,9 @@ export const DrawCard = memo(function DrawCard({
       aria-label={
         (isWorkflow
           ? `${node.title} workflow. Open ${steps} steps`
-          : `${node.kicker}: ${node.title}`) + (run ? ` — ${runLabel}` : '')
+          : `${node.kicker}: ${node.title}`) +
+        (run ? ` — ${runLabel}` : '') +
+        (agg ? ` — ${agg.summary}` : '')
       }
       title={
         (isItem
@@ -199,7 +209,9 @@ export const DrawCard = memo(function DrawCard({
                 ? 'Click to expand item graph'
                 : isPoints
                   ? 'Click to expand key points'
-                  : 'Click to expand detail graph') + (run ? ` · ${runLabel}` : '')
+                  : 'Click to expand detail graph') +
+        (run ? ` · ${runLabel}` : '') +
+        (agg ? ` · ${agg.summary}` : '')
       }
     >
       {!ultra && (
@@ -218,6 +230,17 @@ export const DrawCard = memo(function DrawCard({
               >
                 <i aria-hidden="true" />
                 {runChipText}
+              </span>
+            )}
+            {agg && (
+              <span
+                key={`agg-${agg.status}-${agg.active}-${agg.total}`}
+                className={`draw-card__run-chip draw-card__run-chip--agg is-${agg.status}`}
+                data-agg-status={agg.status}
+                title={agg.summary}
+              >
+                <i aria-hidden="true" />
+                {agg.label}
               </span>
             )}
             {node.optional && <span className="draw-card__pill draw-card__pill--muted">Optional</span>}
@@ -253,6 +276,13 @@ export const DrawCard = memo(function DrawCard({
       )}
       {run && ultra && (
         <span className={`draw-card__run-ultra is-${run.status}`} aria-hidden="true" />
+      )}
+      {agg && ultra && !run && (
+        <span
+          className={`draw-card__run-ultra draw-card__run-ultra--agg is-${agg.status}`}
+          data-agg-status={agg.status}
+          aria-hidden="true"
+        />
       )}
       {run && runActive && (
         <span
