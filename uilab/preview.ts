@@ -12,10 +12,16 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
 (function(){
   var ITEM_ID = ${JSON.stringify(item.id)};
   var LONG_PRESS_MS = 460;
+  var PAN_THRESHOLD = 6;
   var activePress = null;
   var dragging = false;
   var dragPointerId = null;
   var dragCaptureTarget = null;
+  var panning = false;
+  var panPointerId = null;
+  var panCaptureTarget = null;
+  var panStartScreenX = 0;
+  var panStartScreenY = 0;
   var suppressClickUntil = 0;
   var dragStartScreenX = 0;
   var dragStartScreenY = 0;
@@ -34,11 +40,21 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
   function setDraggingClass(on) {
     document.documentElement.classList.toggle('uilab-preview-dragging', on);
   }
+  function setPanningClass(on) {
+    document.documentElement.classList.toggle('uilab-preview-panning', on);
+  }
+  function isPointerGestureType(type) {
+    return !type || type === 'pointerdown' || type === 'mousedown' || type === 'touchstart';
+  }
   function hasElementGestureHandlers(node) {
     if (!node) return false;
     try {
       var listeners = node.__uilabGestureListeners;
-      if (listeners && listeners.length > 0) return true;
+      if (listeners && listeners.length > 0) {
+        for (var i = 0; i < listeners.length; i++) {
+          if (isPointerGestureType(listeners[i].type)) return true;
+        }
+      }
       if (node.onpointerdown || node.onmousedown || node.ontouchstart) return true;
       if (node.getAttribute && (node.hasAttribute('data-uillab-own-gesture') || node.hasAttribute('data-uillab-longpress'))) {
         return true;
@@ -59,8 +75,63 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
       var list = globals[i] && globals[i].__uilabGestureListeners;
       if (!list) continue;
       for (var j = 0; j < list.length; j++) {
+        if (!isPointerGestureType(list[j].type)) continue;
         if (/setTimeout|setInterval|long|hold|press/i.test(list[j].source || '')) return true;
       }
+    }
+    return false;
+  }
+  function hasElementWheelHandlers(node) {
+    if (!node) return false;
+    try {
+      var listeners = node.__uilabGestureListeners;
+      if (listeners && listeners.length > 0) {
+        for (var i = 0; i < listeners.length; i++) {
+          if (listeners[i].type === 'wheel') return true;
+        }
+      }
+      if (node.onwheel) return true;
+      if (node.getAttribute && node.hasAttribute('data-uillab-own-wheel')) return true;
+    } catch (err) {}
+    return false;
+  }
+  function hasInternalWheelHandler(target) {
+    var node = target;
+    while (node && node !== window) {
+      if (hasElementWheelHandlers(node)) return true;
+      if (node.parentNode) node = node.parentNode;
+      else if (node.host) node = node.host;
+      else break;
+    }
+    var globals = [document, window];
+    for (var i = 0; i < globals.length; i++) {
+      var list = globals[i] && globals[i].__uilabGestureListeners;
+      if (!list) continue;
+      for (var j = 0; j < list.length; j++) {
+        if (list[j].type === 'wheel') return true;
+      }
+    }
+    return false;
+  }
+  function isScrollableNode(node) {
+    if (!node || node.nodeType !== 1) return false;
+    try {
+      var style = window.getComputedStyle(node);
+      if (!style) return false;
+      var overflowY = style.overflowY;
+      var overflowX = style.overflowX;
+      if ((overflowY === 'auto' || overflowY === 'scroll') && node.scrollHeight > node.clientHeight + 1) return true;
+      if ((overflowX === 'auto' || overflowX === 'scroll') && node.scrollWidth > node.clientWidth + 1) return true;
+    } catch (err) {}
+    return false;
+  }
+  function isScrollableAncestor(target) {
+    var node = target;
+    while (node && node !== window) {
+      if (isScrollableNode(node)) return true;
+      if (node.parentNode) node = node.parentNode;
+      else if (node.host) node = node.host;
+      else break;
     }
     return false;
   }
@@ -71,14 +142,39 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
   function captureClaim() {
     if (activePress) activePress.claimed = true;
   }
+  function pressClaimedByInner(press) {
+    if (!press) return false;
+    if (press.mouseDownSeen && (!press.mouseDownBubbled || (press.mouseDownEvent && press.mouseDownEvent.defaultPrevented))) {
+      return true;
+    }
+    if (press.touchStartSeen && (!press.touchStartBubbled || (press.touchStartEvent && press.touchStartEvent.defaultPrevented))) {
+      return true;
+    }
+    return false;
+  }
 
   // Bridge listeners are registered before the listener patch below so only
   // component-authored gesture listeners are tracked as internal handlers.
   window.addEventListener('keydown', function(e){ if (e.key === 'Meta') post('meta', { pressed: true }); }, true);
   window.addEventListener('keyup', function(e){ if (e.key === 'Meta') post('meta', { pressed: false }); }, true);
   window.addEventListener('uilab-longpress-claim', captureClaim, true);
-  window.addEventListener('blur', function(){
+  window.addEventListener('blur', function(e){
+    // A capture listener also sees element blurs (e.g. clicking away from an
+    // input inside the preview); only an actual window blur cancels gestures.
+    if (e && e.target && e.target !== window) return;
     cancelPress();
+    if (panning) {
+      var releasedPanId = panPointerId;
+      panning = false;
+      panPointerId = null;
+      setPanningClass(false);
+      if (panCaptureTarget && panCaptureTarget.hasPointerCapture) {
+        try { panCaptureTarget.releasePointerCapture(releasedPanId); } catch (err) {}
+      }
+      panCaptureTarget = null;
+      suppressClickUntil = Date.now() + 80;
+      post('pan-end', { x: 0, y: 0, cancelled: true, pointerId: releasedPanId });
+    }
     if (dragging) {
       var releasedId = dragPointerId;
       dragging = false;
@@ -205,8 +301,58 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
       });
       return;
     }
+    if (panning && e.pointerId === panPointerId) {
+      e.preventDefault();
+      e.stopPropagation();
+      // Screen-space deltas keep the pan 1:1 even as the iframe moves with the canvas.
+      post('pan-move', {
+        x: e.clientX,
+        y: e.clientY,
+        dx: e.screenX - panStartScreenX,
+        dy: e.screenY - panStartScreenY,
+        pointerId: e.pointerId
+      });
+      return;
+    }
     if (!activePress || activePress.pointerId !== e.pointerId) return;
-    if (Math.hypot(e.clientX - activePress.startX, e.clientY - activePress.startY) > 8) cancelPress();
+    if (activePress.claimed) {
+      cancelPress();
+      return;
+    }
+    var moveX = e.clientX - activePress.startX;
+    var moveY = e.clientY - activePress.startY;
+    if (Math.hypot(moveX, moveY) <= PAN_THRESHOLD) return;
+    // Internal mousedown/touchstart handlers that claimed the gesture win over pan.
+    if (pressClaimedByInner(activePress)) {
+      cancelPress();
+      return;
+    }
+    // Dragging over a preview pans the canvas unless the component owns the
+    // gesture. Holding still still reaches the long-press item drag below.
+    var press = activePress;
+    cancelPress();
+    panning = true;
+    panPointerId = e.pointerId;
+    panStartScreenX = press.startScreenX;
+    panStartScreenY = press.startScreenY;
+    panCaptureTarget = press.target || null;
+    setPanningClass(true);
+    suppressClickUntil = Date.now() + 1400;
+    if (panCaptureTarget && panCaptureTarget.setPointerCapture) {
+      suppressCaptureTracking = true;
+      try { panCaptureTarget.setPointerCapture(e.pointerId); } catch (err) {}
+      suppressCaptureTracking = false;
+    }
+    post('pan-start', { x: e.clientX, y: e.clientY, pointerId: e.pointerId });
+    post('pan-move', {
+      x: e.clientX,
+      y: e.clientY,
+      dx: e.screenX - panStartScreenX,
+      dy: e.screenY - panStartScreenY,
+      pointerId: e.pointerId
+    });
+    e.preventDefault();
+    e.stopPropagation();
   }, true);
 
   function finish(e, cancelled) {
@@ -225,13 +371,51 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
       post('drag-end', { x: e.clientX, y: e.clientY, cancelled: !!cancelled });
       return;
     }
+    if (panning && (!e || e.pointerId === panPointerId)) {
+      if (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
+      var releasedPanId = panPointerId;
+      panning = false;
+      panPointerId = null;
+      setPanningClass(false);
+      if (panCaptureTarget && panCaptureTarget.hasPointerCapture) {
+        try { panCaptureTarget.releasePointerCapture(releasedPanId); } catch (err) {}
+      }
+      panCaptureTarget = null;
+      // Only swallow the trailing click dispatched right after this pointerup;
+      // a genuine next click inside the preview should work normally.
+      suppressClickUntil = Date.now() + 80;
+      post('pan-end', {
+        x: e ? e.clientX : 0,
+        y: e ? e.clientY : 0,
+        cancelled: !!cancelled,
+        pointerId: releasedPanId
+      });
+      return;
+    }
     if (activePress && (!e || e.pointerId === activePress.pointerId)) cancelPress();
   }
   window.addEventListener('pointerup', function(e){ finish(e, false); }, true);
   window.addEventListener('pointercancel', function(e){ finish(e, true); }, true);
-  window.addEventListener('contextmenu', function(e){ if (dragging || activePress) { e.preventDefault(); e.stopPropagation(); } }, true);
-  window.addEventListener('selectstart', function(e){ if (dragging || activePress) e.preventDefault(); }, true);
+  window.addEventListener('contextmenu', function(e){ if (dragging || panning || activePress) { e.preventDefault(); e.stopPropagation(); } }, true);
+  window.addEventListener('selectstart', function(e){ if (dragging || panning || activePress) e.preventDefault(); }, true);
   window.addEventListener('click', function(e){ if (Date.now() < suppressClickUntil) { e.preventDefault(); e.stopPropagation(); } }, true);
+
+  // Trackpad/mouse wheel over a preview pans the canvas unless the component
+  // owns wheel events or has a scrollable ancestor. Component listeners run
+  // before this bubble listener and can preventDefault/stopPropagation.
+  window.addEventListener('wheel', function(e){
+    if (e.defaultPrevented) return;
+    if (e.ctrlKey || e.metaKey) {
+      e.preventDefault();
+      return;
+    }
+    if (hasInternalWheelHandler(e.target) || isScrollableAncestor(e.target)) return;
+    e.preventDefault();
+    post('wheel', { deltaX: e.deltaX || 0, deltaY: e.deltaY || 0 });
+  }, { passive: false });
 
   // Detect component-owned pointerdown/mousedown/touchstart handlers (including
   // inline attributes and pointer capture) so internal long-press gestures win.
@@ -241,7 +425,7 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
       if (origAdd && !origAdd.__uilabPatched) {
         var patchedAdd = function(type, listener, options) {
           try {
-            if (type === 'pointerdown' || type === 'mousedown' || type === 'touchstart') {
+            if (type === 'pointerdown' || type === 'mousedown' || type === 'touchstart' || type === 'wheel') {
               if (!this.__uilabGestureListeners) this.__uilabGestureListeners = [];
               var source = '';
               try {
@@ -292,7 +476,8 @@ export function buildPreviewSrcDoc(
   const baseCss = catalog.baseCss || ''
   const gestureCss = options.gestureBridge
     ? `html, body { -webkit-touch-callout: none; touch-action: none; }
-html.uilab-preview-dragging, html.uilab-preview-dragging * { -webkit-user-select: none !important; user-select: none !important; }`
+html.uilab-preview-dragging, html.uilab-preview-dragging *,
+html.uilab-preview-panning, html.uilab-preview-panning * { -webkit-user-select: none !important; user-select: none !important; }`
     : ''
   const frameCss = `html, body { width: 100%; height: 100%; }
 html { zoom: ${safeScale}; -webkit-text-size-adjust: auto; text-size-adjust: auto; }

@@ -14,8 +14,11 @@ history (toolbar buttons or `⌘/Ctrl+Z`, `⌘/Ctrl+Shift+Z` / `Ctrl+Y`). Compon
 without the pencil: **hold `⌘` (Meta) and drag any item preview** on desktop, or **long-press an
 item preview (~460 ms) and drag** on desktop mouse/touch/mobile (desktop long press works with
 mouse, touch and pen; hold still, then move). In edit mode, components can also be dragged with
-the visible drag overlay; panning works from any empty canvas area or by dragging the canvas
-(wheel/trackpad also pans).
+the visible drag overlay. Panning also works when a drag starts **on top of a component preview**
+(move past a 6 px threshold) or with the wheel/trackpad over a preview, unless the component owns
+that gesture (inputs/editable controls, component pointer/touch handlers, or scrollable/wheel-handling
+areas); a plain click on buttons/links still works, and holding still for long-press or holding `⌘`
+continues to move the item instead of panning.
 
 ## Routes / entry
 
@@ -87,15 +90,23 @@ refreshed from the external repo.
     `position × scale`; item previews are `480×300 × scale` with only the title below
     (no card chrome or metadata). Seeded/new items are placed in a 2-column showroom grid;
     newly added/agent-created items are moved into view.
-  - Panning: drag any empty canvas area, drag the title-row gutter, or wheel/trackpad scroll;
-    previews are live interactive regions and receive their own pointer events in view mode.
+  - Panning: drag any empty canvas area, drag the title-row gutter, wheel/trackpad scroll, or
+    drag/wheel **directly over a component preview**. Previews stay live interactive regions:
+    dragging over a preview pans only after a 6 px threshold and keeps the component's own
+    events when the target is an input/editable control, has component-authored
+    pointerdown/mousedown/touchstart/wheel handlers (or pointer capture / preventDefault /
+    stopPropagation), is a scrollable area, or uses `data-uillab-own-gesture` /
+    `data-uillab-longpress` / `data-uillab-own-wheel`; a plain tap still fires clicks inside the
+    preview, and trailing clicks after a pan are suppressed. Holding still ~460 ms or holding
+    `⌘` still drags the item instead of panning.
     Clicking the title or the info icon opens the detail sheet; `Esc` exits edit mode.
   - **Direct move gestures**: holding `⌘` (Meta) makes previews draggable (grab overlay) without
     entering edit mode, including when the key is pressed while a preview iframe has focus; the
-    Cmd state and long-press gesture are forwarded from the sandboxed preview via `postMessage`.
-    Holding still on a preview for ~460 ms (mouse, touch or pen) also starts an item drag; movement
-    over 8 px before the threshold cancels it so normal component interaction/scroll still works,
-    and the trailing click after a drag is suppressed. Long-press drag movements are forwarded as
+    Cmd state, panning and long-press gestures are forwarded from the sandboxed preview via
+    `postMessage`. Holding still on a preview for ~460 ms (mouse, touch or pen) starts an item
+    drag; movement over 6 px before the threshold starts a canvas pan instead (component-owned
+    events still win, and the trailing click after a pan is suppressed). Only a real window blur
+    cancels a pending press/long-press (blurring an inner input does not). Long-press drag movements are forwarded as
     screen-space deltas (not iframe-local coordinates), so the moving iframe cannot feed its own
     translation back into the drag and cause position drift; the dragged item tracks the pointer
     1:1. Every canvas preview shows a quiet external dashed bounds outline by default (no edit

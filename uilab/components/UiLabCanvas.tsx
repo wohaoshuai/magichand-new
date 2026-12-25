@@ -75,6 +75,9 @@ export function UiLabCanvas({
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
   const panRef = useRef({ x: 0, y: 0 })
   const panPointerRef = useRef<PanPointer | null>(null)
+  const previewPanRef = useRef<{ originX: number; originY: number; pointerId: number } | null>(
+    null,
+  )
   const itemDragRef = useRef<ItemDrag | null>(null)
   const hasInteractedRef = useRef(false)
   const prevScaleRef = useRef(scale)
@@ -383,6 +386,9 @@ export function UiLabCanvas({
             y?: number
             dx?: number
             dy?: number
+            deltaX?: number
+            deltaY?: number
+            pointerId?: number
             pressed?: boolean
             cancelled?: boolean
           }
@@ -401,6 +407,46 @@ export function UiLabCanvas({
       const ratioY = iframe.clientHeight > 0 ? rect.height / iframe.clientHeight : 1
       const clientX = rect.left + (Number(data.x) || 0) * ratioX
       const clientY = rect.top + (Number(data.y) || 0) * ratioY
+      const pointerId = Number.isFinite(Number(data.pointerId)) ? Number(data.pointerId) : -1
+      if (data.type === 'pan-start') {
+        previewPanRef.current = {
+          originX: panRef.current.x,
+          originY: panRef.current.y,
+          pointerId,
+        }
+        hasInteractedRef.current = true
+        setPanning(true)
+        return
+      }
+      if (data.type === 'pan-move') {
+        const pan = previewPanRef.current
+        if (!pan || (pointerId >= 0 && pan.pointerId >= 0 && pan.pointerId !== pointerId)) return
+        const deltaX = Number(data.dx)
+        const deltaY = Number(data.dy)
+        if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return
+        hasInteractedRef.current = true
+        panRef.current = { x: pan.originX + deltaX, y: pan.originY + deltaY }
+        applyPan()
+        return
+      }
+      if (data.type === 'pan-end') {
+        if (!previewPanRef.current) return
+        previewPanRef.current = null
+        setPanning(false)
+        return
+      }
+      if (data.type === 'wheel') {
+        const deltaX = Number(data.deltaX)
+        const deltaY = Number(data.deltaY)
+        if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return
+        hasInteractedRef.current = true
+        panRef.current = {
+          x: panRef.current.x - deltaX,
+          y: panRef.current.y - deltaY,
+        }
+        applyPan()
+        return
+      }
       if (data.type === 'drag-start') {
         const item = boardRef.current.items.find((entry) => entry.id === itemId)
         if (!item) return
@@ -428,7 +474,7 @@ export function UiLabCanvas({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [])
+  }, [applyPan])
 
   const startItemDrag = (event: ReactPointerEvent<HTMLDivElement>, item: UiBoardItem) => {
     if (!(editMode || metaDrag) || event.button !== 0) return
