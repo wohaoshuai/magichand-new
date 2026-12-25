@@ -127,6 +127,7 @@ const MemoTaskCard = memo(
     previous.quickEnter === next.quickEnter &&
     previous.skipEntrance === next.skipEntrance &&
     previous.deferSummary === next.deferSummary &&
+    previous.summaryRefreshKey === next.summaryRefreshKey &&
     previous.fold?.folded === next.fold?.folded &&
     previous.fold?.count === next.fold?.count &&
     previous.fold?.pinned === next.fold?.pinned &&
@@ -758,6 +759,7 @@ function BloomLayerComponent({
               quickEnter={newNodeIds.has(node.id)}
               skipEntrance={skipBloom}
               deferSummary={largeTree}
+              summaryRefreshKey={linkLayoutKey}
               fold={
                 descendants > 0
                   ? {
