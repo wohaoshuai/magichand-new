@@ -15,10 +15,13 @@ without the pencil: **hold `⌘` (Meta) and drag any item preview** on desktop, 
 item preview (~460 ms) and drag** on desktop mouse/touch/mobile (desktop long press works with
 mouse, touch and pen; hold still, then move). In edit mode, components can also be dragged with
 the visible drag overlay. Panning also works when a drag starts **on top of a component preview**
-(move past a 6 px threshold) or with the wheel/trackpad over a preview, unless the component owns
-that gesture (inputs/editable controls, component pointer/touch handlers, or scrollable/wheel-handling
-areas); a plain click on buttons/links still works, and holding still for long-press or holding `⌘`
-continues to move the item instead of panning.
+or with the wheel/trackpad over a preview, unless the component owns that gesture
+(inputs/editable controls, component pointer/touch handlers, or scrollable/wheel-handling areas);
+a plain click on buttons/links still works, and holding still for long-press or holding `⌘`
+continues to move the item instead of panning. Pan physics match the main Magic Hand canvas and
+`/draw` via shared `src/lib/pan.ts`: mouse 4 px / touch+pen 6 px slop with an anchor at the slop
+boundary, coalesced pointer sampling, direct mouse panning, and touch/pen flick inertia using
+exponential friction (disabled under `prefers-reduced-motion`).
 
 ## Routes / entry
 
@@ -92,13 +95,21 @@ refreshed from the external repo.
     newly added/agent-created items are moved into view.
   - Panning: drag any empty canvas area, drag the title-row gutter, wheel/trackpad scroll, or
     drag/wheel **directly over a component preview**. Previews stay live interactive regions:
-    dragging over a preview pans only after a 6 px threshold and keeps the component's own
+    dragging over a preview pans after the shared slop threshold (mouse 4 px, touch/pen 6 px,
+    anchored at the boundary so there is no dead-zone jump) and keeps the component's own
     events when the target is an input/editable control, has component-authored
     pointerdown/mousedown/touchstart/wheel handlers (or pointer capture / preventDefault /
     stopPropagation), is a scrollable area, or uses `data-uillab-own-gesture` /
     `data-uillab-longpress` / `data-uillab-own-wheel`; a plain tap still fires clicks inside the
     preview, and trailing clicks after a pan are suppressed. Holding still ~460 ms or holding
     `⌘` still drags the item instead of panning.
+    Pan gestures use the shared `src/lib/pan.ts` physics: coalesced pointer samples, `panVelocity`
+    release speed, direct mouse panning, and touch/pen flick inertia via exponential friction
+    (`PAN_FRICTION` / `PAN_STOP_SPEED`; disabled under `prefers-reduced-motion`). On the
+    unbounded canvas there are no pan limits/edge springs (like `/draw`). Wheel deltas honor
+    `deltaMode` and shift+wheel maps vertical to horizontal; ctrl/meta+wheel (pinch) is swallowed
+    and never zooms or pans; a new pointer down, wheel, item drag or board switch cancels any
+    coasting inertia.
     Clicking the title or the info icon opens the detail sheet; `Esc` exits edit mode.
   - **Direct move gestures**: holding `⌘` (Meta) makes previews draggable (grab overlay) without
     entering edit mode, including when the key is pressed while a preview iframe has focus; the

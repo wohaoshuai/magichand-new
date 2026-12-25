@@ -1,5 +1,6 @@
 import type { UiBoardItem, UiCatalog } from './types'
 import type { UiTheme } from './utils'
+import { PAN_SLOP_MOUSE, PAN_SLOP_TOUCH } from '../src/lib/pan'
 
 /**
  * The preview document is laid out at 480×300 design pixels. The wrapper
@@ -12,7 +13,9 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
 (function(){
   var ITEM_ID = ${JSON.stringify(item.id)};
   var LONG_PRESS_MS = 460;
-  var PAN_THRESHOLD = 6;
+  // Keep these in sync with src/lib/pan.ts (mouse 4px / touch+pen 6px slop).
+  var PAN_SLOP_MOUSE = ${PAN_SLOP_MOUSE};
+  var PAN_SLOP_TOUCH = ${PAN_SLOP_TOUCH};
   var activePress = null;
   var dragging = false;
   var dragPointerId = null;
@@ -42,6 +45,9 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
   }
   function setPanningClass(on) {
     document.documentElement.classList.toggle('uilab-preview-panning', on);
+  }
+  function panSlopFor(pointerType) {
+    return pointerType === 'mouse' ? PAN_SLOP_MOUSE : PAN_SLOP_TOUCH;
   }
   function isPointerGestureType(type) {
     return !type || type === 'pointerdown' || type === 'mousedown' || type === 'touchstart';
@@ -251,6 +257,7 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
       touchStartEvent: null
     };
     activePress = press;
+    post('pointer-down', { pointerId: e.pointerId, pointerType: press.pointerType });
     press.timer = window.setTimeout(function(){
       if (activePress !== press || press.cancelled || press.claimed) return;
       if (press.mouseDownSeen && (!press.mouseDownBubbled || (press.mouseDownEvent && press.mouseDownEvent.defaultPrevented))) {
@@ -321,7 +328,9 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
     }
     var moveX = e.clientX - activePress.startX;
     var moveY = e.clientY - activePress.startY;
-    if (Math.hypot(moveX, moveY) <= PAN_THRESHOLD) return;
+    var moveDistance = Math.hypot(moveX, moveY);
+    var slop = panSlopFor(activePress.pointerType);
+    if (moveDistance <= slop) return;
     // Internal mousedown/touchstart handlers that claimed the gesture win over pan.
     if (pressClaimedByInner(activePress)) {
       cancelPress();
@@ -333,8 +342,11 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
     cancelPress();
     panning = true;
     panPointerId = e.pointerId;
-    panStartScreenX = press.startScreenX;
-    panStartScreenY = press.startScreenY;
+    // Start from the point where the gesture crossed the slop so panning
+    // eases in instead of jumping by the dead zone (same as main app / Draw).
+    var anchorRatio = slop / moveDistance;
+    panStartScreenX = press.startScreenX + (e.screenX - press.startScreenX) * anchorRatio;
+    panStartScreenY = press.startScreenY + (e.screenY - press.startScreenY) * anchorRatio;
     panCaptureTarget = press.target || null;
     setPanningClass(true);
     suppressClickUntil = Date.now() + 1400;
@@ -343,7 +355,12 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
       try { panCaptureTarget.setPointerCapture(e.pointerId); } catch (err) {}
       suppressCaptureTracking = false;
     }
-    post('pan-start', { x: e.clientX, y: e.clientY, pointerId: e.pointerId });
+    post('pan-start', {
+      x: e.clientX,
+      y: e.clientY,
+      pointerId: e.pointerId,
+      pointerType: press.pointerType || 'mouse'
+    });
     post('pan-move', {
       x: e.clientX,
       y: e.clientY,
@@ -414,7 +431,12 @@ function buildGestureBridgeScript(item: UiBoardItem): string {
     }
     if (hasInternalWheelHandler(e.target) || isScrollableAncestor(e.target)) return;
     e.preventDefault();
-    post('wheel', { deltaX: e.deltaX || 0, deltaY: e.deltaY || 0 });
+    post('wheel', {
+      deltaX: e.deltaX || 0,
+      deltaY: e.deltaY || 0,
+      deltaMode: e.deltaMode || 0,
+      shiftKey: !!e.shiftKey
+    });
   }, { passive: false });
 
   // Detect component-owned pointerdown/mousedown/touchstart handlers (including

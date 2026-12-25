@@ -14,7 +14,17 @@ import {
   hasCanvasPosition,
 } from '../layout'
 import type { UiBoardItem, UiCatalog, UiLabBoard } from '../types'
-import type { UiTheme } from '../utils'
+import { prefersReducedMotion, type UiTheme } from '../utils'
+import {
+  PAN_FRICTION,
+  PAN_MIN_FLING_SPEED,
+  PAN_SAMPLE_RETENTION_MS,
+  PAN_STOP_SPEED,
+  decayAxis,
+  panSlop,
+  panVelocity,
+  type PointerSample,
+} from '../../src/lib/pan'
 import { CloseIcon, InfoIcon } from './icons'
 import { UiPreviewFrame } from './UiPreviewFrame'
 
@@ -35,11 +45,33 @@ interface UiLabCanvasProps {
 
 interface PanPointer {
   pointerId: number
+  pointerType: string
+  slop: number
   startX: number
   startY: number
+  anchorX: number
+  anchorY: number
   originX: number
   originY: number
-  moved: boolean
+  active: boolean
+  samples: PointerSample[]
+}
+
+interface PreviewPan {
+  originX: number
+  originY: number
+  pointerId: number
+  pointerType: string
+  samples: PointerSample[]
+}
+
+/** Keep a short recent pointer-sample window for touch/pen flick velocity. */
+function pushPanSample(samples: PointerSample[], x: number, y: number, t: number): void {
+  const previous = samples[samples.length - 1]
+  const time = previous ? Math.max(previous.t, t) : t
+  samples.push({ x, y, t: time })
+  const cutoff = time - PAN_SAMPLE_RETENTION_MS
+  while (samples.length > 2 && samples[1].t < cutoff) samples.shift()
 }
 
 interface ItemDrag {
@@ -75,9 +107,9 @@ export function UiLabCanvas({
   const itemRefs = useRef(new Map<string, HTMLDivElement>())
   const panRef = useRef({ x: 0, y: 0 })
   const panPointerRef = useRef<PanPointer | null>(null)
-  const previewPanRef = useRef<{ originX: number; originY: number; pointerId: number } | null>(
-    null,
-  )
+  const previewPanRef = useRef<PreviewPan | null>(null)
+  const panInertiaFrameRef = useRef<number | null>(null)
+  const wheelPanTimerRef = useRef<number | null>(null)
   const itemDragRef = useRef<ItemDrag | null>(null)
   const hasInteractedRef = useRef(false)
   const prevScaleRef = useRef(scale)
@@ -102,6 +134,95 @@ export function UiLabCanvas({
       canvas.style.backgroundPosition = `${panRef.current.x}px ${panRef.current.y}px`
     }
   }, [])
+
+  const cancelPanInertia = useCallback(() => {
+    if (panInertiaFrameRef.current !== null) {
+      cancelAnimationFrame(panInertiaFrameRef.current)
+      panInertiaFrameRef.current = null
+    }
+  }, [])
+
+  const cancelWheelPanTimer = useCallback(() => {
+    if (wheelPanTimerRef.current !== null) {
+      window.clearTimeout(wheelPanTimerRef.current)
+      wheelPanTimerRef.current = null
+    }
+  }, [])
+
+  /** Touch/pen flick: coast the canvas with the shared Magic Hand pan friction. */
+  const startPanInertia = useCallback(
+    (vx: number, vy: number) => {
+      cancelPanInertia()
+      let last = performance.now()
+      let velocityX = vx
+      let velocityY = vy
+      setPanning(true)
+      const step = (now: number) => {
+        panInertiaFrameRef.current = null
+        const dt = Math.min(0.032, Math.max(0.001, (now - last) / 1000))
+        last = now
+        const x = decayAxis(panRef.current.x, velocityX, dt, PAN_FRICTION)
+        const y = decayAxis(panRef.current.y, velocityY, dt, PAN_FRICTION)
+        velocityX = x.velocity
+        velocityY = y.velocity
+        panRef.current = { x: x.position, y: y.position }
+        applyPan()
+        if (Math.abs(velocityX) < PAN_STOP_SPEED && Math.abs(velocityY) < PAN_STOP_SPEED) {
+          panInertiaFrameRef.current = null
+          setPanning(false)
+          return
+        }
+        panInertiaFrameRef.current = requestAnimationFrame(step)
+      }
+      panInertiaFrameRef.current = requestAnimationFrame(step)
+    },
+    [applyPan, cancelPanInertia],
+  )
+
+  /**
+   * Wheel/trackpad pan shared by direct canvas wheel events and wheel events
+   * forwarded from a preview iframe. Ctrl/meta+wheel (pinch) is not panning
+   * and must not zoom; shift+wheel maps vertical to horizontal like Draw.
+   */
+  const applyWheelPan = useCallback(
+    (input: { deltaX: number; deltaY: number; deltaMode: number; shiftKey: boolean }) => {
+      if (panPointerRef.current || previewPanRef.current || itemDragRef.current) return
+      cancelPanInertia()
+      cancelWheelPanTimer()
+      const canvas = canvasRef.current
+      const unit =
+        input.deltaMode === 1
+          ? 16
+          : input.deltaMode === 2
+            ? canvas?.getBoundingClientRect().height || 1
+            : 1
+      let dx = (input.deltaX || 0) * unit
+      let dy = (input.deltaY || 0) * unit
+      if (input.shiftKey && Math.abs(dx) < 0.01) {
+        dx = dy
+        dy = 0
+      }
+      if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return
+      hasInteractedRef.current = true
+      panRef.current = {
+        x: panRef.current.x - dx,
+        y: panRef.current.y - dy,
+      }
+      applyPan()
+      setPanning(true)
+      wheelPanTimerRef.current = window.setTimeout(() => {
+        wheelPanTimerRef.current = null
+        if (
+          !panPointerRef.current &&
+          !previewPanRef.current &&
+          panInertiaFrameRef.current === null
+        ) {
+          setPanning(false)
+        }
+      }, 140)
+    },
+    [applyPan, cancelPanInertia, cancelWheelPanTimer],
+  )
 
   const fitView = useCallback(() => {
     const canvas = canvasRef.current
@@ -149,10 +270,13 @@ export function UiLabCanvas({
   // Fit only when switching boards. Item edits/moves (including drag release,
   // undo/redo, add/remove) must not reset the user's current canvas pan.
   useLayoutEffect(() => {
+    cancelPanInertia()
+    cancelWheelPanTimer()
+    setPanning(false)
     hasInteractedRef.current = false
     lastRevealRef.current = null
     fitViewRef.current()
-  }, [board.id])
+  }, [board.id, cancelPanInertia, cancelWheelPanTimer])
 
   useLayoutEffect(() => {
     const previous = prevScaleRef.current
@@ -209,17 +333,36 @@ export function UiLabCanvas({
     if (!canvas) return
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
+      // Trackpad pinch arrives as ctrl/meta + wheel; swallow it without
+      // zooming or panning (scale only changes via Settings / Fit).
       if (event.ctrlKey || event.metaKey) return
-      hasInteractedRef.current = true
-      panRef.current = {
-        x: panRef.current.x - event.deltaX,
-        y: panRef.current.y - event.deltaY,
-      }
-      applyPan()
+      applyWheelPan({
+        deltaX: event.deltaX || 0,
+        deltaY: event.deltaY || 0,
+        deltaMode: event.deltaMode || 0,
+        shiftKey: event.shiftKey,
+      })
     }
     canvas.addEventListener('wheel', onWheel, { passive: false })
-    return () => canvas.removeEventListener('wheel', onWheel)
-  }, [applyPan])
+    // Safari sends gesture* events for trackpad pinch; block them like Draw.
+    const preventGesture = (event: Event) => event.preventDefault()
+    const gestureEvents = ['gesturestart', 'gesturechange', 'gestureend']
+    for (const type of gestureEvents) {
+      canvas.addEventListener(type, preventGesture, { passive: false })
+    }
+    return () => {
+      canvas.removeEventListener('wheel', onWheel)
+      for (const type of gestureEvents) canvas.removeEventListener(type, preventGesture)
+    }
+  }, [applyWheelPan])
+
+  useEffect(
+    () => () => {
+      cancelPanInertia()
+      cancelWheelPanTimer()
+    },
+    [cancelPanInertia, cancelWheelPanTimer],
+  )
 
   useEffect(() => {
     if (!editMode) return
@@ -233,21 +376,31 @@ export function UiLabCanvas({
   }, [editMode, onExitEdit])
 
   const onCanvasPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 && event.button !== 1) return
+    if (event.button !== 0 || !event.isPrimary) return
     const target = event.target
     if (target instanceof Element && target.closest('button, a, input, textarea, .uilab-canvas-empty, .uilab-editbar')) {
       return
     }
     const canvas = canvasRef.current
     if (!canvas) return
+    if (panPointerRef.current || itemDragRef.current || previewPanRef.current) return
     event.preventDefault()
+    cancelPanInertia()
+    cancelWheelPanTimer()
+    setPanning(false)
+    const pointerType = event.pointerType || 'mouse'
     panPointerRef.current = {
       pointerId: event.pointerId,
+      pointerType,
+      slop: panSlop(pointerType),
       startX: event.clientX,
       startY: event.clientY,
+      anchorX: event.clientX,
+      anchorY: event.clientY,
       originX: panRef.current.x,
       originY: panRef.current.y,
-      moved: false,
+      active: false,
+      samples: [{ x: event.clientX, y: event.clientY, t: performance.now() }],
     }
     try {
       canvas.setPointerCapture(event.pointerId)
@@ -259,31 +412,72 @@ export function UiLabCanvas({
   const onCanvasPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
     const pointer = panPointerRef.current
     if (!pointer || pointer.pointerId !== event.pointerId) return
+    if (pointer.pointerType === 'mouse' && event.buttons === 0) {
+      endCanvasPan(event, false)
+      return
+    }
+    const native = event.nativeEvent
+    const coalesced =
+      typeof native.getCoalescedEvents === 'function' ? native.getCoalescedEvents() : []
+    const now = performance.now()
+    if (coalesced.length > 0) {
+      const lastStamp = coalesced[coalesced.length - 1].timeStamp
+      const hasStamps = Number.isFinite(lastStamp) && lastStamp > 0
+      for (const item of coalesced) {
+        const age =
+          hasStamps && Number.isFinite(item.timeStamp)
+            ? Math.max(0, Math.min(64, lastStamp - item.timeStamp))
+            : 0
+        pushPanSample(pointer.samples, item.clientX, item.clientY, now - age)
+      }
+    } else {
+      pushPanSample(pointer.samples, event.clientX, event.clientY, now)
+    }
     const dx = event.clientX - pointer.startX
     const dy = event.clientY - pointer.startY
-    if (!pointer.moved) {
-      if (Math.hypot(dx, dy) <= 4) return
-      pointer.moved = true
+    if (!pointer.active) {
+      const distance = Math.hypot(dx, dy)
+      if (distance <= pointer.slop) return
+      pointer.active = true
+      // Start from the point where the gesture crossed the slop so panning
+      // eases in instead of jumping by the dead zone (same as main app / Draw).
+      const ratio = pointer.slop / distance
+      pointer.anchorX = pointer.startX + dx * ratio
+      pointer.anchorY = pointer.startY + dy * ratio
+      pointer.originX = panRef.current.x
+      pointer.originY = panRef.current.y
+      hasInteractedRef.current = true
       setPanning(true)
     }
-    hasInteractedRef.current = true
     panRef.current = {
-      x: pointer.originX + dx,
-      y: pointer.originY + dy,
+      x: pointer.originX + (event.clientX - pointer.anchorX),
+      y: pointer.originY + (event.clientY - pointer.anchorY),
     }
     applyPan()
   }
 
-  const endCanvasPan = (event: ReactPointerEvent<HTMLDivElement>) => {
+  const endCanvasPan = (event: ReactPointerEvent<HTMLDivElement>, cancelled = false) => {
     const pointer = panPointerRef.current
     if (!pointer || pointer.pointerId !== event.pointerId) return
     panPointerRef.current = null
-    setPanning(false)
     try {
       canvasRef.current?.releasePointerCapture(event.pointerId)
     } catch {
       // Ignore stale capture.
     }
+    if (!pointer.active) return
+    const wasCancelled = cancelled || event.type === 'pointercancel'
+    const velocity = wasCancelled ? { x: 0, y: 0 } : panVelocity(pointer.samples, performance.now())
+    // Mouse dragging stays direct; touch and pen coast like main app / Draw.
+    if (
+      pointer.pointerType !== 'mouse' &&
+      !prefersReducedMotion() &&
+      Math.hypot(velocity.x, velocity.y) >= PAN_MIN_FLING_SPEED
+    ) {
+      startPanInertia(velocity.x, velocity.y)
+      return
+    }
+    setPanning(false)
   }
 
   // Cmd (Meta) turns previews into drag surfaces without entering edit mode.
@@ -312,6 +506,10 @@ export function UiLabCanvas({
   ): ItemDrag | null => {
     const element = itemRefs.current.get(item.id)
     if (!element) return null
+    // A component/item drag owns the camera gesture: stop any coasting pan.
+    cancelPanInertia()
+    cancelWheelPanTimer()
+    setPanning(false)
     const originX = hasCanvasPosition(item) ? item.x ?? 0 : 0
     const originY = hasCanvasPosition(item) ? item.y ?? 0 : 0
     const drag: ItemDrag = {
@@ -388,7 +586,10 @@ export function UiLabCanvas({
             dy?: number
             deltaX?: number
             deltaY?: number
+            deltaMode?: number
+            shiftKey?: boolean
             pointerId?: number
+            pointerType?: string
             pressed?: boolean
             cancelled?: boolean
           }
@@ -408,11 +609,21 @@ export function UiLabCanvas({
       const clientX = rect.left + (Number(data.x) || 0) * ratioX
       const clientY = rect.top + (Number(data.y) || 0) * ratioY
       const pointerId = Number.isFinite(Number(data.pointerId)) ? Number(data.pointerId) : -1
+      if (data.type === 'pointer-down') {
+        cancelPanInertia()
+        cancelWheelPanTimer()
+        setPanning(false)
+        return
+      }
       if (data.type === 'pan-start') {
+        cancelPanInertia()
+        cancelWheelPanTimer()
         previewPanRef.current = {
           originX: panRef.current.x,
           originY: panRef.current.y,
           pointerId,
+          pointerType: typeof data.pointerType === 'string' ? data.pointerType : 'mouse',
+          samples: [{ x: panRef.current.x, y: panRef.current.y, t: performance.now() }],
         }
         hasInteractedRef.current = true
         setPanning(true)
@@ -426,12 +637,26 @@ export function UiLabCanvas({
         if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return
         hasInteractedRef.current = true
         panRef.current = { x: pan.originX + deltaX, y: pan.originY + deltaY }
+        pushPanSample(pan.samples, panRef.current.x, panRef.current.y, performance.now())
         applyPan()
         return
       }
       if (data.type === 'pan-end') {
-        if (!previewPanRef.current) return
+        const pan = previewPanRef.current
+        if (!pan) return
         previewPanRef.current = null
+        const cancelled = data.cancelled === true
+        const velocity = cancelled
+          ? { x: 0, y: 0 }
+          : panVelocity(pan.samples, performance.now())
+        if (
+          pan.pointerType !== 'mouse' &&
+          !prefersReducedMotion() &&
+          Math.hypot(velocity.x, velocity.y) >= PAN_MIN_FLING_SPEED
+        ) {
+          startPanInertia(velocity.x, velocity.y)
+          return
+        }
         setPanning(false)
         return
       }
@@ -439,12 +664,12 @@ export function UiLabCanvas({
         const deltaX = Number(data.deltaX)
         const deltaY = Number(data.deltaY)
         if (!Number.isFinite(deltaX) || !Number.isFinite(deltaY)) return
-        hasInteractedRef.current = true
-        panRef.current = {
-          x: panRef.current.x - deltaX,
-          y: panRef.current.y - deltaY,
-        }
-        applyPan()
+        applyWheelPan({
+          deltaX,
+          deltaY,
+          deltaMode: Number(data.deltaMode) || 0,
+          shiftKey: Boolean(data.shiftKey),
+        })
         return
       }
       if (data.type === 'drag-start') {
@@ -474,7 +699,13 @@ export function UiLabCanvas({
     }
     window.addEventListener('message', onMessage)
     return () => window.removeEventListener('message', onMessage)
-  }, [applyPan])
+  }, [
+    applyPan,
+    applyWheelPan,
+    cancelPanInertia,
+    cancelWheelPanTimer,
+    startPanInertia,
+  ])
 
   const startItemDrag = (event: ReactPointerEvent<HTMLDivElement>, item: UiBoardItem) => {
     if (!(editMode || metaDrag) || event.button !== 0) return
@@ -508,8 +739,8 @@ export function UiLabCanvas({
       aria-label="Infinite component canvas"
       onPointerDown={onCanvasPointerDown}
       onPointerMove={onCanvasPointerMove}
-      onPointerUp={endCanvasPan}
-      onPointerCancel={endCanvasPan}
+      onPointerUp={(event) => endCanvasPan(event, false)}
+      onPointerCancel={(event) => endCanvasPan(event, true)}
     >
       <div className="uilab-canvas__world" ref={worldRef}>
         {board.items.map((item) => {
