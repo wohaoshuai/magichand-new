@@ -15,6 +15,7 @@
     "start": "tsx server/index.ts",
     "start:supervised": "node scripts/magichand-supervisor.mjs",
     "preview": "vite preview --host 127.0.0.1 --port 4173",
+    "uilab:sync": "node scripts/uilab-sync-catalog.mjs",
     "draw:crud": "tsx scripts/draw-crud.ts",
     "draw:crud:bench": "tsx scripts/draw-crud-benchmark.ts",
     "test": "vitest run",

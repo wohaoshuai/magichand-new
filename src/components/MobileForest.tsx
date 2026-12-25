@@ -41,7 +41,7 @@ import {
 } from '../lib/timing'
 import { FilterMenu } from './FilterMenu'
 import { FlowFilterToggle } from './FlowFilterToggle'
-import { ArchiveIcon, DrawIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon } from './Icons'
+import { ArchiveIcon, DrawIcon, EditIcon, PlusIcon, SubtreeIcon, TreeIcon, UiLabIcon } from './Icons'
 import { NodeComposer } from './NodeComposer'
 import { TaskArt } from './TaskArt'
 import { TaskSummary } from './TaskSummary'
@@ -431,8 +431,20 @@ export const MobileForest = memo(function MobileForest({
           aria-label="Open Draw in a new tab"
         >
           <DrawIcon size={13} />
-          Draw
-          <span aria-hidden="true">↗</span>
+          <span className="mobile-tab__label">Draw</span>
+          <span className="mobile-tab__arrow" aria-hidden="true">↗</span>
+        </a>
+        <a
+          className="mobile-tab mobile-tab--uilab"
+          href="/UILab"
+          target="_blank"
+          rel="noreferrer noopener"
+          title="Open UI Lab in a new tab"
+          aria-label="Open UI Lab in a new tab"
+        >
+          <UiLabIcon size={13} />
+          <span className="mobile-tab__label">UI Lab</span>
+          <span className="mobile-tab__arrow" aria-hidden="true">↗</span>
         </a>
         {sessions.map((session) => {
           const count = state.nodes.filter((node) => node.sessionId === session.id).length

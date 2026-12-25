@@ -1621,12 +1621,18 @@ function createApp(): express.Express {
   const dist = path.join(ROOT, 'dist')
   const indexHtml = path.join(dist, 'index.html')
   const drawHtml = path.join(dist, 'draw.html')
+  const uilabHtml = path.join(dist, 'uilab.html')
   if (fs.existsSync(indexHtml)) {
     app.use(express.static(dist, { index: false }))
     app.get(/^\/draw(?:\/.*)?$/, (_request, response) => {
       // /draw is a separate HTML entry so draw-only changes never require
       // importing draw code or styles into the main app bundle.
       response.sendFile(fs.existsSync(drawHtml) ? drawHtml : indexHtml, { dotfiles: 'allow' })
+    })
+    app.get(/^\/uilab(?:\/.*)?$/i, (_request, response) => {
+      // /UILab (case-insensitive) is a separate HTML entry like /draw; older
+      // servers without this route still work via the src/main.tsx fallback.
+      response.sendFile(fs.existsSync(uilabHtml) ? uilabHtml : indexHtml, { dotfiles: 'allow' })
     })
     app.get(/^(?!\/api).*/, (_request, response) => {
       // dist may live under a dot-prefixed directory; allow that fixed path.

@@ -259,15 +259,18 @@ code {
 
 .link-button--runtime,
 .link-button--activity,
-.link-button--draw {
+.link-button--draw,
+.link-button--uilab {
   gap: 7px;
 }
 
-.link-button--draw {
+.link-button--draw,
+.link-button--uilab {
   text-decoration: none;
 }
 
-.link-button--draw svg {
+.link-button--draw svg,
+.link-button--uilab svg {
   flex: none;
 }
 
@@ -3629,13 +3632,28 @@ code {
 }
 
 .mobile-tab--activity,
-.mobile-tab--draw {
+.mobile-tab--draw,
+.mobile-tab--uilab {
   border-color: rgb(var(--ink-rgb) / 0.2);
   color: rgb(var(--ink-rgb) / 0.62);
 }
 
-.mobile-tab--draw svg {
+.mobile-tab--draw svg,
+.mobile-tab--uilab svg {
   flex: none;
+}
+
+.mobile-tab > .mobile-tab__label {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+
+.mobile-tab > .mobile-tab__arrow {
+  margin-left: -2px;
+  color: rgb(var(--ink-rgb) / 0.42);
+  font-size: calc((10px) * var(--ui-font-scale, 1));
+  line-height: 1;
 }
 
 .mobile-tab.is-active {
@@ -4060,7 +4078,8 @@ code {
   }
 
   .link-button--activity,
-  .link-button--draw {
+  .link-button--draw,
+  .link-button--uilab {
     display: none;
   }
 
@@ -5377,9 +5396,10 @@ code {
   }
 }
 
-/* Keep the primary mobile view tabs (Forest / Mindmap / Activity / Draw)
-   visible together on narrow phones without needing a horizontal scroll. */
-@media (max-width: 400px) {
+/* Keep the primary mobile view tabs (Forest / Mindmap / Activity / Draw /
+   UI Lab) visible together on narrow phones without needing a horizontal
+   scroll: the two external-tab links collapse to their icons. */
+@media (max-width: 440px) {
   .mobile-tabs {
     gap: calc(4px * min(var(--ui-scale, 1), 1.4));
   }
@@ -5387,5 +5407,12 @@ code {
   .mobile-tab {
     gap: calc(5px * min(var(--ui-scale, 1), 1.4));
     padding: 0 calc(8px * min(var(--ui-scale, 1), 1.4));
+  }
+
+  .mobile-tab--draw .mobile-tab__label,
+  .mobile-tab--draw .mobile-tab__arrow,
+  .mobile-tab--uilab .mobile-tab__label,
+  .mobile-tab--uilab .mobile-tab__arrow {
+    display: none;
   }
 }
