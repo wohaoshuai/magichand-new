@@ -1,5 +1,6 @@
 import { memo, useLayoutEffect, useRef, type CSSProperties } from 'react'
-import type { CardDisplayMode, DrawNode } from '../types'
+import type { DrawLiveNodeMark } from '../live-crud'
+import type { CardDisplayMode, DrawNode, Rect } from '../types'
 import {
   drawRunProgressPercent,
   drawRunStatusLabel,
@@ -37,6 +38,12 @@ interface DrawCardProps {
   expanded?: boolean
   /** Latest RUN/task progress for this node, when it has been run. */
   run?: DrawNodeRun | null
+  /** Transient live CRUD mark (create/update/delete transition). */
+  live?: DrawLiveNodeMark | null
+  /** Ghost copy rendered only while a deleted card plays its exit transition. */
+  ghost?: boolean
+  /** Explicit card geometry override for delete ghosts (old grid position). */
+  rectOverride?: Rect
   onCardClick?: (node: DrawNode, rect: DOMRect) => void
   onCardHover?: (id: string | null) => void
   onCardFocus?: (node: DrawNode) => void
@@ -55,6 +62,9 @@ export const DrawCard = memo(function DrawCard({
   geometry,
   expanded = false,
   run,
+  live,
+  ghost = false,
+  rectOverride,
   onCardClick,
   onCardHover,
   onCardFocus,
@@ -66,14 +76,16 @@ export const DrawCard = memo(function DrawCard({
     cardMode === 'ultra'
       ? ultraCardMetrics(node)
       : { width: CARD_W, height: CARD_H }
-  const rect = geometry
-    ? nodeRect(node, geometry)
-    : {
-        left: nodeX(node, density, cardMode),
-        top: nodeY(node, density, cardMode),
-        width: metrics.width,
-        height: metrics.height,
-      }
+  const rect =
+    rectOverride ??
+    (geometry
+      ? nodeRect(node, geometry)
+      : {
+          left: nodeX(node, density, cardMode),
+          top: nodeY(node, density, cardMode),
+          width: metrics.width,
+          height: metrics.height,
+        })
   const ultraWrap = ultra && metrics.height > ULTRA_CARD_H_SINGLE
   const phase = phaseById.get(node.phase)
   const isNote = node.kind === 'note'
@@ -142,8 +154,10 @@ export const DrawCard = memo(function DrawCard({
   return (
     <button
       type="button"
-      className={`draw-card${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${node.optional ? ' is-optional' : ''}${isNote ? ' is-note' : ''}${isContract ? ' is-contract' : ''}${isItem ? ' is-item' : ''}${isPoints ? ' is-points' : ''}${isWorkflow ? ' is-workflow' : ''}${ultra ? ' is-ultra' : ''}${ultraWrap ? ' is-ultra-wrap' : ''}${run ? ` is-run-${run.status}` : ''}${runActive ? ' is-running' : ''}`}
+      className={`draw-card${active ? ' is-active' : ''}${expanded ? ' is-expanded' : ''}${node.optional ? ' is-optional' : ''}${isNote ? ' is-note' : ''}${isContract ? ' is-contract' : ''}${isItem ? ' is-item' : ''}${isPoints ? ' is-points' : ''}${isWorkflow ? ' is-workflow' : ''}${ultra ? ' is-ultra' : ''}${ultraWrap ? ' is-ultra-wrap' : ''}${run ? ` is-run-${run.status}` : ''}${runActive ? ' is-running' : ''}${live ? ` is-live-${live.kind}` : ''}${ghost ? ' is-live-ghost' : ''}`}
       data-node-id={node.id}
+      data-live-kind={live?.kind}
+      data-live-ghost={ghost ? 'true' : undefined}
       data-phase={node.phase}
       data-card-mode={cardMode}
       data-run-status={run?.status}
@@ -250,6 +264,23 @@ export const DrawCard = memo(function DrawCard({
             className="draw-card__run-bar"
             style={runPercent === null ? undefined : { width: `${Math.max(6, runPercent)}%` }}
           />
+        </span>
+      )}
+      {live && (
+        <span
+          key={`live-flash-${live.at}`}
+          className={`draw-card__live-flash is-${live.kind}`}
+          aria-hidden="true"
+        />
+      )}
+      {live && (
+        <span
+          key={`live-badge-${live.at}`}
+          className={`draw-card__live-badge is-${live.kind}`}
+          aria-hidden="true"
+        >
+          <i aria-hidden="true">{live.kind === 'create' ? '+' : live.kind === 'update' ? '~' : '−'}</i>
+          {live.kind === 'create' ? 'NEW' : live.kind === 'update' ? 'UPD' : 'DEL'}
         </span>
       )}
     </button>

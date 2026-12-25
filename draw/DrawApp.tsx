@@ -63,6 +63,7 @@ import {
   startModel,
 } from './graph-model'
 import {
+  DRAW_BOARDS_STORAGE_KEY,
   activeDrawBoards,
   archiveDrawBoard,
   archivedDrawBoards,
@@ -77,6 +78,15 @@ import {
   type DrawBoard,
 } from './boards'
 import { DrawArchivePanel } from './components/DrawArchivePanel'
+import { DrawLiveFeed } from './components/DrawLiveFeed'
+import {
+  diffDrawDocuments,
+  liveFeedRowsFromDiff,
+  type DrawLiveEdgeMark,
+  type DrawLiveFeedBatch,
+  type DrawLiveNodeMark,
+  type DrawLiveSource,
+} from './live-crud'
 import { ensureGraphSession } from './graph-agent'
 import {
   buildNodeRunPrompt,
@@ -89,6 +99,7 @@ import {
   type DrawTreeBinding,
 } from './node-runs'
 import { useDrawRunTracker } from './use-node-runs'
+import { syncTreeTasksToBoard } from './tree-todo-sync'
 import { buildExpansionLayout, type ExpansionTreeLayout } from './tree-layout'
 import type {
   CardDisplayMode,
@@ -199,6 +210,16 @@ export default function DrawApp() {
   // stay open at once; the active branch path drives the top-bar breadcrumb and
   // focus detail resolution.
   const [boards, setBoards] = useState<DrawBoard[]>(initialBoardsStore.boards)
+  const [docRevision, setDocRevision] = useState(0)
+  // Transient live CRUD marks keyed by graph then node id / edge key. They
+  // drive card/edge create-update-delete transitions and are cleared on timer.
+  const [liveNodeMarks, setLiveNodeMarks] = useState<
+    Record<string, Record<string, DrawLiveNodeMark>>
+  >({})
+  const [liveEdgeMarks, setLiveEdgeMarks] = useState<
+    Record<string, Record<string, DrawLiveEdgeMark>>
+  >({})
+  const [liveFeed, setLiveFeed] = useState<DrawLiveFeedBatch[]>([])
   const [activeBoardId, setActiveBoardId] = useState(initialBoardsStore.activeBoardId)
   const [composerOpen, setComposerOpen] = useState(false)
   const [archivePanelOpen, setArchivePanelOpen] = useState(false)
@@ -269,7 +290,7 @@ export default function DrawApp() {
   const activeView = view ?? { x: 0, y: 0, scale: storedScaleRef.current ?? 1 }
   const sceneLayout = useMemo(
     () => buildExpansionLayout(expansions, density, expandMode, cardMode),
-    [expansions, density, expandMode, cardMode],
+    [expansions, density, expandMode, cardMode, docRevision],
   )
   const sceneLayoutRef = useRef<ExpansionTreeLayout>(sceneLayout)
   sceneLayoutRef.current = sceneLayout
@@ -291,12 +312,18 @@ export default function DrawApp() {
   activeBoardIdRef.current = activeBoard.id
   const activeBoardRef = useRef(activeBoard)
   activeBoardRef.current = activeBoard
+  /** Graphs reference already loaded into the renderer's document cache. */
+  const loadedGraphsRef = useRef(initialBoard.graphs)
   const activeModelRef = useRef(activeModel)
   activeModelRef.current = activeModel
   const selectedIdRef = useRef(selectedId)
   selectedIdRef.current = selectedId
   const boardsRef = useRef(boards)
   boardsRef.current = boards
+  const liveSeqRef = useRef(0)
+  const liveTimersRef = useRef<Map<string, number>>(new Map())
+  const pendingLiveSourceRef = useRef<DrawLiveSource | null>(null)
+  const livePreviousRef = useRef<DrawBoard>(initialBoard)
 
   const trackedRunTaskIds = useMemo(() => {
     const ids = new Set<string>()
@@ -307,7 +334,30 @@ export default function DrawApp() {
     }
     return [...ids]
   }, [boards])
-  const { snapshots: runSnapshots, ingestTask } = useDrawRunTracker(trackedRunTaskIds)
+  const boundBoardKey = useMemo(() => {
+    const entries = new Set<string>()
+    for (const board of boards) {
+      if (!board.archivedAt && board.boundTreeId) {
+        entries.add(`${board.id}@${board.boundTreeId}`)
+      }
+    }
+    return [...entries].sort().join('|')
+  }, [boards])
+  const boundTreeKey = useMemo(() => {
+    const ids = new Set<string>()
+    for (const board of boards) {
+      if (!board.archivedAt && board.boundTreeId) ids.add(board.boundTreeId)
+    }
+    return [...ids].sort().join('\n')
+  }, [boards])
+  const boundTreeIds = useMemo(
+    () => (boundTreeKey ? boundTreeKey.split('\n') : []),
+    [boundTreeKey],
+  )
+  const { snapshots: runSnapshots, ingestTask, treeTasks } = useDrawRunTracker(
+    trackedRunTaskIds,
+    boundTreeIds,
+  )
   const runSnapshotsRef = useRef(runSnapshots)
   runSnapshotsRef.current = runSnapshots
   const nodeRunsByGraph = useMemo(() => {
@@ -779,6 +829,204 @@ export default function DrawApp() {
       return changed ? next : current
     })
   }, [runSnapshots])
+
+  // Auto-file tasks created in a bound tree into the board's P0/P1/P2 graphs.
+  // syncTreeTasksToBoard is idempotent via the board's autoTodos ledger, so
+  // re-running on every tree snapshot is cheap and preserves manual edits.
+  useEffect(() => {
+    if (treeTasks.length === 0) return
+    setBoards((current) => {
+      let changed = false
+      const next = current.map((board) => {
+        if (board.archivedAt || !board.boundTreeId) return board
+        const tasks = treeTasks.filter((task) => task.sessionId === board.boundTreeId)
+        if (tasks.length === 0) return board
+        const result = syncTreeTasksToBoard(board, tasks)
+        if (!result.changed) return board
+        changed = true
+        return result.board
+      })
+      return changed ? next : current
+    })
+  }, [treeTasks, boundBoardKey])
+
+  // Reload the active graph document when auto-filing (or another state
+  // update) replaces its graphs, without resetting camera or expanded layers.
+  useEffect(() => {
+    if (activeBoard.graphs === loadedGraphsRef.current) return
+    loadedGraphsRef.current = activeBoard.graphs
+    loadDocument(activeBoard)
+    setDocRevision((value) => value + 1)
+  }, [activeBoard])
+
+  const clearLiveTimer = (key: string) => {
+    const timer = liveTimersRef.current.get(key)
+    if (timer !== undefined) {
+      window.clearTimeout(timer)
+      liveTimersRef.current.delete(key)
+    }
+  }
+
+  const resetLiveTransitions = () => {
+    for (const timer of liveTimersRef.current.values()) window.clearTimeout(timer)
+    liveTimersRef.current.clear()
+    setLiveNodeMarks({})
+    setLiveEdgeMarks({})
+    setLiveFeed([])
+  }
+
+  const scheduleLiveNodeClear = (
+    graphId: string,
+    nodeId: string,
+    at: number,
+    delay: number,
+  ) => {
+    const key = `node:${graphId}:${nodeId}:${at}`
+    clearLiveTimer(key)
+    const timer = window.setTimeout(() => {
+      liveTimersRef.current.delete(key)
+      setLiveNodeMarks((current) => {
+        const graphMarks = current[graphId]
+        if (!graphMarks || graphMarks[nodeId]?.at !== at) return current
+        const nextGraph = { ...graphMarks }
+        delete nextGraph[nodeId]
+        const next = { ...current }
+        if (Object.keys(nextGraph).length > 0) next[graphId] = nextGraph
+        else delete next[graphId]
+        return next
+      })
+    }, delay)
+    liveTimersRef.current.set(key, timer)
+  }
+
+  const scheduleLiveEdgeClear = (
+    graphId: string,
+    edgeKey: string,
+    at: number,
+    delay: number,
+  ) => {
+    const key = `edge:${graphId}:${edgeKey}:${at}`
+    clearLiveTimer(key)
+    const timer = window.setTimeout(() => {
+      liveTimersRef.current.delete(key)
+      setLiveEdgeMarks((current) => {
+        const graphMarks = current[graphId]
+        if (!graphMarks || graphMarks[edgeKey]?.at !== at) return current
+        const nextGraph = { ...graphMarks }
+        delete nextGraph[edgeKey]
+        const next = { ...current }
+        if (Object.keys(nextGraph).length > 0) next[graphId] = nextGraph
+        else delete next[graphId]
+        return next
+      })
+    }, delay)
+    liveTimersRef.current.set(key, timer)
+  }
+
+  const scheduleLiveFeedClear = (id: number, delay: number) => {
+    const key = `feed:${id}`
+    clearLiveTimer(key)
+    const timer = window.setTimeout(() => {
+      liveTimersRef.current.delete(key)
+      setLiveFeed((current) => current.filter((batch) => batch.id !== id))
+    }, delay)
+    liveTimersRef.current.set(key, timer)
+  }
+
+  // Diff every document change of the active board (tree auto-file, graph
+  // Agent, cross-tab storage sync) into per-node/edge CRUD transitions.
+  useEffect(() => {
+    const previous = livePreviousRef.current
+    const pendingSource = pendingLiveSourceRef.current
+    pendingLiveSourceRef.current = null
+    if (previous.id !== activeBoard.id) {
+      livePreviousRef.current = activeBoard
+      resetLiveTransitions()
+      return
+    }
+    const docChanged =
+      previous.graphs !== activeBoard.graphs ||
+      previous.title !== activeBoard.title ||
+      previous.subtitle !== activeBoard.subtitle ||
+      previous.description !== activeBoard.description ||
+      previous.startGraph !== activeBoard.startGraph ||
+      previous.phases !== activeBoard.phases
+    livePreviousRef.current = activeBoard
+    if (!docChanged) return
+    const source: DrawLiveSource =
+      pendingSource ??
+      (previous.lastAgent !== activeBoard.lastAgent
+        ? 'agent'
+        : activeBoard.boundTreeId
+          ? 'tree'
+          : 'live')
+    const diff = diffDrawDocuments(previous, activeBoard, {
+      boardId: activeBoard.id,
+      source,
+    })
+    if (diff.total === 0 && diff.documentFields.length === 0) return
+    const at = ++liveSeqRef.current
+
+    if (diff.nodeChanges.length > 0) {
+      setLiveNodeMarks((current) => {
+        const next = { ...current }
+        for (const change of diff.nodeChanges) {
+          const graphMarks = { ...(next[change.graphId] ?? {}) }
+          graphMarks[change.nodeId] = { ...change, at, source }
+          next[change.graphId] = graphMarks
+        }
+        return next
+      })
+      for (const change of diff.nodeChanges) {
+        scheduleLiveNodeClear(
+          change.graphId,
+          change.nodeId,
+          at,
+          change.kind === 'delete' ? 680 : 1080,
+        )
+      }
+    }
+    if (diff.edgeChanges.length > 0) {
+      setLiveEdgeMarks((current) => {
+        const next = { ...current }
+        for (const change of diff.edgeChanges) {
+          const graphMarks = { ...(next[change.graphId] ?? {}) }
+          graphMarks[change.edgeKey] = { ...change, at, source }
+          next[change.graphId] = graphMarks
+        }
+        return next
+      })
+      for (const change of diff.edgeChanges) {
+        scheduleLiveEdgeClear(
+          change.graphId,
+          change.edgeKey,
+          at,
+          change.kind === 'delete' ? 700 : 1020,
+        )
+      }
+    }
+    const rows = liveFeedRowsFromDiff(diff)
+    if (rows.length > 0) {
+      const batch: DrawLiveFeedBatch = {
+        id: at,
+        at,
+        source,
+        counts: diff.counts,
+        rows,
+        total: rows.length,
+      }
+      setLiveFeed((current) => [...current.slice(-2), batch])
+      scheduleLiveFeedClear(at, 5200)
+    }
+  }, [activeBoard])
+
+  useEffect(
+    () => () => {
+      for (const timer of liveTimersRef.current.values()) window.clearTimeout(timer)
+      liveTimersRef.current.clear()
+    },
+    [],
+  )
 
   // A right-click menu is transient: dismiss it on scroll, resize or Escape
   // (Escape itself is handled by the menu component) so no stale card action
@@ -1601,6 +1849,7 @@ export default function DrawApp() {
     setContextMenu(null)
     hoveredTargetRef.current = null
     loadDocument(board)
+    loadedGraphsRef.current = board.graphs
     const rootModel = resolveModel(board.startGraph) ?? startModel
     const nextExpansions = createRootExpansion(board.startGraph, rootModel.title)
     cancelViewAnimation()
@@ -1702,6 +1951,7 @@ export default function DrawApp() {
   }
 
   const handleBoardUpdated = (updated: DrawBoard) => {
+    pendingLiveSourceRef.current = 'agent'
     setBoards((current) =>
       current.map((board) => {
         if (board.id !== updated.id) return board
@@ -2048,6 +2298,63 @@ export default function DrawApp() {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   }, [])
 
+  // Another tab / agent writing the shared browser store should appear live:
+  // merge the incoming boards, keep our active board if it still exists, and
+  // let the document diff effect animate the CRUD delta.
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key !== DRAW_BOARDS_STORAGE_KEY || !event.newValue) return
+      let incoming: ReturnType<typeof readDrawBoardsStore>
+      try {
+        incoming = readDrawBoardsStore()
+      } catch {
+        return
+      }
+      if (!Array.isArray(incoming.boards) || incoming.boards.length === 0) return
+      const localActiveId = activeBoardIdRef.current
+      const localActive = boardsRef.current.find(
+        (board) => board.id === localActiveId && !board.archivedAt,
+      )
+      const keepLocal = incoming.boards.some(
+        (board) => board.id === localActiveId && !board.archivedAt,
+      )
+      const activeIncoming = incoming.boards.find((board) => board.id === localActiveId)
+      const docKey = (board: DrawBoard) =>
+        JSON.stringify({
+          title: board.title,
+          subtitle: board.subtitle,
+          description: board.description ?? '',
+          startGraph: board.startGraph,
+          phases: board.phases,
+          graphs: board.graphs,
+        })
+      const activeDocChanged = Boolean(
+        localActive &&
+          activeIncoming &&
+          docKey(localActive) !== docKey(activeIncoming),
+      )
+      if (JSON.stringify(incoming.boards) !== JSON.stringify(boardsRef.current)) {
+        if (activeDocChanged) pendingLiveSourceRef.current = 'external'
+        setBoards(incoming.boards)
+      }
+      if (!keepLocal) {
+        const replacement =
+          incoming.boards.find(
+            (board) => board.id === incoming.activeBoardId && !board.archivedAt,
+          ) ?? incoming.boards.find((board) => !board.archivedAt)
+        if (replacement && replacement.id !== localActiveId) {
+          activeBoardIdRef.current = replacement.id
+          setActiveBoardId(replacement.id)
+          syncBoardToCanvas(replacement)
+        }
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+    // Listeners read the latest board/id refs, so one subscription is enough.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   const contextMenuNode =
     contextMenu && contextMenu.boardId === activeBoard.id
       ? activeBoard.graphs[contextMenu.graphId]?.nodes.find(
@@ -2147,6 +2454,8 @@ export default function DrawApp() {
               density={density}
               cardMode={cardMode}
               nodeRuns={nodeRunsByGraph[band.graphId]}
+              liveNodes={liveNodeMarks[band.graphId]}
+              liveEdges={liveEdgeMarks[band.graphId]}
               onCardClick={stableCardClick}
               onCardFocus={stableCardFocus}
               onCardHover={stableCardHover}
@@ -2180,6 +2489,8 @@ export default function DrawApp() {
         )}
 
       </div>
+
+      <DrawLiveFeed batches={liveFeed} />
 
       {activeBoard.boundTreeId && (
         <button

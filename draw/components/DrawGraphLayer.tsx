@@ -1,6 +1,18 @@
 import { memo, useCallback, useMemo, useState, type CSSProperties } from 'react'
-import { edgePathBetween, graphGeometry } from '../graph-model'
-import type { CardDisplayMode, DrawNode, GraphModel, Rect, Vec2 } from '../types'
+import { edgePathBetween, graphGeometry, nodeRect } from '../graph-model'
+import {
+  drawEdgeKeys,
+  type DrawLiveEdgeMark,
+  type DrawLiveNodeMark,
+} from '../live-crud'
+import type {
+  CardDisplayMode,
+  DrawGraphDef,
+  DrawNode,
+  GraphModel,
+  Rect,
+  Vec2,
+} from '../types'
 import type { DrawNodeRun } from '../node-runs'
 import { DrawCard } from './DrawCard'
 
@@ -27,6 +39,10 @@ export interface GraphLayerProps {
   expandedIds?: ReadonlySet<string>
   /** Latest RUN snapshots keyed by node id for this graph. */
   nodeRuns?: Record<string, DrawNodeRun>
+  /** Transient live CRUD node marks (create/update/delete transitions). */
+  liveNodes?: Record<string, DrawLiveNodeMark>
+  /** Transient live CRUD edge marks keyed by drawEdgeKeys(). */
+  liveEdges?: Record<string, DrawLiveEdgeMark>
   onCardClick?: (expansionId: string, node: DrawNode, rect: Rect) => void
   onCardFocus?: (expansionId: string, node: DrawNode) => void
   onCardHover?: (expansionId: string, nodeId: string | null) => void
@@ -54,6 +70,8 @@ export const GraphLayer = memo(function GraphLayer({
   offsetY = 0,
   expandedIds,
   nodeRuns,
+  liveNodes,
+  liveEdges,
   onCardClick,
   onCardFocus,
   onCardHover,
@@ -73,6 +91,7 @@ export const GraphLayer = memo(function GraphLayer({
   const scale = view.scale || 1
   const scaledWidth = geometry.width * scale
   const scaledHeight = geometry.height * scale
+  const edgeKeys = useMemo(() => drawEdgeKeys(model.edges), [model.edges])
   // Edge path geometry only depends on the model + density/card mode. Hover
   // and camera updates change the hot class, not the SVG path data.
   const edges = useMemo(
@@ -88,6 +107,73 @@ export const GraphLayer = memo(function GraphLayer({
       }),
     [model, model.edges, model.nodes, density, cardMode, geometry],
   )
+  // Delete ghosts keep their pre-change coordinates for one exit transition;
+  // the live model itself has already dropped them.
+  const liveGhosts = useMemo(() => {
+    const previousGeometries = new Map<DrawGraphDef, ReturnType<typeof graphGeometry>>()
+    const previousGeometry = (graph: DrawGraphDef) => {
+      let value = previousGeometries.get(graph)
+      if (!value) {
+        value = graphGeometry(
+          {
+            nodes: graph.nodes,
+            cols: Math.max(1, ...graph.nodes.map((node) => node.col + 1)),
+            rows: Math.max(1, ...graph.nodes.map((node) => node.row + 1)),
+          },
+          density,
+          cardMode,
+        )
+        previousGeometries.set(graph, value)
+      }
+      return value
+    }
+    const ghostNodes: Array<{ mark: DrawLiveNodeMark; rect: Rect }> = []
+    if (liveNodes) {
+      for (const [nodeId, mark] of Object.entries(liveNodes)) {
+        if (mark.kind !== 'delete' || model.nodeById.has(nodeId)) continue
+        const prevGraph = mark.previousGraph
+        const rect = prevGraph
+          ? nodeRect(mark.node, previousGeometry(prevGraph))
+          : nodeRect(
+              mark.node,
+              graphGeometry(
+                {
+                  nodes: [mark.node],
+                  cols: Math.max(1, mark.node.col + 1),
+                  rows: Math.max(1, mark.node.row + 1),
+                },
+                density,
+                cardMode,
+              ),
+            )
+        ghostNodes.push({ mark, rect })
+      }
+    }
+    const ghostEdges: Array<{
+      key: string
+      mark: DrawLiveEdgeMark
+      d: string
+      optional: boolean
+    }> = []
+    if (liveEdges) {
+      const currentKeys = new Set(edgeKeys)
+      for (const [key, mark] of Object.entries(liveEdges)) {
+        if (mark.kind !== 'delete' || currentKeys.has(key)) continue
+        const prevGraph = mark.previousGraph
+        if (!prevGraph) continue
+        const from = prevGraph.nodes.find((node) => node.id === mark.from)
+        const to = prevGraph.nodes.find((node) => node.id === mark.to)
+        if (!from || !to) continue
+        ghostEdges.push({
+          key,
+          mark,
+          d: edgePathBetween(from, to, density, cardMode, previousGeometry(prevGraph)),
+          optional: mark.edge.kind === 'optional',
+        })
+      }
+    }
+    return { ghostNodes, ghostEdges }
+  }, [liveNodes, liveEdges, model, model.nodes, edgeKeys, density, cardMode])
   const layerId = expansionId ?? ROOT_LAYER_ID
   const handleCardClick = useCallback(
     (node: DrawNode, rect: Rect) => onCardClick?.(layerId, node, rect),
@@ -141,21 +227,45 @@ export const GraphLayer = memo(function GraphLayer({
           viewBox={`0 0 ${geometry.width} ${geometry.height}`}
           aria-hidden="true"
         >
-          {edges.map(({ edge, optional, d }) => {
+          {edges.map(({ edge, optional, d }, index) => {
             const hot = effectiveActiveId !== null && (edge.from === effectiveActiveId || edge.to === effectiveActiveId)
+            const edgeKey = edgeKeys[index] ?? ''
+            const rawLive = liveEdges?.[edgeKey]
+            const live = rawLive && rawLive.kind !== 'delete' ? rawLive : null
             return (
               <g
                 key={`${edge.from}-${edge.to}-${edge.index}`}
-                className={`draw-edge-group${optional ? ' is-optional' : ''}${hot ? ' is-hot' : ''}`}
+                className={`draw-edge-group${optional ? ' is-optional' : ''}${hot ? ' is-hot' : ''}${live ? ` is-live-${live.kind}` : ''}`}
+                data-edge-key={edgeKey}
               >
                 <path
-                  className={`draw-edge${optional ? ' is-optional' : ''}${hot ? ' is-hot' : ''}`}
+                  className={`draw-edge${optional ? ' is-optional' : ''}${hot ? ' is-hot' : ''}${live ? ` is-live-${live.kind}` : ''}`}
                   d={d}
+                  pathLength={live?.kind === 'create' ? 1 : undefined}
                 />
+                {live?.kind === 'update' && (
+                  <path
+                    key={`live-edge-${live.at}`}
+                    className={`draw-edge draw-edge--live-update${optional ? ' is-optional' : ''}`}
+                    d={d}
+                  />
+                )}
                 <path className="draw-edge-hit" d={d} />
               </g>
             )
           })}
+          {liveGhosts.ghostEdges.map(({ key, mark, d, optional }) => (
+            <g
+              key={`ghost-edge-${key}-${mark.at}`}
+              className={`draw-edge-group is-ghost is-live-delete${optional ? ' is-optional' : ''}`}
+              data-edge-key={key}
+            >
+              <path
+                className={`draw-edge draw-edge--live-delete${optional ? ' is-optional' : ''}`}
+                d={d}
+              />
+            </g>
+          ))}
         </svg>
 
         {model.nodes.map((node) => (
@@ -170,10 +280,25 @@ export const GraphLayer = memo(function GraphLayer({
             cardMode={cardMode}
             geometry={geometry}
             run={nodeRuns?.[node.id]}
+            live={liveNodes?.[node.id] ?? null}
             onCardClick={handleCardClick}
             onCardHover={handleCardHover}
             onCardFocus={handleCardFocus}
             onCardContextMenu={handleCardContextMenu}
+          />
+        ))}
+        {liveGhosts.ghostNodes.map(({ mark, rect }) => (
+          <DrawCard
+            key={`ghost-${mark.node.id}-${mark.at}`}
+            node={mark.node}
+            scale={scale}
+            active={false}
+            interactive={false}
+            density={density}
+            cardMode={cardMode}
+            rectOverride={rect}
+            live={mark}
+            ghost
           />
         ))}
       </div>
@@ -203,6 +328,8 @@ export const GraphLayer = memo(function GraphLayer({
     (previous.offsetY ?? 0) === (next.offsetY ?? 0) &&
     previous.expandedIds === next.expandedIds &&
     previous.nodeRuns === next.nodeRuns &&
+    previous.liveNodes === next.liveNodes &&
+    previous.liveEdges === next.liveEdges &&
     previous.onCardClick === next.onCardClick &&
     previous.onCardFocus === next.onCardFocus &&
     previous.onCardHover === next.onCardHover &&
