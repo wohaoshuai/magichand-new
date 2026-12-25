@@ -2,9 +2,13 @@
 
 /* ------------------------------------------------------------ card run state */
 
-.draw-card.is-run-queued,
 .draw-card.is-run-running {
   border-color: rgb(var(--live-rgb) / 0.36);
+}
+
+.draw-card.is-run-queued {
+  border-color: rgb(var(--warn-rgb) / 0.38);
+  background-image: linear-gradient(rgb(var(--warn-rgb) / 0.05), rgb(var(--warn-rgb) / 0.05));
 }
 
 .draw-card.is-run-error {
@@ -45,8 +49,14 @@
 }
 
 .draw-card__run-chip.is-queued {
-  color: var(--warn);
-  background: rgb(var(--warn-rgb) / 0.12);
+  color: var(--warn-ink);
+  background: rgb(var(--warn-rgb) / 0.13);
+  box-shadow: inset 0 0 0 calc(1px * var(--draw-scale)) rgb(var(--warn-rgb) / 0.22);
+}
+
+.draw-card__run-chip.is-queued i {
+  background: var(--queued-bar, var(--warn));
+  opacity: 1;
 }
 
 .draw-card__run-chip.is-running {
@@ -73,9 +83,12 @@
   color: rgb(var(--ink-rgb) / 0.42);
 }
 
-.draw-card.is-run-running .draw-card__foot-label,
-.draw-card.is-run-queued .draw-card__foot-label {
+.draw-card.is-run-running .draw-card__foot-label {
   color: var(--live);
+}
+
+.draw-card.is-run-queued .draw-card__foot-label {
+  color: var(--warn-ink);
 }
 
 .draw-card.is-run-error .draw-card__foot-label {
@@ -95,7 +108,7 @@
 }
 
 .draw-card__run-ultra.is-queued {
-  background: var(--warn);
+  background: var(--queued-bar, var(--warn));
 }
 
 .draw-card__run-ultra.is-running {
@@ -146,9 +159,18 @@
   will-change: width;
 }
 
+.draw-card__run-live.is-queued .draw-card__run-scan {
+  background: linear-gradient(
+    105deg,
+    transparent 38%,
+    rgb(var(--warn-rgb) / 0.14) 49%,
+    transparent 60%
+  );
+}
+
 .draw-card__run-live.is-queued .draw-card__run-bar {
   background: var(--queued-bar, var(--warn));
-  opacity: 0.78;
+  opacity: 0.86;
 }
 
 .draw-card__run-live.is-indeterminate .draw-card__run-bar {
@@ -506,13 +528,17 @@
   background: currentColor;
 }
 
-.draw-node-menu__status.is-running,
-.draw-node-menu__status.is-queued {
+.draw-node-menu__status.is-running {
   color: var(--live);
 }
 
 .draw-node-menu__status.is-queued {
-  color: var(--warn);
+  color: var(--warn-ink);
+}
+
+.draw-node-menu__status.is-queued i {
+  background: var(--queued-bar, var(--warn));
+  opacity: 1;
 }
 
 .draw-node-menu__status.is-error {
