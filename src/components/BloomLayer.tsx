@@ -21,7 +21,12 @@ import { latestTask } from '../lib/format'
 import { filterNodes, isNodeFilterActive, type NodeFilterState } from '../lib/node-filter'
 import { descendantCounts, foldedDescendants } from '../lib/mindmap'
 import { isPrintedNote } from '../../shared/node-kind'
-import { hoverGrowForWidth, prefersReducedMotion, type Vec2 } from '../lib/motion'
+import {
+  hoverGrowForWidth,
+  prefersReducedMotion,
+  skipsBloomEntrance,
+  type Vec2,
+} from '../lib/motion'
 import { useNewNodeIds } from '../hooks/useNewNodeIds'
 import { createBloomLayoutCache, type BloomLayoutCache } from '../lib/layout-cache'
 import { BloomLink, type LinkTone } from './BloomLink'
@@ -200,6 +205,7 @@ function BloomLayerComponent({
   if (layoutCacheRef.current === null) layoutCacheRef.current = createBloomLayoutCache()
   const newNodeIds = useNewNodeIds(nodes)
   const largeTree = nodes.length >= LARGE_TREE_SIZE
+  const skipBloom = skipsBloomEntrance(skipEntrance, nodes.length)
 
   const foldHiddenIds = useMemo(
     () =>
@@ -249,13 +255,6 @@ function BloomLayerComponent({
 
     const visibleNodes = filterActive ? filteredNodes : mountedNodes
     const nodeById = new Map(nodes.map((node) => [node.id, node]))
-    // Settled cards and links have no stagger, so neither ranking sort is needed.
-    if (largeTree) {
-      return {
-        filterIds, mountedNodes, visibleSet, visibleNodes, nodeById, origin,
-        slots, fullLayout, ranks: {}, fullRanks: {},
-      }
-    }
     const positions: Record<string, Point> = {}
     for (const node of visibleNodes) {
       const slot = slots.get(node.id)
@@ -681,7 +680,7 @@ function BloomLayerComponent({
                 rank={bloomGeometry.fullRanks[node.id] ?? 0}
                 tone={linkToneFor(node, hoveredVisible ? hoveredId : null, ancestors)}
                 quickEnter={newNodeIds.has(node.id)}
-                skipEntrance={largeTree || skipEntrance}
+                skipEntrance={skipBloom}
               />
             </g>
           )
@@ -777,7 +776,7 @@ function BloomLayerComponent({
               adding={addingId === node.id}
               current={node.id === currentId}
               quickEnter={newNodeIds.has(node.id)}
-              skipEntrance={largeTree || skipEntrance}
+              skipEntrance={skipBloom}
               deferSummary={largeTree}
               fold={
                 descendants > 0

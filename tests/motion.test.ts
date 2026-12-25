@@ -5,6 +5,7 @@ import {
   SPRING_GROW,
   archiveEase,
   bloomDelay,
+  skipsBloomEntrance,
   bloomLinkPath,
   cardEntrance,
   cardMass,
@@ -154,6 +155,9 @@ describe('bloom timing and geometry', () => {
   })
 
   it('uses the same initial load bloom for big and small trees', () => {
+    expect(skipsBloomEntrance(undefined, 500)).toBe(false)
+    expect(skipsBloomEntrance(false, 2000)).toBe(false)
+    expect(skipsBloomEntrance(true, 500)).toBe(true)
     expect(cardEntrance(0)).toEqual({
       from: 0,
       delay: 0.26,
@@ -162,6 +166,12 @@ describe('bloom timing and geometry', () => {
     })
     expect(cardEntrance(40).delay).toBeCloseTo(1.22, 6)
     expect(cardEntrance(100).delay).toBeCloseTo(1.22, 6)
+    expect(cardEntrance(500, { skipEntrance: skipsBloomEntrance(undefined, 500) })).toMatchObject({
+      from: 0,
+      delay: 1.22,
+      immediate: false,
+      quick: false,
+    })
     // Newly added cards still use the fast local bloom.
     expect(cardEntrance(12, { quickEnter: true })).toEqual({
       from: QUICK_BLOOM_START,
