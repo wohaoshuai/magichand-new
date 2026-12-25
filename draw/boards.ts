@@ -20,6 +20,12 @@ export interface DrawBoardAgentNote {
   at: string
 }
 
+/** One Magic Hand tree task auto-filed as a card on this board. */
+export interface AutoTodoRef {
+  graphId: string
+  nodeId: string
+}
+
 export interface DrawBoard extends DrawDocument {
   id: string
   createdAt: string
@@ -30,6 +36,11 @@ export interface DrawBoard extends DrawDocument {
   /** Magic Hand tree bound to this board for node RUN tasks. */
   boundTreeId?: string
   boundTreeName?: string
+  /**
+   * Ledger of tree tasks auto-filed into this board, keyed by task id.
+   * Keeps sync idempotent and preserves manual edits/removals of those cards.
+   */
+  autoTodos?: Record<string, AutoTodoRef>
   /** Latest per-node RUN state, keyed by `${graphId}:${nodeId}`. */
   runs?: Record<string, DrawNodeRun>
   lastAgent?: DrawBoardAgentNote
@@ -485,6 +496,23 @@ function sanitizeNodeRuns(raw: unknown): Record<string, DrawNodeRun> | undefined
   return count > 0 ? runs : undefined
 }
 
+function sanitizeAutoTodos(raw: unknown): Record<string, AutoTodoRef> | undefined {
+  if (!isRecord(raw)) return undefined
+  const autoTodos: Record<string, AutoTodoRef> = {}
+  let count = 0
+  for (const [taskId, value] of Object.entries(raw)) {
+    if (count >= 1000) break
+    const key = asText(taskId, 80)
+    if (!key || !isRecord(value)) continue
+    const graphId = sanitizeGraphId(asText(value.graphId, 60))
+    const nodeId = asText(value.nodeId, 80)
+    if (!graphId || !nodeId) continue
+    autoTodos[key] = { graphId, nodeId }
+    count += 1
+  }
+  return count > 0 ? autoTodos : undefined
+}
+
 function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocument): DrawBoard | null {
   const document = normalizeGraphDocument(raw, fallback)
   if (!document) return null
@@ -508,6 +536,7 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
       ? raw.boundTreeId.trim().slice(0, 80)
       : undefined
   const boundTreeName = boundTreeId ? asText(raw.boundTreeName, 120) || '未命名 Tree' : undefined
+  const autoTodos = sanitizeAutoTodos(raw.autoTodos)
   const runs = sanitizeNodeRuns(raw.runs)
   return {
     ...document,
@@ -520,6 +549,7 @@ function sanitizeBoardMetadata(raw: Record<string, unknown>, fallback: DrawDocum
       : {}),
     ...(boundTreeId ? { boundTreeId } : {}),
     ...(boundTreeName ? { boundTreeName } : {}),
+    ...(autoTodos ? { autoTodos } : {}),
     ...(runs ? { runs } : {}),
     ...(lastAgent ? { lastAgent } : {}),
     ...(archivedAt ? { archivedAt } : {}),

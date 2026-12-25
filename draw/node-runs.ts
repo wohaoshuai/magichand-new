@@ -9,6 +9,12 @@ import type {
 import type { DrawBoard } from './boards'
 import type { DrawGraphDef, DrawNode } from './types'
 
+/**
+ * Every task started from a draw card opens its prompt with this sentence.
+ * Tree → draw auto filing uses it to avoid adding those tasks a second time.
+ */
+export const DRAW_NODE_RUN_PROMPT_PREFIX = '这是来自 Magic Hand Draw 的一个节点任务。'
+
 /** Persisted per-node RUN state keyed by `${graphId}:${nodeId}`. */
 export interface DrawNodeRun {
   taskId: string
@@ -115,7 +121,7 @@ export function buildNodeRunPrompt(
   const graph: DrawGraphDef | undefined = board.graphs[graphId]
   const phase = board.phases.find((item) => item.id === node.phase)
   const lines: string[] = []
-  lines.push('这是来自 Magic Hand Draw 的一个节点任务。请直接执行该节点描述的工作，而不是修改图表结构。')
+  lines.push(`${DRAW_NODE_RUN_PROMPT_PREFIX}请直接执行该节点描述的工作，而不是修改图表结构。`)
   lines.push('')
   lines.push(`图表：${board.title}`)
   lines.push(`图：${graph?.title ?? graphId}`)

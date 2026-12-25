@@ -125,8 +125,9 @@ DrawBoardsStore { version: 1, boards: DrawBoard[], activeBoardId: string }
   `inputs/outputs/...` are optional contract fields shown in Focus detail.
 - `archivedAt` hides a board from the active switcher; at least one active board must remain.
 - Board metadata may also include `boundTreeId` / `boundTreeName` (the Magic Hand tree bound for
-  node RUN) and `runs` (per-node `{ taskId, status, ... }` keyed by `graphId:nodeId`). CRUD and
-  validation preserve these fields as metadata; they are not part of `DrawDocument`.
+  node RUN), `runs` (per-node `{ taskId, status, ... }` keyed by `graphId:nodeId`), and
+  `autoTodos` (tree task id → `{ graphId, nodeId }` ledger for auto-filed P0–P2 tree tasks). CRUD
+  and validation preserve these fields as metadata; they are not part of `DrawDocument`.
 
 ## Fast workflow
 

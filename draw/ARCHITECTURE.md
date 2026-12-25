@@ -92,11 +92,14 @@ phases[], graphs }`; each graph is `{ title, subtitle?, nodes[], edges[] }`.
   progress), each injected once into browser stores when its id is missing; keep them project
   documentation only and keep `data/default-document.ts` empty.
 - A board may bind one Magic Hand tree (`boundTreeId`, `boundTreeName`) and persist per-node run
-  snapshots (`runs`, keyed by `graphId:nodeId` with the Magic Hand `taskId`). These are board
-  metadata, not graph content: keep them preserved through normalization/agent edits, and keep
-  node RUN prompts free of `magic-graph` edit instructions. Live task state comes from the shared
-  `/api/events?delta=1` stream plus `/api/state` fallback; a bound tree runs independent tasks per
-  node, without touching the Magic Hand forest view.
+  snapshots (`runs`, keyed by `graphId:nodeId` with the Magic Hand `taskId`). Bound P0–P2 boards
+  also auto-file newly created tree tasks into their matching P0/P1/P2 graph (`tree-todo-sync.ts`,
+  ledged in `autoTodos` metadata keyed by task id so syncing is idempotent, survives reloads, and
+  never resurrects cards the user removed). These are board metadata, not graph content: keep them
+  preserved through normalization/agent edits, and keep node RUN prompts free of `magic-graph` edit
+  instructions. Live task state comes from the shared `/api/events?delta=1` stream plus
+  `/api/state` fallback; a bound tree runs independent tasks per node, without touching the Magic
+  Hand forest view.
 - Agent file CRUD goes through [`AGENTS.md`](AGENTS.md) and `npm run draw:crud -- ...`; the CLI
   operates only on explicit local/untracked JSON paths and reuses the board normalization rules
   in `boards.ts` for validation (`validate --fix`).

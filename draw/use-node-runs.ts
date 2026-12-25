@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ForestState, ForestStateDelta, TaskNode } from '../shared/types'
 import {
   drawNodeRunFromTask,
@@ -10,14 +10,19 @@ import {
 /**
  * One shared SSE subscription + lazy poll fallback for every /draw node RUN.
  * Keeps only tracked tasks in memory so a large Magic Hand forest never
- * re-renders or bloats the draw canvas.
+ * re-renders or bloats the draw canvas. Bound trees additionally stream their
+ * task nodes so new tree todos can be auto-filed into the bound board.
  */
-export function useDrawRunTracker(trackedTaskIds: string[]) {
+export function useDrawRunTracker(trackedTaskIds: string[], boundTreeIds: string[] = []) {
   const [snapshots, setSnapshots] = useState<Record<string, DrawNodeRun>>({})
   const snapshotsRef = useRef(snapshots)
   snapshotsRef.current = snapshots
   const trackedRef = useRef<Set<string>>(new Set(trackedTaskIds))
   trackedRef.current = new Set(trackedTaskIds)
+  const boundTreesRef = useRef<Set<string>>(new Set(boundTreeIds))
+  boundTreesRef.current = new Set(boundTreeIds)
+  const boundTreeKey = boundTreeIds.join('\n')
+  const [treeNodes, setTreeNodes] = useState<Record<string, TaskNode>>({})
 
   const ingestNodes = useCallback((nodes: TaskNode[], includeUntracked = false) => {
     if (!Array.isArray(nodes) || nodes.length === 0) return
@@ -44,8 +49,34 @@ export function useDrawRunTracker(trackedTaskIds: string[]) {
     [ingestNodes],
   )
 
+  const ingestTreeNodes = useCallback((nodes: TaskNode[]) => {
+    if (!Array.isArray(nodes) || nodes.length === 0) return
+    if (boundTreesRef.current.size === 0) return
+    setTreeNodes((previous) => {
+      let next: Record<string, TaskNode> | null = null
+      for (const node of nodes) {
+        if (!node?.id || !boundTreesRef.current.has(node.sessionId)) continue
+        // Keep the first-seen snapshot: auto filing only needs newly created
+        // tasks, and run tracking owns live status updates for existing ones.
+        if (node.id in previous) continue
+        next ??= { ...previous }
+        next[node.id] = node
+      }
+      return next ?? previous
+    })
+  }, [])
+
   const markRemoved = useCallback((ids: string[] | undefined) => {
     if (!Array.isArray(ids) || ids.length === 0) return
+    setTreeNodes((previous) => {
+      let next: Record<string, TaskNode> | null = null
+      for (const id of ids) {
+        if (!(id in previous)) continue
+        next ??= { ...previous }
+        delete next[id]
+      }
+      return next ?? previous
+    })
     setSnapshots((previous) => {
       let next: Record<string, DrawNodeRun> | null = null
       for (const id of ids) {
@@ -67,9 +98,11 @@ export function useDrawRunTracker(trackedTaskIds: string[]) {
   const applyState = useCallback(
     (state: ForestState | null | undefined) => {
       if (!state) return
-      ingestNodes(state.nodes ?? [])
+      const nodes = state.nodes ?? []
+      ingestNodes(nodes)
+      ingestTreeNodes(nodes)
     },
-    [ingestNodes],
+    [ingestNodes, ingestTreeNodes],
   )
 
   useEffect(() => {
@@ -121,7 +154,10 @@ export function useDrawRunTracker(trackedTaskIds: string[]) {
           try {
             const delta = JSON.parse((event as MessageEvent).data) as ForestStateDelta
             if (disposed) return
-            if (delta.nodes?.length) ingestNodes(delta.nodes)
+            if (delta.nodes?.length) {
+              ingestNodes(delta.nodes)
+              ingestTreeNodes(delta.nodes)
+            }
             if (delta.removedNodeIds?.length) markRemoved(delta.removedNodeIds)
           } catch {
             // Ignore malformed deltas.
@@ -147,7 +183,9 @@ export function useDrawRunTracker(trackedTaskIds: string[]) {
       window.clearInterval(watchdog)
       source?.close()
     }
-  }, [applyState, ingestNodes, markRemoved])
+  }, [applyState, ingestNodes, ingestTreeNodes, markRemoved, boundTreeKey])
 
-  return { snapshots, ingestTask }
+  const treeTasks = useMemo(() => Object.values(treeNodes), [treeNodes])
+
+  return { snapshots, ingestTask, treeTasks }
 }
