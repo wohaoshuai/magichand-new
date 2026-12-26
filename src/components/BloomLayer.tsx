@@ -22,6 +22,7 @@ import { filterNodes, isNodeFilterActive, type NodeFilterState } from '../lib/no
 import { descendantCounts, foldedDescendants } from '../lib/mindmap'
 import { isPrintedNote } from '../../shared/node-kind'
 import {
+  compressBloomRanks,
   hoverGrowForWidth,
   prefersReducedMotion,
   skipsBloomEntrance,
@@ -261,7 +262,10 @@ function BloomLayerComponent({
       const slot = slots.get(node.id)
       if (slot) positions[node.id] = { x: slot.x, y: slot.y }
     }
-    const ranks = rankNodesByDistance(visibleNodes, positions, origin)
+    const ranks = compressBloomRanks(
+      rankNodesByDistance(visibleNodes, positions, origin),
+      nodes.length,
+    )
 
     const fullPositions: Record<string, Point> = {}
     for (const node of mountedNodes) {
@@ -272,7 +276,10 @@ function BloomLayerComponent({
         y: sessionY + placement.y * scale,
       }
     }
-    const fullRanks = rankNodesByDistance(mountedNodes, fullPositions, origin)
+    const fullRanks = compressBloomRanks(
+      rankNodesByDistance(mountedNodes, fullPositions, origin),
+      nodes.length,
+    )
 
     return {
       filterIds,

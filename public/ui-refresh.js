@@ -1,6 +1,7 @@
 // Production only. Vite's development server already handles hot updates.
 ;(() => {
-  const assets = html => [...html.matchAll(/(?:src|href)="(\/assets\/index-[\w-]+\.(?:js|css))"/g)]
+  // Vite entry assets have changed names over time (index/main/theme/bootstrap).
+  const assets = html => [...html.matchAll(/(?:src|href)="(\/assets\/[^\"]+\.(?:js|css))"/g)]
     .map(match => match[1]).sort().join('|')
   const current = assets(document.head.innerHTML)
   if (!current.includes('.js')) return

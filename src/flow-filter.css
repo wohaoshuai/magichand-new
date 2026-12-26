@@ -157,13 +157,14 @@
 
 /* Cards stay mounted in a wrapper matching their slot box (plus a small bleed
    for hover growth/buttons). Filtering slides active cards to the compact
-   layout while the remaining cards fade in place. `content-visibility: auto`
-   skips painting offscreen cards on large trees while keeping their layout
-   geometry for keyboard navigation and Activity locate. */
+   layout while the remaining cards fade in place. Do not add
+   `content-visibility: auto` here: on large trees it can leave cards that are
+   moved by focus/filter animations unpainted or stop deferred summaries from
+   observing, producing blank cards. Offscreen work is bounded by deferred
+   summaries and viewport animation pausing instead. */
 .bloom-node {
   position: absolute;
   opacity: 1;
-  content-visibility: auto;
   transition: opacity 0.26s ease var(--flow-node-delay, 0ms);
 }
 

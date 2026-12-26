@@ -44,7 +44,7 @@ exponential friction (disabled under `prefers-reduced-motion`).
 
 The real component data lives **outside** this repo in the private skill repo
 [`wohaoshuai/ui-component-skill`](https://github.com/wohaoshuai/ui-component-skill)
-(local checkout at `/home/contact/heyemmett/ui-component-skill`):
+(use a local checkout of that repo):
 
 - `components/<id>/meta.json`, `preview.html`, `preview.css` — live component demos
 - `tokens.css` — Magic Hand light/dark tokens used by previews

@@ -5,6 +5,7 @@ import {
   SPRING_GROW,
   archiveEase,
   bloomDelay,
+  compressBloomRanks,
   skipsBloomEntrance,
   bloomLinkPath,
   cardEntrance,
@@ -152,6 +153,17 @@ describe('bloom timing and geometry', () => {
       immediate: true,
       quick: false,
     })
+  })
+
+  it('compresses large-tree stagger ranks so cards do not sit blank for the max delay', () => {
+    const ranks = Object.fromEntries(Array.from({ length: 500 }, (_, index) => [`n${index}`, index]))
+    const compressed = compressBloomRanks(ranks, 500)
+    expect(compressed.n0).toBe(0)
+    expect(Math.max(...Object.values(compressed))).toBe(12)
+    expect(cardEntrance(compressed.n499).delay).toBeLessThanOrEqual(0.56)
+    expect(cardEntrance(compressed.n10).delay).toBeLessThan(cardEntrance(compressed.n400).delay)
+    // Small trees keep their existing distance-order ranks unchanged.
+    expect(compressBloomRanks({ a: 0, b: 3 }, 2)).toEqual({ a: 0, b: 3 })
   })
 
   it('uses the same initial load bloom for big and small trees', () => {

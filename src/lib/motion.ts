@@ -85,6 +85,32 @@ export function skipsBloomEntrance(skipEntrance: boolean | undefined, _nodeCount
   return skipEntrance === true
 }
 
+/**
+ * Rank-based stagger is capped at 40 steps in `bloomDelay`, so on large trees
+ * every node past rank 40 would otherwise wait the full 1.22s before starting
+ * and the canvas would stay mostly blank. Compress large-tree ranks into a
+ * short range so all cards begin within roughly the same window as a small
+ * tree while keeping their distance-order stagger.
+ */
+export const LARGE_TREE_BLOOM_STEPS = 12
+
+export function compressBloomRanks(
+  ranks: Record<string, number>,
+  nodeCount: number,
+): Record<string, number> {
+  if (nodeCount <= 40) return ranks
+  const maxRank = Math.max(1, nodeCount - 1)
+  const compressed: Record<string, number> = {}
+  for (const [id, rank] of Object.entries(ranks)) {
+    const normalized = Math.max(0, rank) / maxRank
+    compressed[id] = Math.min(
+      LARGE_TREE_BLOOM_STEPS,
+      Math.max(0, Math.round(normalized * LARGE_TREE_BLOOM_STEPS)),
+    )
+  }
+  return compressed
+}
+
 export const growForWidth = (width: number): number => Math.max(1.12, 196 / width)
 /** Shared cap so small and large trees use the same hover zoom scale. */
 export const HOVER_GROW_MAX = 1.06
