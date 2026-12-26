@@ -16,3 +16,21 @@
   -webkit-tap-highlight-color: transparent;
 }
 
+/* The draw surface is a touch-first canvas: UI text is not selectable by
+   default (so taps/long-presses never turn into text selection). Editable
+   fields remain selectable so typing, pasting and IME composition still work. */
+.draw-app,
+.draw-app * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
+.draw-app input,
+.draw-app textarea,
+.draw-app [contenteditable="true"],
+.draw-app [contenteditable="true"] * {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+

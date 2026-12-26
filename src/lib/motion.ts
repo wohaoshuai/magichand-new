@@ -77,6 +77,14 @@ export function cardEntrance(
   }
 }
 
+/**
+ * Loading bloom cadence is identical for big and small trees; only direct
+ * locate navigation (and explicit skipEntrance callers) paints cards settled.
+ */
+export function skipsBloomEntrance(skipEntrance: boolean | undefined, _nodeCount: number): boolean {
+  return skipEntrance === true
+}
+
 export const growForWidth = (width: number): number => Math.max(1.12, 196 / width)
 /** Shared cap so small and large trees use the same hover zoom scale. */
 export const HOVER_GROW_MAX = 1.06

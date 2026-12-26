@@ -1,5 +1,5 @@
 import type {
-  CardDisplayMode, DrawDocument, DrawEdge, DrawGraphDef, DrawNode, DrawPhase, EdgeModel, GraphModel,
+  CardDisplayMode, DrawDocument, DrawEdge, DrawGraphDef, DrawNode, DrawPhase, EdgeModel, GraphModel, Rect,
 } from './types'
 import { defaultDrawDocument } from './data/default-document'
 import { clampCardDensity } from './density'
@@ -231,8 +231,15 @@ export function edgePathBetween(
     )
   const a = nodeRect(from, geo)
   const b = nodeRect(to, geo)
+  return edgePathFromRects(a, b, from.col === to.col)
+}
 
-  if (from.col === to.col) {
+/**
+ * Edge path between two explicit card rectangles. Used by reorg animations to
+ * interpolate edges frame by frame while cards glide to their new grid cells.
+ */
+export function edgePathFromRects(a: Rect, b: Rect, vertical: boolean): string {
+  if (vertical) {
     const sx = a.left + a.width / 2
     const sy = a.top + a.height
     const tx = b.left + b.width / 2

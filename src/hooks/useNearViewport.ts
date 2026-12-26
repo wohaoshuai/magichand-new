@@ -21,12 +21,21 @@ export function observeCard(element: Element, notify: (visible: boolean) => void
   }
 }
 
-/** Local updates only: camera movement must not reconcile the entire layer. */
-export function useNearViewport(ref: RefObject<Element | null>, enabled: boolean) {
+/**
+ * Local updates only: camera movement must not reconcile the entire layer.
+ * `refreshKey` changes when a filter/subtree focus compacts the layout; cards
+ * can move into view while their `content-visibility: auto` wrapper is skipped,
+ * so re-observe to avoid leaving the newly visible card's summary blank.
+ */
+export function useNearViewport(
+  ref: RefObject<Element | null>,
+  enabled: boolean,
+  refreshKey?: string | number,
+) {
   const [near, setNear] = useState(false)
   const observe = enabled && typeof IntersectionObserver !== 'undefined'
   useEffect(() => {
     if (observe && ref.current) return observeCard(ref.current, setNear)
-  }, [observe, ref])
+  }, [observe, ref, refreshKey])
   return !observe || near
 }
