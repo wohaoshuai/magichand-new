@@ -79,10 +79,27 @@ interface BloomGeometry {
 type Point = { x: number; y: number }
 
 const EMPTY_IDS = new Set<string>()
+
+/** True when an element's rect is inside the viewport plus a screen margin. */
+function isNearViewportRect(rect: DOMRect, margin: number): boolean {
+  return (
+    rect.width > 0 &&
+    rect.right >= -margin &&
+    rect.bottom >= -margin &&
+    rect.left <= window.innerWidth + margin &&
+    rect.top <= window.innerHeight + margin
+  )
+}
 const EMPTY_COUNTS = new Map<string, number>()
 const STILL_RELAX: RelaxTarget = { dx: 0, dy: 0, grow: 1 }
 /** Keep hover avoidance local on very large trees instead of moving every card. */
 const MAX_HOVER_NEIGHBORS = 24
+// Bound simultaneous springs and compositor layers independently of filter size.
+const LARGE_TREE_SIZE = 200
+// On large trees only the closest rank band plays the entrance bloom; the
+// rest render settled immediately, avoiding hundreds of WAAPI animations /
+// compositor layers during first paint.
+const LARGE_TREE_BLOOM_RANK_LIMIT = 2
 /** Brief leave grace so tiny cursor jitter does not cancel/restart hover springs. */
 const HOVER_LEAVE_BUFFER_MS = 120
 const NODE_STAGGER_MS = 14
@@ -125,6 +142,8 @@ const MemoTaskCard = memo(
     previous.current === next.current &&
     previous.quickEnter === next.quickEnter &&
     previous.skipEntrance === next.skipEntrance &&
+    previous.deferSummary === next.deferSummary &&
+    previous.summaryRefreshKey === next.summaryRefreshKey &&
     previous.fold?.folded === next.fold?.folded &&
     previous.fold?.count === next.fold?.count &&
     previous.fold?.pinned === next.fold?.pinned &&
@@ -202,8 +221,8 @@ function BloomLayerComponent({
   const layoutCacheRef = useRef<BloomLayoutCache | null>(null)
   if (layoutCacheRef.current === null) layoutCacheRef.current = createBloomLayoutCache()
   const newNodeIds = useNewNodeIds(nodes)
+  const largeTree = nodes.length >= LARGE_TREE_SIZE
   const skipBloom = skipsBloomEntrance(skipEntrance, nodes.length)
-
   const foldHiddenIds = useMemo(
     () =>
       foldsEnabled && foldedIds.size > 0
@@ -213,10 +232,11 @@ function BloomLayerComponent({
   )
 
   /**
-   * Filtered Flow view keeps every card mounted: active/new cards slide into
-   * the compact layout while the rest fade away in place. Keeping the hidden
-   * cards in the DOM means focusing a subtree or toggling a filter back on can
-   * expand them smoothly without replaying their original entrance bloom.
+   * Small/medium trees keep every card mounted while filtering so hidden cards
+   * fade in place. Large trees mount only the filtered subtree: keeping 200+
+   * hidden cards plus their summaries in the DOM made focus transitions and
+   * clears janky, while the retained subtree cards still glide to the compact
+   * layout and links still reveal.
    */
   const bloomGeometry = useMemo<BloomGeometry>(() => {
     const filterActive = isNodeFilterActive(filter)
@@ -230,7 +250,7 @@ function BloomLayerComponent({
       ? cache.get(filteredNodes, density, cardSize)
       : null
     const mountedNodes = filterActive
-      ? nodes
+      ? (largeTree ? filteredNodes : nodes)
       : nodes.filter((node) => !foldHiddenIds.has(node.id))
     const visibleSet = filterIds ?? new Set(mountedNodes.map((node) => node.id))
     const origin = { x: sessionX + sessionPillWidth + 2, y: sessionY }
@@ -295,12 +315,58 @@ function BloomLayerComponent({
     filter,
     filterNow,
     filterTimeZone,
+    largeTree,
     nodes,
     scale,
     sessionPillWidth,
     sessionX,
     sessionY,
   ])
+
+  // Large-tree filter/focus changes unmount and remount cards. Remember every
+  // node that has already appeared in this layer so a focus clear never replays
+  // the initial entrance bloom (only retained cards glide back to full slots).
+  const seenNodeIdsRef = useRef(new Set<string>())
+  const seenIds = seenNodeIdsRef.current
+  const currentIds = bloomGeometry.mountedNodes.map((node) => node.id)
+  const newlyMountedIds = new Set(currentIds.filter((id) => !seenIds.has(id)))
+  useEffect(() => {
+    for (const node of nodes) seenIds.add(node.id)
+  }, [nodes, seenIds])
+  const skipNodeBloom = (nodeId: string): boolean => {
+    if (skipBloom) return true
+    if (!largeTree) return false
+    if (newNodeIds.has(nodeId)) return false
+    if (!newlyMountedIds.has(nodeId)) return true
+    return (bloomGeometry.fullRanks[nodeId] ?? 0) > LARGE_TREE_BLOOM_RANK_LIMIT
+  }
+  // Per-path SVG stroke animations are expensive on large trees; links render
+  // at full length immediately on initial load. Newly added-node links still
+  // get their fast local entrance.
+  const skipLinkBloom = (nodeId: string): boolean =>
+    skipBloom || (largeTree && !newNodeIds.has(nodeId))
+
+  // While a large-tree filter/focus is active every mounted card renders its
+  // summary immediately (no blank summaries while cards glide). Clearing a
+  // filter briefly keeps all remounted cards' summaries too, then returns to
+  // viewport-deferred summaries once the camera settles.
+  const [clearingFilter, setClearingFilter] = useState(false)
+  const previousFilterIdsRef = useRef<Set<string> | null>(null)
+  const filterActiveNow = bloomGeometry.filterIds !== null
+  useLayoutEffect(() => {
+    const previous = previousFilterIdsRef.current
+    previousFilterIdsRef.current = bloomGeometry.filterIds
+    if (!largeTree) return
+    if (filterActiveNow) {
+      setClearingFilter(false)
+      return
+    }
+    if (previous !== null) {
+      setClearingFilter(true)
+      const timer = window.setTimeout(() => setClearingFilter(false), 1200)
+      return () => window.clearTimeout(timer)
+    }
+  }, [bloomGeometry.filterIds, filterActiveNow, largeTree])
 
   // Large trees keep the same load bloom as smaller trees; only hover growth
   // is subtler on dense maps.
@@ -314,6 +380,10 @@ function BloomLayerComponent({
   const linkLayoutKey = bloomGeometry.filterIds
     ? `${[...bloomGeometry.filterIds].join('|')}@${scale}`
     : `all@${scale}`
+
+  // Density/text-scale/card-size changes also move cards across the viewport,
+  // so re-observe deferred summaries for any layout change, not just filters.
+  const summaryRefreshKey = `${linkLayoutKey}|${density}|${cardSize.minWidth}-${cardSize.maxWidth}-${cardSize.minHeight}-${cardSize.maxHeight}|${nodes.length}`
 
   useLayoutEffect(() => {
     const svg = linksSvgRef.current
@@ -426,6 +496,8 @@ function BloomLayerComponent({
       if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue
       const element = nodeRefs.current.get(node.id)
       if (!element) continue
+      // Offscreen cards snap; only viewport-near cards need the glide animation.
+      if (!isNearViewportRect(element.getBoundingClientRect(), 480)) continue
       const hidden =
         bloomGeometry.filterIds !== null && !bloomGeometry.visibleSet.has(node.id)
       const delay = nodeDelayMs(bloomGeometry, node.id, hidden)
@@ -663,7 +735,7 @@ function BloomLayerComponent({
                 rank={bloomGeometry.fullRanks[node.id] ?? 0}
                 tone={linkToneFor(node, hoveredVisible ? hoveredId : null, ancestors)}
                 quickEnter={newNodeIds.has(node.id)}
-                skipEntrance={skipBloom}
+                skipEntrance={skipLinkBloom(node.id)}
               />
             </g>
           )
@@ -759,7 +831,9 @@ function BloomLayerComponent({
               adding={addingId === node.id}
               current={node.id === currentId}
               quickEnter={newNodeIds.has(node.id)}
-              skipEntrance={skipBloom}
+              skipEntrance={skipNodeBloom(node.id)}
+              deferSummary={largeTree && bloomGeometry.filterIds === null && !clearingFilter}
+              summaryRefreshKey={summaryRefreshKey}
               fold={
                 descendants > 0
                   ? {

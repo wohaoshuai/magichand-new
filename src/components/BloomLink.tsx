@@ -26,7 +26,7 @@ interface BloomLinkProps {
 const BLOOM_DURATION_MS = 1000
 const QUICK_BLOOM_DURATION_MS = 420
 /** Enough samples for a smooth spring on the SVG stroke without heavy keyframe objects. */
-const LINK_BLOOM_STEPS = 24
+const LINK_BLOOM_STEPS = 12
 
 /**
  * Bloom links grow from their parent while the entrance spring runs and snap
@@ -107,7 +107,8 @@ function BloomLinkComponent({
     animationRef.current = animation
     animation.onfinish = () => {
       if (animationRef.current !== animation) return
-      animationRef.current = null
+      // finish() cancels and clears the finished WAAPI animation; without the
+      // cancel, hundreds of finished paths would keep animation fill styles.
       finish()
     }
     return () => {

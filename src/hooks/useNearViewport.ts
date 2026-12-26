@@ -1,4 +1,4 @@
-import { useEffect, useState, type RefObject } from 'react'
+import { useEffect, useRef, useState, type RefObject } from 'react'
 
 // One observer for all Flow cards, including during overlapping tree switches.
 // Watch the full-size anchor, not the zero-size positioned .bloom-node.
@@ -33,9 +33,16 @@ export function useNearViewport(
   refreshKey?: string | number,
 ) {
   const [near, setNear] = useState(false)
-  const observe = enabled && typeof IntersectionObserver !== 'undefined'
+  const supported = typeof IntersectionObserver !== 'undefined'
+  // Keep observing once deferral has been used, even while `enabled` forces
+  // summaries immediately. That way `near` is already accurate when deferred
+  // rendering resumes (for example after a focus transition settles). Trees
+  // that never defer summaries skip the observer entirely.
+  const everObservedRef = useRef(false)
+  if (enabled) everObservedRef.current = true
+  const shouldObserve = supported && everObservedRef.current
   useEffect(() => {
-    if (observe && ref.current) return observeCard(ref.current, setNear)
-  }, [observe, ref, refreshKey])
-  return !observe || near
+    if (shouldObserve && ref.current) return observeCard(ref.current, setNear)
+  }, [shouldObserve, ref, refreshKey])
+  return !enabled || !supported || near
 }

@@ -16,7 +16,7 @@ interface BloomEntranceOptions {
 
 /** SPRING_BLOOM settles by ~0.94s; 1s leaves a tiny ease-out tail. */
 const BLOOM_DURATION_MS = 1000
-const BLOOM_STEPS = 48
+const BLOOM_STEPS = 24
 /** Newly added cards replay the same source-to-slot bloom with a faster spring. */
 const QUICK_BLOOM_DURATION_MS = 420
 const QUICK_BLOOM_STEPS = 32
