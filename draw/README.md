@@ -25,10 +25,6 @@ graph maps to one Magic Hand tree through the existing `/api/sessions`, `/api/ta
 | `components/DrawFocusOverlay.tsx` | Focus detail dialog and focus rail (`styles/focus.css`) |
 | `boards.ts`, `graph-agent.ts` | Prompt-editable graph board model, validation/localStorage, `magic-graph` prompt/parse, and the client that edits a graph through the existing Magic Hand Agent API |
 | `components/DrawGraphComposer.tsx` | Bottom Magic Hand-style prompt composer: graph switcher, new graph (`+`), reset built-in, Agent status and graph prompt input (`styles/graph-composer.css`) |
-| `node-runs.ts`, `use-node-runs.ts` | Board↔Tree binding model, node RUN prompt builder/task API, live SSE/poll task snapshots and progress helpers |
-| `live-crud.ts`, `components/DrawLiveFeed.tsx` | Document diff → node/edge CRUD events, transient transition marks and the compact live delta feed (`styles/live-crud.css`) |
-| `tidy-layout.ts`, `reorg-motion.ts`, `../scripts/draw-tidy.ts` | Dynamic board tidy layout (grid/layered auto-layout), reorg easing/motion constants and the `npm run draw:tidy` CLI |
-| `components/DrawTreeBindModal.tsx`, `components/DrawNodeMenu.tsx`, `long-press.ts` | Tree binding/selection modal, glass right-click / mobile long-press node menu and gesture thresholds (`styles/node-run.css`) |
 | `layer-scene.ts` | Pure tree layout/camera helpers for expanded layers |
 | `draw.css`, `styles/*.css` | `draw.css` imports per-surface partials; edit only your surface partial |
 | `bootstrap.tsx`, `draw.html` | Dedicated Vite HTML entry for `/draw` — not imported by the main app bundle |
@@ -260,41 +256,14 @@ See [`ARCHITECTURE.md`](ARCHITECTURE.md) for the component ownership map and par
 > guide (`npm run draw:crud -- ...` and `batch`), validation rules, data policy and the
 > reproducible `npm run draw:crud:bench` benchmark.
 
-Graphs are edited in the browser with the `编辑图表` prompt composer; user boards live in
+Graphs are edited in the browser with the `编辑图表` prompt composer; boards live in
 `localStorage` and are never bundled into the repository.
 
 - `data/default-document.ts` defines only the generic empty starting board (`title`, `phases`,
   one empty `graphs.flow`). There are no seeded user graphs, tables, workflows, or optimization
-  lists in the default document.
-- `data/ui-kit-summary.ts` contains the curated **built-in project boards** `UIkit · 设计、体验与
-  进展` (id `builtin_uikit_summary`) documenting the UIkit design language and UILab progress, and
-  `UILab · P0–P2 Todo 建议` (id `builtin_uilab_todo`) with suggested P0–P2 UILab todos and
-  acceptance criteria. `data/draw-architecture.ts` contains the third curated board
-  `Draw · 总览、架构与进展` (id `builtin_draw_architecture`) summarising Draw's overall
-  architecture, capabilities and recent work. `readDrawBoardsStore()` appends each board once to a
-  browser store when its id is missing, without removing or overwriting existing user boards; the
-  newest injected
-  board opens on first load, after which the stored active choice is honored. Once injected each
-  behaves like any other board (can be archived, prompt-edited, and its stored copy is preserved;
-  it is not re-injected or reset). Fresh/corrupt stores start with the newest built-in board
-  active plus one empty `新图表` board.
-- User boards are created/edited by the prompt agent and persisted to the server filesystem at
-  `.magichand/draw-boards.json` (`GET/PUT /api/draw/boards`, revisioned optimistic concurrency);
-  `localStorage['magichand.draw-boards.v1']` stays the instant cache/offline fallback. The first
-  browser uploads existing local boards when the file is missing; devices poll the file revision
-  every ~2s as a safety net (per-board merge on conflicts). `activeBoardId` is a per-device
-  preference; existing user boards are preserved across reloads.
-- **Cross-device realtime messages**: every successful PUT publishes one event on the existing
-  `/api/events` SSE route via `?channel=draw-boards&since=<revision>` (same auth gate and proxy
-  buffering-off location as Magic Hand events). Events carry `{ kind, seq, revision, at, actorId,
-  changes, boards, removedBoardIds }`: `seq == revision` stays monotonic across restarts,
-  `boards` holds snapshots of only the created/updated boards, and `changes` lists board plus
-  per-node/edge/graph CRUD deltas computed with `draw/live-crud.ts`. Clients patch the store
-  incrementally, skip their own `actorId` echo, and reuse the existing live-crud diff/transition
-  (`NEW`/`UPD`/`DEL` cards + edges + `LIVE` feed `SYNC`). A reconnect replays missed events from
-  the server's bounded in-memory history; if the gap is too old or the server restarted, the
-  server sends a `resync` event and the client pulls the full snapshot and diffs it. Same-browser
-  tabs still use the `storage` event.
+  lists in the repo.
+- User boards are created/edited by the prompt agent and stored in
+  `localStorage['magichand.draw-boards.v1']`; existing user boards are preserved across reloads.
 - `node.graph` (string) points to another graph id in the same board; the card becomes a workflow
   card that expands that graph. Without `node.graph`, a card with `points` expands a bullet-card
   layer; otherwise the renderer synthesizes detail layers from `inputs`/`outputs`/`rules`/`gates`/
@@ -307,24 +276,9 @@ Graphs are edited in the browser with the `编辑图表` prompt composer; user b
   rendered as detail lists in the focus dialog on leaf cards; empty lists are omitted. Info cards
   prefer plain `points` bullet lists.
 
-## Tree binding & node RUN
-
-- **Bind any graph board to a Magic Hand tree**: click the bottom-left tree pill (or run an unbound node) to open the binding modal, choose any active tree and confirm. The binding (`boundTreeId` / `boundTreeName`) is saved with the board (synced to the server file, cached in `localStorage`); after binding the tree name stays visible in the bottom-left pill (with a live count while nodes are running). Click the pill to change or unbind the tree.
-- **Run any node**: right-click a card on desktop, or **long-press a card (~480 ms) on touch/pen/mobile**, to open the glass node menu and click **Run task**; `⌘Enter / Ctrl+Enter` also runs the focused, hovered, or Focus-detail node (Cmd+R is avoided because browsers reserve it for reload). While holding a card it shows subtle press feedback; moving the finger past 8 px cancels the long press so panning still works, and the trailing tap after a long press is suppressed so the card is not expanded or collapsed. Tapping anywhere outside the open menu dismisses it immediately on pointerdown (the synthesized click is swallowed so nothing underneath activates), and another pointerdown elsewhere cancels a still-pending hold. The whole draw surface defaults to non-selectable text (`user-select: none`, including menus/focus), while inputs, textareas and contenteditable fields remain selectable for typing and IME. Keyboard shortcut hints are hidden on small screens. The first RUN on an unbound board opens the binding modal; confirming **绑定并运行** creates the task immediately. The task is created with `POST /api/tasks` (`mode: inherit`, `sessionId: boundTreeId`) in the bound tree using a prompt built from the node's title, summary, points and contract fields.
-- **Live progress on the card**: while the task is queued/running the card shows a `WAIT` / `RUN n%` chip, a live scan layer and bottom progress bar, and replaces the footer with the latest task activity (or queued/running status). Todo ratios drive determinate progress; tasks without todos use an indeterminate bar. Completion shows `DONE` with the outcome, errors show `ERR` with the error, and stopped tasks show `STOP`. Progress comes from the shared `/api/events?delta=1` stream with `/api/state` polling as fallback, and the last state is persisted per node so it survives reloads. One board can run multiple nodes concurrently; each node keeps its own task state.
-- **Parent aggregate status**: when a leaf card inside a hidden child graph adds a task (node RUN) or starts executing, every ancestor workflow card folds the descendant runs into a compact aggregate chip (`WAIT 1/2` / `RUN 1/3` / `DONE 2` / `ERR 1/3`) with a `子任务：…` tooltip listing per-status counts. Aggregation recurses through nested `node.graph` child graphs, ignores deleted-card runs and graph cycles, updates live from the same run snapshots, shows a status dot in ultra-compact mode, and accents the parent border while children are active or failed. The chip animates when its state/count changes so progress is noticeable on the nearest visible parent without expanding the layer.
-- **Auto-file new tree tasks (tree → draw)**: when a board bound to a tree has `p0`/`p1`/`p2` phases or graphs (such as「UILab · P0–P2 Todo 建议」), task nodes created in that tree are automatically filed into the matching P0/P1/P2 graph as cards (`P0 · TODO`, `P1 · TODO`, `P2 · TODO`). Classification checks an explicit priority marker (`P0 · …`, `优先级：P1`), then urgent keywords (`崩溃/丢失/阻塞/修复…` → P0), later keywords (`以后/后续/可选…` → P2), and defaults to P1. New cards are placed on the next free grid cell, keep the task prompt in their detail bullets, and get an initial live RUN snapshot; Draw's own node RUN tasks, notes/thoughts, and tasks already tracked by a card run are skipped. A per-board `autoTodos` ledger (task id → `{ graphId, nodeId }`, stored with the board and synced to the server file) makes the sync idempotent: cards are added once even across reloads/devices, user edits stay, and deleting a generated card is not undone. The active canvas reloads its document when a card is auto-filed without resetting the camera or expanded layers.
-- **Dynamic tidy / reorg (`整理` button + `npm run draw:tidy`)**: the top-bar `整理` button re-flows every graph in the active board into a neat layout without resetting the camera or expanded layers. Edge-less graphs (todo lists, phase grids) pack by `order` into compact rows that preserve the board's column count (capped at 5 columns); graphs with edges use left-to-right layered columns by longest-path rank, with isolated notes packed beneath the flow. The tidy is a normal board position update: it bumps revision, persists/syncs to the server file, and on every connected device (including the current one) animates through the live CRUD path — cards glide from old cells to new cells while edges interpolate along the same `cubic-bezier(0.22, 1, 0.36, 1)` curve, the card update badge/flash is suppressed for pure position moves, and the LIVE feed shows one compact `整理布局 · N 张卡片` row. `npm run draw:tidy -- --file .magichand/draw-boards.json --board <id>` (or `--all`, `--dry-run`) applies the same engine from the CLI/agents; `tidy-layout.ts` is pure and returns the same board reference when already tidy.
-- **Live CRUD transitions (tree / Agent / other tab)**: because draw data can change while a board is open (bound-tree auto-file, prompt Agent edits, or another tab/agent writing the shared browser store), the active document is diffed into node, edge and graph create/update/delete events instead of reloading the page. `Create` animates the new card in with a `NEW` badge (new edges draw in), `Update` flashes the card and `UPD` badge with the changed fields (updated edges pulse), and `Delete` keeps a short-lived ghost card/edge that plays an exit transition before disappearing. A compact top-center `LIVE` feed lists the batch counts and source (`TREE` / `AGENT` / `SYNC`) per incremental change and auto-clears; marks are transient and never saved into board data. Cross-tab store writes are picked up via the `storage` event while keeping the local active board choice if it still exists, and camera/expanded layers stay in place during live additions. Stores adopted from the server filesystem (`/api/draw/boards` polling) go through the same path, so changes made on another device animate as `SYNC`/`external` deltas too.
-
 ## User data policy
 
-Draw graphs, boards, tables and workflow content created by users are **user data**. Never commit
-them, never copy them into fixtures/tests/README examples, and keep them in git-ignored storage:
-the server persists them in `.magichand/draw-boards.json` (with browser `localStorage` as cache)
-or other git-ignored local storage. `.gitignore` blocks `draw/data/graphs/` and
-other graph/table data paths as a safety net; `draw/data/default-document.ts` must stay generic
-and empty. The only graph content in the repo is the curated built-in project documentation
-boards in `draw/data/ui-kit-summary.ts` and `draw/data/draw-architecture.ts`; keep them project
-documentation only and never put user-created content into them (tests and fixtures must
-continue to use synthetic graphs).
+Draw graphs, boards, tables and workflow content are **user data**. Never commit them, never copy
+them into fixtures/tests/README examples, and keep them in browser `localStorage` or other
+git-ignored local storage. `.gitignore` blocks `draw/data/graphs/` and other graph/table data
+paths as a safety net; `draw/data/default-document.ts` must stay generic and empty.

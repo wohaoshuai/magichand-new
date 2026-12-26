@@ -15,7 +15,7 @@ import {
 import { FilterMenu } from './FilterMenu'
 import { FlowFilterToggle } from './FlowFilterToggle'
 import { TreeSwitcher } from './TreeSwitcher'
-import { DrawIcon, UiLabIcon } from './Icons'
+import { DrawIcon } from './Icons'
 import { SubtreeFocusChip } from './SubtreeFocusChip'
 
 interface TopBarProps {
@@ -150,18 +150,6 @@ export const TopBar = memo(function TopBar({
         >
           <DrawIcon size={13} />
           Draw
-          <span className="link-button__external" aria-hidden="true">↗</span>
-        </a>
-        <a
-          className="link-button link-button--uilab"
-          href="/UILab"
-          target="_blank"
-          rel="noreferrer noopener"
-          title="Open UI Lab in a new tab"
-          aria-label="Open UI Lab in a new tab"
-        >
-          <UiLabIcon size={13} />
-          UI Lab
           <span className="link-button__external" aria-hidden="true">↗</span>
         </a>
       </div>

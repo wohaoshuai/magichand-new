@@ -6,11 +6,8 @@ It replaces reading `README.md` + `ARCHITECTURE.md` + `types.ts` + `boards.ts` f
 > **User data policy:** draw graphs/boards are user data. Operate only on local/untracked
 > files (e.g. `.tmp/...`, `.magichand/...`, or files the user explicitly provides). Never commit
 > user graph content, never copy it into tests/README, and keep `draw/data/default-document.ts`
-> generic and empty. The repo ships an empty starting document plus curated built-in project
-> boards (`draw/data/ui-kit-summary.ts` and `draw/data/draw-architecture.ts`, each injected once
-> when missing); user boards are persisted in the git-ignored server file
-> `.magichand/draw-boards.json` (API `/api/draw/boards`) with browser
-> `localStorage['magichand.draw-boards.v1']` as cache/fallback.
+> generic and empty. The repo only ships an empty starting document; the app stores boards in
+> browser `localStorage['magichand.draw-boards.v1']`.
 
 ## One command for CRUD
 
@@ -100,20 +97,6 @@ npm run draw:crud -- batch --file .tmp/graph.json --ops '[
 npm run draw:crud -- validate --file .tmp/graph.json
 ```
 
-## Tidy board layout (fast path)
-
-```sh
-# auto-arrange card col/row for one board / every board in a local store or server envelope
-npm run draw:tidy -- --file .magichand/draw-boards.json --board <boardId> [--dry-run] [--pretty]
-npm run draw:tidy -- --file .magichand/draw-boards.json --all [--dry-run]
-```
-
-Edge-less graphs pack by `order` into compact rows preserving their current column count (capped at 5);
-graphs with edges use left-to-right layered columns (longest-path rank) with isolated notes packed
-beneath. The command only writes explicit local files, bumps the envelope revision, validates the
-store, and keeps user content out of the repo. In the browser, the top-bar `整理` button performs
-the same tidy and triggers the live-CRUD reorg glide animation.
-
 ## Data model (minimum you need)
 
 ```ts
@@ -140,10 +123,6 @@ DrawBoardsStore { version: 1, boards: DrawBoard[], activeBoardId: string }
   workflow card that expands that child graph. Leaf cards preferably use `points` bullets;
   `inputs/outputs/...` are optional contract fields shown in Focus detail.
 - `archivedAt` hides a board from the active switcher; at least one active board must remain.
-- Board metadata may also include `boundTreeId` / `boundTreeName` (the Magic Hand tree bound for
-  node RUN), `runs` (per-node `{ taskId, status, ... }` keyed by `graphId:nodeId`), and
-  `autoTodos` (tree task id → `{ graphId, nodeId }` ledger for auto-filed P0–P2 tree tasks). CRUD
-  and validation preserve these fields as metadata; they are not part of `DrawDocument`.
 
 ## Fast workflow
 

@@ -34,7 +34,6 @@ interface DrawTopBarProps {
   onFit: () => void
   onDensityStep: (direction: -1 | 1) => void
   onCardModeChange: (mode: CardDisplayMode) => void
-  onTidyLayout: () => void
   onExpandModeChange: (mode: ExpandMode) => void
   onToggleTheme: () => void
   graphComposerOpen: boolean
@@ -64,7 +63,6 @@ export const DrawTopBar = memo(function DrawTopBar({
   onFit,
   onDensityStep,
   onCardModeChange,
-  onTidyLayout,
   onExpandModeChange,
   onToggleTheme,
   graphComposerOpen,
@@ -408,21 +406,6 @@ export const DrawTopBar = memo(function DrawTopBar({
             <path d="M3 4.5h14M3 8.5h14M3 12.5h14M3 16.5h9" />
           </svg>
           <span className="draw-compact-toggle__label">超紧凑</span>
-        </button>
-        <button
-          type="button"
-          className="draw-icon-btn draw-tidy-btn"
-          onClick={onTidyLayout}
-          aria-label="Tidy board layout"
-          title="整理布局：自动重排当前 Board 的卡片位置（带过渡动画）"
-        >
-          <svg viewBox="0 0 20 20" aria-hidden="true">
-            <rect x="3" y="3.4" width="5.4" height="4.2" rx="1.1" />
-            <rect x="11.6" y="3.4" width="5.4" height="4.2" rx="1.1" />
-            <rect x="3" y="12.4" width="5.4" height="4.2" rx="1.1" />
-            <rect x="11.6" y="12.4" width="5.4" height="4.2" rx="1.1" />
-          </svg>
-          <span className="draw-icon-btn__label">整理</span>
         </button>
         <div
           className="draw-density"

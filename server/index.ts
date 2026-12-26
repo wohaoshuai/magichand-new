@@ -53,8 +53,6 @@ import { SseBroadcaster, SseDeltaBroadcaster } from './sse-broadcast'
 import { slimStateForClient } from './client-state'
 import { defaultContextHelper, readContextCommand } from './context-command'
 import { buildNodeContext } from './node-context'
-import { registerBoardStoreRoutes } from './board-routes'
-import { BOARD_EVENT_CHANNELS, type BoardStoreKind } from '../shared/board-events'
 import {
   buildRuntime,
   isSupervisorManaged,
@@ -1009,17 +1007,7 @@ async function bootstrap(): Promise<void> {
 function createApp(): express.Express {
   const app = express()
   app.disable('x-powered-by')
-  // Board stores can be several hundred KB (previews, long graph histories);
-  // keep the small limit everywhere else.
-  const smallJson = express.json({ limit: '256kb' })
-  const boardJson = express.json({ limit: '8mb' })
-  app.use((request, response, next) => {
-    if (/^\/api\/(?:draw|uilab)\/boards\/?$/.test(request.path)) {
-      boardJson(request, response, next)
-      return
-    }
-    smallJson(request, response, next)
-  })
+  app.use(express.json({ limit: '256kb' }))
   app.use(express.urlencoded({ extended: false, limit: '16kb' }))
   const frameAncestors = (process.env.MAGICHAND_FRAME_ANCESTORS ?? '').trim()
   app.use((_request, response, next) => {
@@ -1047,10 +1035,6 @@ function createApp(): express.Express {
     }
     next()
   })
-
-  // File-backed persistence for product boards (/draw and /UILab); the browser
-  // keeps localStorage as cache/fallback and syncs through these routes.
-  const boardEvents = registerBoardStoreRoutes(app, STORE_DIR)
 
   app.get('/api/health', (_request, response) => {
     response.json({
@@ -1130,19 +1114,6 @@ function createApp(): express.Express {
   })
 
   app.get('/api/events', (request, response) => {
-    // Cross-device board channel shares /api/events so the existing reverse
-    // proxy SSE location (buffering off, long timeout) and auth gate apply.
-    const channel = typeof request.query.channel === 'string' ? request.query.channel : ''
-    const boardKind: BoardStoreKind | null =
-      channel === BOARD_EVENT_CHANNELS.draw
-        ? 'draw'
-        : channel === BOARD_EVENT_CHANNELS.uilab
-          ? 'uilab'
-          : null
-    if (boardKind) {
-      boardEvents.subscribe(boardKind, request.query.since, request, response)
-      return
-    }
     response.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
@@ -1650,18 +1621,12 @@ function createApp(): express.Express {
   const dist = path.join(ROOT, 'dist')
   const indexHtml = path.join(dist, 'index.html')
   const drawHtml = path.join(dist, 'draw.html')
-  const uilabHtml = path.join(dist, 'uilab.html')
   if (fs.existsSync(indexHtml)) {
     app.use(express.static(dist, { index: false }))
     app.get(/^\/draw(?:\/.*)?$/, (_request, response) => {
       // /draw is a separate HTML entry so draw-only changes never require
       // importing draw code or styles into the main app bundle.
       response.sendFile(fs.existsSync(drawHtml) ? drawHtml : indexHtml, { dotfiles: 'allow' })
-    })
-    app.get(/^\/uilab(?:\/.*)?$/i, (_request, response) => {
-      // /UILab (case-insensitive) is a separate HTML entry like /draw; older
-      // servers without this route still work via the src/main.tsx fallback.
-      response.sendFile(fs.existsSync(uilabHtml) ? uilabHtml : indexHtml, { dotfiles: 'allow' })
     })
     app.get(/^(?!\/api).*/, (_request, response) => {
       // dist may live under a dot-prefixed directory; allow that fixed path.

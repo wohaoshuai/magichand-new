@@ -71,17 +71,6 @@ export function DrawIcon(props: IconProps) {
   )
 }
 
-export function UiLabIcon(props: IconProps) {
-  return (
-    <svg {...base({ ...props, size: props.size ?? 14 })}>
-      <rect x="2.8" y="3.1" width="6.1" height="5" rx="1.2" />
-      <rect x="11.1" y="3.1" width="6" height="8.3" rx="1.2" />
-      <rect x="2.8" y="10.5" width="6.1" height="6.3" rx="1.2" />
-      <rect x="11.1" y="13.8" width="6" height="3" rx="1.1" />
-    </svg>
-  )
-}
-
 export function GridIcon(props: IconProps) {
   return (
     <svg {...base(props)}>
