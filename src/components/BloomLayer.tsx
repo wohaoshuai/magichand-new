@@ -83,8 +83,6 @@ const EMPTY_COUNTS = new Map<string, number>()
 const STILL_RELAX: RelaxTarget = { dx: 0, dy: 0, grow: 1 }
 /** Keep hover avoidance local on very large trees instead of moving every card. */
 const MAX_HOVER_NEIGHBORS = 24
-// Bound simultaneous springs and compositor layers independently of filter size.
-const LARGE_TREE_SIZE = 200
 /** Brief leave grace so tiny cursor jitter does not cancel/restart hover springs. */
 const HOVER_LEAVE_BUFFER_MS = 120
 const NODE_STAGGER_MS = 14
@@ -127,8 +125,6 @@ const MemoTaskCard = memo(
     previous.current === next.current &&
     previous.quickEnter === next.quickEnter &&
     previous.skipEntrance === next.skipEntrance &&
-    previous.deferSummary === next.deferSummary &&
-    previous.summaryRefreshKey === next.summaryRefreshKey &&
     previous.fold?.folded === next.fold?.folded &&
     previous.fold?.count === next.fold?.count &&
     previous.fold?.pinned === next.fold?.pinned &&
@@ -206,7 +202,6 @@ function BloomLayerComponent({
   const layoutCacheRef = useRef<BloomLayoutCache | null>(null)
   if (layoutCacheRef.current === null) layoutCacheRef.current = createBloomLayoutCache()
   const newNodeIds = useNewNodeIds(nodes)
-  const largeTree = nodes.length >= LARGE_TREE_SIZE
   const skipBloom = skipsBloomEntrance(skipEntrance, nodes.length)
 
   const foldHiddenIds = useMemo(
@@ -319,9 +314,6 @@ function BloomLayerComponent({
   const linkLayoutKey = bloomGeometry.filterIds
     ? `${[...bloomGeometry.filterIds].join('|')}@${scale}`
     : `all@${scale}`
-  // Density/text-scale/card-size changes also move cards across the viewport,
-  // so re-observe deferred summaries for any layout change, not just filters.
-  const summaryRefreshKey = `${linkLayoutKey}|${density}|${cardSize.minWidth}-${cardSize.maxWidth}-${cardSize.minHeight}-${cardSize.maxHeight}|${nodes.length}`
 
   useLayoutEffect(() => {
     const svg = linksSvgRef.current
@@ -768,8 +760,6 @@ function BloomLayerComponent({
               current={node.id === currentId}
               quickEnter={newNodeIds.has(node.id)}
               skipEntrance={skipBloom}
-              deferSummary={largeTree && bloomGeometry.filterIds === null}
-              summaryRefreshKey={summaryRefreshKey}
               fold={
                 descendants > 0
                   ? {
