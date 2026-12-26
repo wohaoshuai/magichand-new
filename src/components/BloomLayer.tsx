@@ -312,6 +312,9 @@ function BloomLayerComponent({
   const linkLayoutKey = bloomGeometry.filterIds
     ? `${[...bloomGeometry.filterIds].join('|')}@${scale}`
     : `all@${scale}`
+  // Density/text-scale/card-size changes also move cards across the viewport,
+  // so re-observe deferred summaries for any layout change, not just filters.
+  const summaryRefreshKey = `${linkLayoutKey}|${density}|${cardSize.minWidth}-${cardSize.maxWidth}-${cardSize.minHeight}-${cardSize.maxHeight}|${nodes.length}`
 
   useLayoutEffect(() => {
     const svg = linksSvgRef.current
@@ -758,8 +761,8 @@ function BloomLayerComponent({
               current={node.id === currentId}
               quickEnter={newNodeIds.has(node.id)}
               skipEntrance={skipBloom}
-              deferSummary={largeTree}
-              summaryRefreshKey={linkLayoutKey}
+              deferSummary={largeTree && bloomGeometry.filterIds === null}
+              summaryRefreshKey={summaryRefreshKey}
               fold={
                 descendants > 0
                   ? {
