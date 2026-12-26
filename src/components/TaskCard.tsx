@@ -62,8 +62,6 @@ interface TaskCardProps {
   /** True when a direct locate opens the tree: show the card at rest, never blank. */
   skipEntrance?: boolean
   deferSummary?: boolean
-  /** Re-observes viewport visibility when filter/focus layout compaction moves cards. */
-  summaryRefreshKey?: string | number
   /** Center the anchor on its target point (Perspective layer); Bloom nodes
    *  pass false because the wrapper box already places the card. */
   centered?: boolean
@@ -107,11 +105,10 @@ export function TaskCard({
   skipEntrance = false,
   centered = true,
   deferSummary = false,
-  summaryRefreshKey,
   fold,
 }: TaskCardProps) {
   const anchorRef = useRef<HTMLDivElement>(null)
-  const near = useNearViewport(anchorRef, deferSummary, summaryRefreshKey)
+  const near = useNearViewport(anchorRef, deferSummary)
   const bloomRef = useRef<HTMLDivElement>(null)
   // Bloom progress is written straight to the inner wrapper by the hook; React
   // only re-renders this card for hover growth, not on every entrance frame.
